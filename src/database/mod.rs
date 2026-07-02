@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::config::{
@@ -8,6 +8,9 @@ use crate::{tinfo, twarn};
 
 mod mongodb;
 mod sqlite;
+
+use self::mongodb::MongoBackend;
+use self::sqlite::SqliteBackend;
 
 pub(crate) fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
@@ -109,22 +112,51 @@ pub trait DatabaseBackend: Send {
     fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String>;
     fn try_ping(&self) -> Result<(), String>;
     fn backend_type(&self) -> BackendType;
+    /// Get distinct dates that have data (used for fallback/backup sync).
+    fn get_dates(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// Delete all data (used after syncing fallback to primary).
+    fn clear_all(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub struct Database {
     inner: Box<dyn DatabaseBackend>,
-    fallback: Option<sqlite::SqliteBackend>,
+    fallback: Option<Box<dyn DatabaseBackend>>,
     sync_mode: FallbackSyncMode,
     disconnected: bool,
+    /// Dates modified while backup was offline; synced on reconnect.
+    dirty_dates: HashSet<String>,
 }
 
 impl Database {
-    pub fn new_sqlite(cfg: &SqliteConfig) -> Self {
+    pub fn new_sqlite(cfg: &SqliteConfig, mongo_cfg: Option<&MongoConfig>) -> Self {
+        let (fallback, sync_mode) = cfg
+            .backup
+            .as_ref()
+            .filter(|b| b.enable)
+            .and_then(|b| {
+                match b.target.to_lowercase().as_str() {
+                    "mongodb" => mongo_cfg.map(|mc| {
+                        let backend: Box<dyn DatabaseBackend> = Box::new(MongoBackend::new(mc));
+                        (Some(backend), b.sync_mode.clone())
+                    }),
+                    other => {
+                        twarn!("database", "Unsupported backup target '{}', skipping backup", other);
+                        None
+                    }
+                }
+            })
+            .unwrap_or((None, FallbackSyncMode::Immediate));
+
         Database {
-            inner: Box::new(sqlite::SqliteBackend::new(cfg)),
-            fallback: None,
-            sync_mode: FallbackSyncMode::default(),
+            inner: Box::new(SqliteBackend::new(cfg)),
+            fallback,
+            sync_mode,
             disconnected: false,
+            dirty_dates: HashSet::new(),
         }
     }
 
@@ -132,15 +164,17 @@ impl Database {
         mongo_cfg: &MongoConfig,
         fallback_cfg: Option<&FallbackConfig>,
     ) -> Self {
-        let backend = Box::new(mongodb::MongoBackend::new(mongo_cfg));
+        let backend = Box::new(MongoBackend::new(mongo_cfg));
         let (fallback, sync_mode) = fallback_cfg
             .filter(|f| f.enable)
             .map(|f| {
                 let sqlite_cfg = SqliteConfig {
                     path: f.path.clone(),
                     table: f.table.clone(),
+                    backup: None,
                 };
-                (Some(sqlite::SqliteBackend::new(&sqlite_cfg)), f.sync_mode.clone())
+                let fb: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&sqlite_cfg));
+                (Some(fb), f.sync_mode.clone())
             })
             .unwrap_or((None, FallbackSyncMode::Immediate));
 
@@ -149,43 +183,112 @@ impl Database {
             fallback,
             sync_mode,
             disconnected: false,
+            dirty_dates: HashSet::new(),
         }
     }
 
     pub fn connect(db_cfg: &DatabaseConfig) -> Self {
-        match BackendType::from_str(&db_cfg.backend) {
-            BackendType::Sqlite => Self::new_sqlite(&db_cfg.sqlite),
+        let mut db = match BackendType::from_str(&db_cfg.backend) {
+            BackendType::Sqlite => Self::new_sqlite(&db_cfg.sqlite, Some(&db_cfg.mongodb)),
             BackendType::MongoDb => {
                 Self::new_mongodb_with_fallback(&db_cfg.mongodb, db_cfg.mongodb.fallback.as_ref())
             }
+        };
+        db.maybe_initial_sync(db_cfg);
+        db
+    }
+
+    /// Full sync all primary data to backup on startup if `sync_on_start` is enabled.
+    /// Used when switching to a new backup instance that already has data.
+    fn maybe_initial_sync(&mut self, db_cfg: &DatabaseConfig) {
+        let Some(backup) = db_cfg.sqlite.backup.as_ref() else { return };
+        if !backup.enable || !backup.sync_on_start {
+            return;
         }
+        if self.fallback.is_none() {
+            tinfo!("database", "sync_on_start set but no backup configured, skipping");
+            return;
+        }
+        tinfo!("database", "Initial sync: pushing all data to backup ({})...", backup.target);
+        let dates = match self.inner.get_dates() {
+            Ok(d) => d,
+            Err(e) => {
+                twarn!("database", "Initial sync: failed to read dates: {}", e);
+                return;
+            }
+        };
+        let mut total = 0usize;
+        for date in &dates {
+            if let Ok(data) = self.inner.get_stats_for_day(date) {
+                if !data.is_empty() {
+                    if let Some(ref fb) = self.fallback {
+                        if let Err(e) = fb.upsert_day_stats(date, &data) {
+                            twarn!("database", "Initial sync failed for {}: {}", date, e);
+                            return;
+                        }
+                        total += data.len();
+                    }
+                }
+            }
+        }
+        tinfo!("database", "Initial sync complete: synced {} keys across {} dates", total, dates.len());
     }
 
     #[allow(dead_code)]
     pub fn new(db_file: &str) -> Self {
-        Self::new_sqlite(&SqliteConfig {
-            path: db_file.to_string(),
-            table: "daily_stats".to_string(),
-        })
+        Self::new_sqlite(
+            &SqliteConfig {
+                path: db_file.to_string(),
+                table: "daily_stats".to_string(),
+                backup: None,
+            },
+            None,
+        )
     }
 
     /// Try primary; on failure write to fallback and mark disconnected.
-    fn write_with_fallback<F>(&mut self, op_name: &str, primary: F)
+    /// When SQLite is primary and MongoDB is backup, always writes to both.
+    /// `date` records which day was modified so reconnect sync is incremental.
+    fn write_with_fallback<F>(&mut self, op_name: &str, date: Option<&str>, primary: F)
     where
         F: Fn(&dyn DatabaseBackend) -> Result<(), String>,
     {
-        match primary(self.inner.as_ref()) {
-            Ok(()) => {
-                if self.disconnected {
+        let is_backup_mode = self.inner.backend_type() == BackendType::Sqlite
+            && self.fallback.is_some();
+
+        if is_backup_mode {
+            // Backup mode: SQLite primary (always works) + MongoDB backup (best-effort)
+            let _ = primary(self.inner.as_ref());
+            if let Some(ref fb) = self.fallback {
+                if let Err(e) = primary(fb.as_ref()) {
+                    if !self.disconnected {
+                        self.disconnected = true;
+                        twarn!("database", "Backup {} failed: {}", op_name, e);
+                    }
+                    if let Some(d) = date {
+                        self.dirty_dates.insert(d.to_string());
+                    }
+                } else if self.disconnected {
                     self.on_reconnect();
                 }
             }
-            Err(e) => {
-                self.disconnected = true;
-                twarn!("database", "Primary {} failed: {}", op_name, e);
-                if let Some(ref fb) = self.fallback {
-                    twarn!("database", "Falling back to local SQLite for {}", op_name);
-                    let _ = primary(fb);
+        } else {
+            // Fallback mode: try primary (MongoDB), fallback to secondary (SQLite) on failure
+            match primary(self.inner.as_ref()) {
+                Ok(()) => {
+                    if self.disconnected {
+                        self.on_reconnect();
+                    }
+                }
+                Err(e) => {
+                    if !self.disconnected {
+                        self.disconnected = true;
+                        twarn!("database", "Primary {} failed: {}", op_name, e);
+                    }
+                    if let Some(ref fb) = self.fallback {
+                        twarn!("database", "Falling back to local SQLite for {}", op_name);
+                        let _ = primary(fb.as_ref());
+                    }
                 }
             }
         }
@@ -201,8 +304,8 @@ impl Database {
             Err(e) => {
                 twarn!("database", "Primary {} failed: {}", op_name, e);
                 if let Some(ref fb) = self.fallback {
-                    twarn!("database", "Reading from fallback SQLite for {}", op_name);
-                    primary(fb).unwrap_or_default()
+                    twarn!("database", "Reading from fallback for {}", op_name);
+                    primary(fb.as_ref()).unwrap_or_default()
                 } else {
                     T::default()
                 }
@@ -213,56 +316,98 @@ impl Database {
     fn on_reconnect(&mut self) {
         tinfo!("database", "Primary reconnected");
         self.disconnected = false;
-        if let Some(ref fb) = self.fallback {
-            let sync_immediate = matches!(self.sync_mode, FallbackSyncMode::Immediate);
-            if sync_immediate {
-                self.sync_from_fallback(fb);
-            }
+        if !matches!(self.sync_mode, FallbackSyncMode::Immediate) {
+            return;
         }
-    }
-
-    fn sync_from_fallback(&self, fb: &sqlite::SqliteBackend) {
-        tinfo!("database", "Syncing fallback data to primary...");
-        let dates = match fb.get_dates() {
-            Ok(d) => d,
-            Err(e) => {
-                twarn!("database", "Failed to read dates from fallback: {}", e);
-                return;
-            }
-        };
-        let mut total = 0usize;
-        for date in &dates {
-            if let Ok(data) = fb.get_stats_for_day(date) {
-                if !data.is_empty() {
-                    if let Err(e) = self.inner.upsert_day_stats(date, &data) {
-                        twarn!("database", "Sync failed for {}: {}", date, e);
-                        return;
+        match self.inner.backend_type() {
+            BackendType::Sqlite => {
+                // Take dirty dates before borrowing fallback to satisfy borrow checker
+                let dirty = std::mem::take(&mut self.dirty_dates);
+                if dirty.is_empty() {
+                    return;
+                }
+                tinfo!("database", "Syncing {} dirty dates to backup...", dirty.len());
+                if let Some(ref fb) = self.fallback {
+                    let mut total = 0usize;
+                    for date in &dirty {
+                        if let Ok(data) = self.inner.get_stats_for_day(date) {
+                            if !data.is_empty() {
+                                if let Err(e) = fb.upsert_day_stats(date, &data) {
+                                    twarn!("database", "Backup sync failed for {}: {}", date, e);
+                                    return;
+                                }
+                                total += data.len();
+                            }
+                        }
                     }
-                    total += data.len();
+                    tinfo!("database", "Backup sync complete: synced {} keys across {} dates", total, dirty.len());
+                }
+            }
+            BackendType::MongoDb => {
+                if let Some(ref fb) = self.fallback {
+                    tinfo!("database", "Syncing fallback data to primary...");
+                    let dates = match fb.get_dates() {
+                        Ok(d) => d,
+                        Err(e) => {
+                            twarn!("database", "Failed to read dates from fallback: {}", e);
+                            return;
+                        }
+                    };
+                    let mut total = 0usize;
+                    for date in &dates {
+                        if let Ok(data) = fb.get_stats_for_day(date) {
+                            if !data.is_empty() {
+                                if let Err(e) = self.inner.upsert_day_stats(date, &data) {
+                                    twarn!("database", "Sync failed for {}: {}", date, e);
+                                    return;
+                                }
+                                total += data.len();
+                            }
+                        }
+                    }
+                    tinfo!("database", "Sync complete: synced {} keys across {} dates", total, dates.len());
+                    let _ = fb.clear_all();
                 }
             }
         }
-        tinfo!("database", "Sync complete: synced {} keys across {} dates", total, dates.len());
-        let _ = fb.clear_all();
     }
 
-    /// Attempt to reconnect the primary and sync fallback.
+    /// Attempt to reconnect the primary/backup and sync data.
     /// Returns true if reconnection and sync succeeded.
     pub fn try_reconnect(&mut self) -> bool {
-        if self.inner.backend_type() == BackendType::Sqlite {
-            return true;
-        }
         if !self.disconnected {
             return true;
         }
-        match self.inner.try_ping() {
-            Ok(()) => {
-                self.on_reconnect();
-                true
+        match self.inner.backend_type() {
+            BackendType::Sqlite => {
+                // SQLite primary: reconnect backup (MongoDB)
+                if let Some(ref fb) = self.fallback {
+                    match fb.try_ping() {
+                        Ok(()) => {
+                            self.on_reconnect();
+                            true
+                        }
+                        Err(e) => {
+                            twarn!("database", "Backup reconnect ping failed: {}", e);
+                            false
+                        }
+                    }
+                } else {
+                    true // no fallback, nothing to reconnect
+                }
             }
-            Err(e) => {
-                twarn!("database", "Reconnect ping failed: {}", e);
-                false
+            BackendType::MongoDb => {
+                // MongoDB primary: reconnect primary
+                match self.inner.try_ping() {
+                    Ok(()) => {
+                        self.on_reconnect();
+                        true
+                    }
+                    Err(e) => {
+                        twarn!("database", "Reconnect ping failed: {}", e);
+                        false
+                    }
+                }
             }
         }
     }
@@ -278,11 +423,13 @@ impl Database {
     }
 
     pub fn upsert_day_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) {
-        self.write_with_fallback("upsert_day_stats", |b| b.upsert_day_stats(date_str, data))
+        self.write_with_fallback("upsert_day_stats", Some(date_str), |b| {
+            b.upsert_day_stats(date_str, data)
+        })
     }
 
     pub fn merge_incremental_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) {
-        self.write_with_fallback("merge_incremental_stats", |b| {
+        self.write_with_fallback("merge_incremental_stats", Some(date_str), |b| {
             b.merge_incremental_stats(date_str, data)
         })
     }

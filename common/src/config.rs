@@ -5,6 +5,31 @@ pub struct SqliteConfig {
     pub path: String,
     #[serde(default = "default_sqlite_table")]
     pub table: String,
+    #[serde(default)]
+    pub backup: Option<BackupConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupConfig {
+    #[serde(default = "default_backup_enable")]
+    pub enable: bool,
+    /// Target backend type for backup. Currently only "mongodb" is supported.
+    #[serde(default = "default_backup_target")]
+    pub target: String,
+    /// Full sync all SQLite data to backup on startup.
+    /// Required when switching to a new backup instance that already has data.
+    #[serde(default)]
+    pub sync_on_start: bool,
+    #[serde(default)]
+    pub sync_mode: FallbackSyncMode,
+}
+
+fn default_backup_enable() -> bool {
+    true
+}
+
+fn default_backup_target() -> String {
+    "mongodb".to_string()
 }
 
 fn default_sqlite_table() -> String {
@@ -16,6 +41,7 @@ impl Default for SqliteConfig {
         Self {
             path: "monitor.sqlite".to_string(),
             table: default_sqlite_table(),
+            backup: None,
         }
     }
 }

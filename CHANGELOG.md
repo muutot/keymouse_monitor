@@ -2,17 +2,23 @@
 
 ## [Unreleased]
 
-- :recycle: [database]: replace `is_mongodb` bool field with
-  `DatabaseBackend::backend_type()` trait method — backends report their own
-  type, eliminating duplicate state that could drift from the actual backend
-- :recycle: [log]: replace `tracing-appender` with a custom rolling writer so
-  rotated log files follow `{stem}.{date}.{ext}` (`monitor.2026-06-29.log`)
-  instead of `{name}.{date}` (`monitor.log.2026-06-29`)
-- :bug: [frontend]: fix `API_URL` always resolving to `window.location.origin`
-  when the page is served from a static file server — remove the
-  `window.location.protocol && window.location.host` check so the default
-  `http://127.0.0.1:5000` is used instead, restoring compatibility with
-  separate static hosting
+- :sparkles: [database]: SQLite primary with remote MongoDB backup — write
+  always goes to local SQLite first, then best-effort to remote MongoDB; on
+  reconnect, only dirty dates (modified while offline) are incrementally synced
+- :sparkles: [database]: add `sync_on_start` and `target` to `BackupConfig` —
+  full initial sync when switching to a new backup instance, and extensible
+  target dispatch for future backend types
+- :wrench: [skills]: add commit-message-gen and context-mirror skills for
+  workflow automation
+- :recycle: [database]: fallback slot generalized from `SqliteBackend` to
+  `Box<dyn DatabaseBackend>`, `get_dates`/`clear_all` promoted to trait methods
+- :recycle: [database]: replace `is_mongodb` bool with
+  `DatabaseBackend::backend_type()` — backends report their own type
+- :recycle: [log]: replace `tracing-appender` with custom rolling writer so
+  rotated logs follow `{stem}.{date}.{ext}` instead of `{name}.{date}`
+- :bug: [frontend]: fix `API_URL` resolving to `window.location.origin` when
+  served from a static file server — remove protocol/host check so the default
+  `http://127.0.0.1:5000` is used instead
 
 ## [2.3.0]
 

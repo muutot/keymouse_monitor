@@ -166,32 +166,6 @@ impl SqliteBackend {
         tinfo!("sqlite", "Database initialization complete.");
     }
 
-    /// Get distinct dates that have data (used for fallback sync).
-    pub fn get_dates(&self) -> Result<Vec<String>, String> {
-        let sql = format!(
-            "SELECT DISTINCT date FROM {} ORDER BY date",
-            self.table_name
-        );
-        let mut stmt = self
-            .conn
-            .prepare_cached(&sql)
-            .map_err(|e| format!("prepare dates: {e}"))?;
-        let dates = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| format!("query dates: {e}"))?
-            .filter_map(|r| r.ok())
-            .collect();
-        Ok(dates)
-    }
-
-    /// Delete all data (used after syncing fallback to primary).
-    pub fn clear_all(&self) -> Result<(), String> {
-        let sql = format!("DELETE FROM {}", self.table_name);
-        self.conn
-            .execute(&sql, [])
-            .map_err(|e| format!("clear fallback: {e}"))?;
-        Ok(())
-    }
 }
 
 impl DatabaseBackend for SqliteBackend {
@@ -675,6 +649,31 @@ impl DatabaseBackend for SqliteBackend {
             total,
             mode
         );
+        Ok(())
+    }
+
+    fn get_dates(&self) -> Result<Vec<String>, String> {
+        let sql = format!(
+            "SELECT DISTINCT date FROM {} ORDER BY date",
+            self.table_name
+        );
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare dates: {e}"))?;
+        let dates = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("query dates: {e}"))?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(dates)
+    }
+
+    fn clear_all(&self) -> Result<(), String> {
+        let sql = format!("DELETE FROM {}", self.table_name);
+        self.conn
+            .execute(&sql, [])
+            .map_err(|e| format!("clear fallback: {e}"))?;
         Ok(())
     }
 }
