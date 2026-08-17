@@ -5,6 +5,7 @@ use parking_lot::RwLock;
 use rdev::EventType;
 use tokio::sync::watch;
 
+use crate::app_monitor::AppMonitor;
 use crate::data::{EventKind, MonitorData};
 use keymouse_common::maps;
 
@@ -12,6 +13,9 @@ pub struct CallbackData {
     pub data: Arc<RwLock<MonitorData>>,
     pub change_tx: watch::Sender<()>,
     pub client_count: Arc<AtomicUsize>,
+    /// Shared foreground-app tracker; read on every event to attribute the
+    /// key/click to the application it happened in.
+    pub app_monitor: Arc<AppMonitor>,
 }
 
 pub fn process_event(event_type: &EventType, cb: &CallbackData) {
@@ -38,7 +42,8 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
     };
 
     if let Some(ref name) = key_name {
-        cb.data.write().record_event(name, kind);
+        let app = cb.app_monitor.current_app();
+        cb.data.write().record_event(name, kind, app.as_str());
         if cb.client_count.load(Ordering::Relaxed) > 0 {
             cb.change_tx.send_modify(|_| ());
         }

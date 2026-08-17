@@ -10,7 +10,10 @@ use tokio::sync::watch;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
-use crate::{tinfo, terror, data::MonitorData, listener::{common, keyboard}};
+use crate::{
+    tinfo, terror, data::MonitorData, listener::{common, keyboard},
+    app_monitor::AppMonitor,
+};
 
 extern "system" {
     fn CallNextHookEx(hhk: HHOOK, code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
@@ -114,10 +117,15 @@ unsafe fn rearm_hooks() {
     tinfo!("native", "Input hooks armed.");
 }
 
-pub fn start(data: Arc<RwLock<MonitorData>>, change_tx: watch::Sender<()>, client_count: Arc<AtomicUsize>) {
+pub fn start(
+    data: Arc<RwLock<MonitorData>>,
+    change_tx: watch::Sender<()>,
+    client_count: Arc<AtomicUsize>,
+    app_monitor: Arc<AppMonitor>,
+) {
     thread::spawn(move || {
         unsafe {
-            CB = Some(common::CallbackData { data, change_tx, client_count });
+            CB = Some(common::CallbackData { data, change_tx, client_count, app_monitor });
 
             // Build an invisible message window so we can receive
             // WM_POWERBROADCAST and re-arm hooks after system resume.

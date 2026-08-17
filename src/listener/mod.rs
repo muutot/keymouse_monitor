@@ -3,6 +3,7 @@ use std::sync::{Arc, atomic::AtomicUsize};
 use parking_lot::RwLock;
 use tokio::sync::watch;
 
+use crate::app_monitor::AppMonitor;
 use crate::data::MonitorData;
 
 mod common;
@@ -34,12 +35,18 @@ impl ListenerKind {
     }
 }
 
-pub fn start(kind: ListenerKind, data: Arc<RwLock<MonitorData>>, change_tx: watch::Sender<()>, client_count: Arc<AtomicUsize>) {
+pub fn start(
+    kind: ListenerKind,
+    data: Arc<RwLock<MonitorData>>,
+    change_tx: watch::Sender<()>,
+    client_count: Arc<AtomicUsize>,
+    app_monitor: Arc<AppMonitor>,
+) {
     match kind {
         #[cfg(windows)]
-        ListenerKind::Native => native::start(data, change_tx, client_count),
+        ListenerKind::Native => native::start(data, change_tx, client_count, Arc::clone(&app_monitor)),
         #[cfg(windows)]
-        ListenerKind::RawInput => rawinput::start(data, change_tx, client_count),
-        ListenerKind::Rdev => rdev::start(data, change_tx, client_count),
+        ListenerKind::RawInput => rawinput::start(data, change_tx, client_count, Arc::clone(&app_monitor)),
+        ListenerKind::Rdev => rdev::start(data, change_tx, client_count, Arc::clone(&app_monitor)),
     }
 }

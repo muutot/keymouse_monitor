@@ -16,6 +16,7 @@ use windows_sys::Win32::UI::Input::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{
+    app_monitor::AppMonitor,
     data::MonitorData,
     listener::{common, keyboard},
     terror, tinfo,
@@ -174,12 +175,14 @@ pub fn start(
     data: Arc<RwLock<MonitorData>>,
     change_tx: watch::Sender<()>,
     client_count: Arc<AtomicUsize>,
+    app_monitor: Arc<AppMonitor>,
 ) {
     thread::spawn(move || {
         CB.set(common::CallbackData {
             data,
             change_tx,
             client_count,
+            app_monitor,
         })
         .ok();
 

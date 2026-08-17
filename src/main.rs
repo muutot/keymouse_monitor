@@ -8,6 +8,7 @@ use parking_lot::{Mutex, RwLock};
 use tokio::sync::{watch, Notify};
 
 mod api;
+mod app_monitor;
 mod config;
 mod data;
 mod database;
@@ -15,6 +16,7 @@ mod listener;
 mod log;
 
 use api::AppState;
+use app_monitor::AppMonitor;
 use config::{Config, UpdateMode};
 use data::MonitorData;
 use database::Database;
@@ -115,6 +117,11 @@ async fn main() {
     tinfo!("main", "Backend: {}", config.database.backend);
     tinfo!("main", "Open index.html in a browser to view.");
 
+    // Foreground-app tracker: polls the active window's exe name on a
+    // background thread so each key/click can be attributed to an app.
+    let app_monitor = Arc::new(AppMonitor::new());
+    app_monitor.start_polling();
+
     // Initialize DB + MonitorData outside tokio runtime context.
     // MongoDB driver uses its own internal Runtime and must NOT be
     // called from inside a tokio async context.
@@ -135,6 +142,7 @@ async fn main() {
         Arc::clone(&data),
         change_tx.clone(),
         Arc::clone(&client_count),
+        Arc::clone(&app_monitor),
     );
 
     let save_interval = config.save_interval_secs;
