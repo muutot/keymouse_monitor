@@ -429,22 +429,47 @@ mod tests {
         let mut db = make_db();
         let mut data = make_empty();
         let today = make_today();
-        data.base_counts.insert("old".to_string(), 99);
+        // Use real (mappable) static labels. Under the wide-table storage model
+        // only slots.rs-mappable labels are persisted; the old long-table version
+        // of this test used synthetic "old"/"new_day" strings that are no longer
+        // representable and were silently dropped by the backend.
+        data.base_counts.insert("a".to_string(), 99);
         data.today = "2000-01-01".to_string();
-        data.increase_count("new_day");
+        data.increase_count("b");
 
         // save_to_db handles both saves: flushes yesterday, persists today
         data.save_to_db(&mut db, &UpdateMode::Full);
 
         assert_eq!(data.today, today);
         assert!(data.incremental_counts.is_empty());
-        assert_eq!(data.base_counts.get("new_day"), Some(&1), "new day's data in base");
-        assert!(!data.base_counts.contains_key("old"), "yesterday's data cleared on rollover");
+        assert_eq!(data.base_counts.get("b"), Some(&1), "new day's data in base");
+        assert!(!data.base_counts.contains_key("a"), "yesterday's data cleared on rollover");
 
         let saved = db.get_stats_for_day(&today);
-        assert_eq!(saved.get("new_day"), Some(&1), "new data in today's db entry");
+        assert_eq!(saved.get("b"), Some(&1), "new data in today's db entry");
         let old_saved = db.get_stats_for_day("2000-01-01");
-        assert_eq!(old_saved.get("old"), Some(&99), "old base saved to yesterday's date");
+        assert_eq!(old_saved.get("a"), Some(&99), "old base saved to yesterday's date");
+    }
+
+    #[test]
+    fn test_wide_table_only_persists_mappable_labels() {
+        // Under the wide-table model only slots.rs-mappable labels are stored.
+        // Static labels and `unknown_{vk}` (option C) persist; arbitrary strings
+        // are dropped because they cannot map to a fixed column. This documents
+        // why the rollover test above must use real labels.
+        let mut db = make_db();
+        let today = make_today();
+        let mut stats = HashMap::new();
+        stats.insert("a".to_string(), 5);
+        stats.insert("unknown_65".to_string(), 7);
+        stats.insert("totally_made_up".to_string(), 99);
+        db.upsert_day_stats(&today, &stats);
+
+        let saved = db.get_stats_for_day(&today);
+        assert_eq!(saved.get("a"), Some(&5));
+        assert_eq!(saved.get("unknown_65"), Some(&7));
+        assert_eq!(saved.get("totally_made_up"), None, "unmappable label must be dropped");
+        assert_eq!(saved.len(), 2);
     }
 
     #[test]
