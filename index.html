@@ -98,6 +98,78 @@
             color: #aaa;
         }
 
+        /* ── Toggle switch (slider) ── */
+        .switch-wrap {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .switch-group {
+            margin-left: auto;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .switch-wrap .switch-label {
+            color: #aaa;
+            font-size: 14px;
+            white-space: nowrap;
+        }
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 46px;
+            height: 24px;
+            flex-shrink: 0;
+        }
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+            position: absolute;
+        }
+        .switch-slider {
+            position: absolute;
+            cursor: pointer;
+            inset: 0;
+            background-color: var(--key-bg);
+            border: 1px solid var(--key-border);
+            border-radius: 999px;
+            transition: background-color 0.25s ease, border-color 0.25s ease;
+        }
+        .switch-slider::before {
+            content: "";
+            position: absolute;
+            height: 18px;
+            width: 18px;
+            left: 3px;
+            top: 2px;
+            background-color: #bbb;
+            border-radius: 50%;
+            transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.25s ease;
+        }
+        .switch input:checked + .switch-slider {
+            background-color: #bb86fc;
+            border-color: #bb86fc;
+        }
+        .switch input:checked + .switch-slider::before {
+            transform: translateX(22px);
+            background-color: #121212;
+        }
+        .switch input:focus-visible + .switch-slider {
+            outline: 2px solid #03dac6;
+            outline-offset: 2px;
+        }
+        .switch-state {
+            font-size: 13px;
+            font-weight: 600;
+            color: #bb86fc;
+            min-width: 28px;
+        }
+
         .keyboard-container {
             display: grid;
             /* 定义列: Numpad, Main Keyboard, Controls */
@@ -943,7 +1015,7 @@
         .peak-cards {
             display: flex;
             gap: 16px;
-            margin: 0 0 18px;
+            margin: 0 24px 18px;
             flex-wrap: wrap;
         }
         .peak-card {
@@ -965,7 +1037,7 @@
             border: 1px solid var(--key-border);
             border-radius: 12px;
             padding: 16px 18px 20px;
-            margin: 0 0 18px;
+            margin: 0 24px 18px;
             box-shadow: 0 5px 15px rgba(0,0,0,0.4);
         }
         .app-rank h2 {
@@ -1027,9 +1099,25 @@
 <div class="controls-panel">
     <button type="button" id="import-btn" style="background-color:#03dac6;" data-i18n="ctl.import">导入数据</button>
     <button type="button" id="export-btn" style="background-color:#03dac6;" data-i18n="ctl.export">导出数据</button>
-    <button type="button" id="heatmap-toggle">热力图: 关</button>
-    <button type="button" id="lang-toggle" title="切换语言 / Switch language">中文</button>
     <div class="status-display" id="status-display" data-i18n="status.live">当前模式: 实时数据</div>
+    <div class="switch-group">
+        <label class="switch-wrap" title="热力图 / Heatmap">
+            <span class="switch-label" data-i18n="ctl.heatmap">热力图</span>
+            <span class="switch">
+                <input type="checkbox" id="heatmap-toggle">
+                <span class="switch-slider"></span>
+            </span>
+            <span class="switch-state" id="heatmap-state">OFF</span>
+        </label>
+        <label class="switch-wrap" title="切换语言 / Switch language">
+            <span class="switch-label">中文</span>
+            <span class="switch">
+                <input type="checkbox" id="lang-toggle">
+                <span class="switch-slider"></span>
+            </span>
+            <span class="switch-label">EN</span>
+        </label>
+    </div>
 </div>
 
 <div class="keyboard-and-mouse">
@@ -1277,9 +1365,25 @@
     <label for="end-date" data-i18n="ctl.end">结束日期:</label>
     <input type="date" id="end-date">
     <button type="button" id="query-history-btn" data-i18n="ctl.query">查询历史</button>
-    <button type="button" id="heatmap-toggle-stats">热力图: 关</button>
-    <button type="button" id="lang-toggle-stats" title="切换语言 / Switch language">中文</button>
     <div class="status-display" id="status-display-stats" data-i18n="status.live">当前模式: 实时数据</div>
+    <div class="switch-group">
+        <label class="switch-wrap" title="热力图 / Heatmap">
+            <span class="switch-label" data-i18n="ctl.heatmap">热力图</span>
+            <span class="switch">
+                <input type="checkbox" id="heatmap-toggle-stats">
+                <span class="switch-slider"></span>
+            </span>
+            <span class="switch-state" id="heatmap-state-stats">OFF</span>
+        </label>
+        <label class="switch-wrap" title="切换语言 / Switch language">
+            <span class="switch-label">中文</span>
+            <span class="switch">
+                <input type="checkbox" id="lang-toggle-stats">
+                <span class="switch-slider"></span>
+            </span>
+            <span class="switch-label">EN</span>
+        </label>
+    </div>
 </div>
 
 <div class="peak-cards">
@@ -1816,6 +1920,7 @@
       'ctl.refresh': '刷新实时数据',
       'ctl.import': '导入数据',
       'ctl.export': '导出数据',
+      'ctl.heatmap': '热力图',
       'ctl.trend': '趋势图',
       'status.live': '当前模式: 实时数据',
       'status.history': '查询历史数据:',
@@ -1872,6 +1977,7 @@
       'ctl.refresh': 'Refresh live data',
       'ctl.import': 'Import data',
       'ctl.export': 'Export data',
+      'ctl.heatmap': 'Heatmap',
       'ctl.trend': 'Trend',
       'status.live': 'Mode: Live data',
       'status.history': 'History:',
@@ -1938,13 +2044,33 @@
       const txt = I18N[currentLang][key];
       if (txt) el.textContent = txt;
     });
-    const hm = document.getElementById('heatmap-toggle');
-    if (hm) hm.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
-    const hms = document.getElementById('heatmap-toggle-stats');
-    if (hms) hms.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
-    const lt = document.getElementById('lang-toggle');
-    if (lt) lt.textContent = (currentLang === 'zh') ? 'EN' : '中文';
+    syncHeatmapUI();
+    syncLangUI();
     try { localStorage.setItem('km_lang', currentLang); } catch (_) {}
+  }
+
+  function syncHeatmapUI() {
+    const hm = document.getElementById('heatmap-toggle');
+    if (hm) hm.checked = heatmapEnabled;
+    const hms = document.getElementById('heatmap-toggle-stats');
+    if (hms) hms.checked = heatmapEnabled;
+    const st = document.getElementById('heatmap-state');
+    if (st) st.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
+    const sts = document.getElementById('heatmap-state-stats');
+    if (sts) sts.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
+  }
+
+  function syncLangUI() {
+    const lt = document.getElementById('lang-toggle');
+    if (lt) lt.checked = (currentLang === 'en');
+    const lts = document.getElementById('lang-toggle-stats');
+    if (lts) lts.checked = (currentLang === 'en');
+  }
+
+  function setHeatmap(enabled) {
+    heatmapEnabled = enabled;
+    syncHeatmapUI();
+    applyHeatmap();
   }
 
   /* ── Heatmap ── */
@@ -2057,11 +2183,7 @@
   /* ── Wire up new controls ── */
   const heatmapToggle = document.getElementById('heatmap-toggle');
   if (heatmapToggle) {
-    heatmapToggle.addEventListener('click', () => {
-      heatmapEnabled = !heatmapEnabled;
-      heatmapToggle.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
-      applyHeatmap();
-    });
+    heatmapToggle.addEventListener('change', () => setHeatmap(heatmapToggle.checked));
   }
 
   const trendRefresh = document.getElementById('trend-refresh');
@@ -2075,27 +2197,17 @@
 
   const langToggle = document.getElementById('lang-toggle');
   if (langToggle) {
-    langToggle.addEventListener('click', () => {
-      applyI18n(currentLang === 'zh' ? 'en' : 'zh');
-    });
+    langToggle.addEventListener('change', () => applyI18n(langToggle.checked ? 'en' : 'zh'));
   }
 
   /* ── Stats-page duplicate controls ── */
   const heatmapToggleStats = document.getElementById('heatmap-toggle-stats');
   if (heatmapToggleStats) {
-    heatmapToggleStats.addEventListener('click', () => {
-      heatmapEnabled = !heatmapEnabled;
-      const label = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
-      heatmapToggleStats.textContent = label;
-      if (heatmapToggle) heatmapToggle.textContent = label;
-      applyHeatmap();
-    });
+    heatmapToggleStats.addEventListener('change', () => setHeatmap(heatmapToggleStats.checked));
   }
   const langToggleStats = document.getElementById('lang-toggle-stats');
   if (langToggleStats) {
-    langToggleStats.addEventListener('click', () => {
-      applyI18n(currentLang === 'zh' ? 'en' : 'zh');
-    });
+    langToggleStats.addEventListener('change', () => applyI18n(langToggleStats.checked ? 'en' : 'zh'));
   }
 
   /* ── Page switch slider (实时 / 统计) ── */
