@@ -959,6 +959,47 @@
         .peak-card .peak-value { color: #03dac6; font-size: 30px; font-weight: 700; margin-top: 6px; }
         .peak-card .peak-value small { color: #888; font-size: 14px; font-weight: 500; margin-left: 4px; }
         .peak-card.kps .peak-value { color: #bb86fc; }
+
+        /* Per-app ranking (stats page) */
+        .app-rank {
+            background: var(--keyboard-bg);
+            border: 1px solid var(--key-border);
+            border-radius: 12px;
+            padding: 16px 18px 20px;
+            margin: 0 0 18px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.4);
+        }
+        .app-rank h2 {
+            margin: 0 0 12px;
+            font-size: 16px;
+            color: #e0e0e0;
+        }
+        .app-rank table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        .app-rank th, .app-rank td {
+            text-align: right;
+            padding: 7px 10px;
+            border-bottom: 1px solid #2c2c2c;
+            color: #ccc;
+            white-space: nowrap;
+        }
+        .app-rank th:first-child, .app-rank td:first-child { text-align: left; }
+        .app-rank thead th {
+            color: #999;
+            font-weight: 600;
+            border-bottom: 1px solid #444;
+        }
+        .app-rank .rank-idx { color: #777; width: 28px; }
+        .app-rank .app-name { color: #e0e0e0; font-weight: 600; }
+        .app-rank .app-bar {
+            display: inline-block;
+            height: 8px;
+            border-radius: 4px;
+            background: linear-gradient(90deg, #bb86fc, #9a5cff);
+            margin-right: 8px;
+            vertical-align: middle;
+        }
+        .app-rank .app-share { color: #888; }
+        .app-rank .app-total { color: #03dac6; font-weight: 600; }
     </style>
 </head>
 <body>
@@ -975,9 +1016,11 @@
 </div>
 
 <div class="page-switch" id="page-switch" data-page="live">
-    <div class="thumb" id="page-thumb"></div>
-    <button type="button" id="page-live-btn" class="active" data-i18n="page.live">实时<span class="label-en">Live</span></button>
-    <button type="button" id="page-stats-btn" data-i18n="page.stats">统计<span class="label-en">Stats</span></button>
+    <div class="track">
+        <div class="thumb" id="page-thumb"></div>
+        <button type="button" id="page-live-btn" class="active" data-i18n="page.live">实时<span class="label-en">Live</span></button>
+        <button type="button" id="page-stats-btn" data-i18n="page.stats">统计<span class="label-en">Stats</span></button>
+    </div>
 </div>
 
 <!-- ===================== 实时页面 ===================== -->
@@ -1252,6 +1295,13 @@
     </div>
 </div>
 
+<div class="app-rank" id="app-rank">
+    <h2 data-i18n="stats.appTitle">按应用统计（按键 / 点击）</h2>
+    <div id="app-rank-body">
+        <div class="trend-empty" data-i18n="trend.loading">加载中...</div>
+    </div>
+</div>
+
 <div class="trend-panel" id="trend-panel">
     <h2 data-i18n="trend.title">每日击键量趋势</h2>
     <div class="trend-controls">
@@ -1517,6 +1567,7 @@
     } finally {
       fill.style.width = '100%';
       setTimeout(() => { overlay.classList.remove('show'); }, 350);
+      loadAppStats(startDate, endDate);
     }
   }
 
@@ -1806,7 +1857,14 @@
       'stats.peakTitle': '峰值手速',
       'stats.peakKps': '峰值 KPS（每秒按键）',
       'stats.peakCps': '峰值 CPS（每秒点击）',
-      'stats.peakNone': '暂无记录'
+      'stats.peakNone': '暂无记录',
+      'stats.appTitle': '按应用统计（按键 / 点击）',
+      'stats.appApp': '应用',
+      'stats.appKeys': '按键',
+      'stats.appClicks': '点击',
+      'stats.appShare': '占比',
+      'stats.appTotal': '合计',
+      'stats.appEmpty': '该时间段暂无数据'
     },
     en: {
       'app.title': 'Keyboard & Mouse Click Monitor',
@@ -1855,7 +1913,14 @@
       'stats.peakTitle': 'Peak speed',
       'stats.peakKps': 'Peak KPS (keys/sec)',
       'stats.peakCps': 'Peak CPS (clicks/sec)',
-      'stats.peakNone': 'No record yet'
+      'stats.peakNone': 'No record yet',
+      'stats.appTitle': 'Per-app stats (keys / clicks)',
+      'stats.appApp': 'App',
+      'stats.appKeys': 'Keys',
+      'stats.appClicks': 'Clicks',
+      'stats.appShare': 'Share',
+      'stats.appTotal': 'Total',
+      'stats.appEmpty': 'No data in this period'
     }
   };
 
@@ -2062,11 +2127,65 @@
     if (!isLive) {
       loadTrend();
       loadPeakSummary();
+      const sEl = document.getElementById('start-date');
+      const eEl = document.getElementById('end-date');
+      if (sEl && eEl && sEl.value && eEl.value) {
+        loadAppStats(sEl.value, eEl.value);
+      }
     }
   }
 
   if (pageLiveBtn) pageLiveBtn.addEventListener('click', () => setPage('live'));
   if (pageStatsBtn) pageStatsBtn.addEventListener('click', () => setPage('stats'));
+
+  /* ── Per-app ranking (stats page) ── */
+  async function loadAppStats(start, end) {
+    const body = document.getElementById('app-rank-body');
+    if (!body || !start || !end) return;
+    body.innerHTML = `<div class="trend-empty">${t('trend.loading')}</div>`;
+    try {
+      const resp = await fetch(`${API_URL}/api/daily-app-stats?start=${start}&end=${end}`);
+      if (!resp.ok) throw new Error('http ' + resp.status);
+      const rows = await resp.json();
+      if (!Array.isArray(rows) || rows.length === 0) {
+        body.innerHTML = `<div class="trend-empty">${t('stats.appEmpty')}</div>`;
+        return;
+      }
+      const total = rows.reduce((s, r) => s + (r.total || (r.keys + r.clicks)), 0) || 1;
+      let html = `<table><thead><tr>`
+        + `<th class="rank-idx">#</th>`
+        + `<th>${t('stats.appApp')}</th>`
+        + `<th>${t('stats.appKeys')}</th>`
+        + `<th>${t('stats.appClicks')}</th>`
+        + `<th>${t('stats.appShare')}</th>`
+        + `<th>${t('stats.appTotal')}</th>`
+        + `</tr></thead><tbody>`;
+      rows.forEach((r, i) => {
+        const t0 = r.total || (r.keys + r.clicks);
+        const pct = Math.round((t0 / total) * 100);
+        const barW = Math.max(2, Math.round((t0 / total) * 120));
+        html += `<tr>`
+          + `<td class="rank-idx">${i + 1}</td>`
+          + `<td class="app-name">${escapeHtml(r.app)}</td>`
+          + `<td>${r.keys}</td>`
+          + `<td>${r.clicks}</td>`
+          + `<td class="app-share">${pct}%</td>`
+          + `<td class="app-total"><span class="app-bar" style="width:${barW}px"></span>${t0}</td>`
+          + `</tr>`;
+      });
+      html += `</tbody></table>`;
+      body.innerHTML = html;
+    } catch (e) {
+      console.error('loadAppStats failed:', e);
+      body.innerHTML = `<div class="trend-error">${t('trend.error')}</div>`;
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
 
   /* ── Peak KPS/CPS cards (stats page) ── */
   async function loadPeakSummary() {
