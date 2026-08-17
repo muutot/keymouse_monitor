@@ -165,6 +165,7 @@ impl SqliteBackend {
 
         tinfo!("sqlite", "Database initialization complete.");
         self.init_summary_table();
+        self.init_app_stats_table();
     }
 
     /// Name of the per-day peak-summary companion table.
@@ -200,6 +201,37 @@ impl SqliteBackend {
             .execute_batch(&sql)
             .expect("Failed to create summary table");
         tinfo!("sqlite", "Created daily summary table '{}'.", summary);
+    }
+
+    /// Name of the per-day per-app companion table.
+    fn app_stats_table(&self) -> String {
+        format!("{}_app", self.table_name)
+    }
+
+    fn init_app_stats_table(&self) {
+        let app_stats = self.app_stats_table();
+        let exists: bool = {
+            let mut stmt = self
+                .conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                )
+                .expect("Failed to prepare app-stats schema check");
+            stmt.query_row([&app_stats], |row| row.get::<_, i64>(0))
+                .unwrap_or(0)
+                > 0
+        };
+        if exists {
+            return;
+        }
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (date TEXT, app TEXT, keys INTEGER NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (date, app))",
+            app_stats
+        );
+        self.conn
+            .execute_batch(&sql)
+            .expect("Failed to create app-stats table");
+        tinfo!("sqlite", "Created daily app-stats table '{}'.", app_stats);
     }
 
 }
@@ -460,6 +492,75 @@ impl DatabaseBackend for SqliteBackend {
         let mut out = Vec::new();
         for r in rows {
             out.push(r.map_err(|e| format!("read summary range: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    fn upsert_daily_app_stats(
+        &self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        let app_table = self.app_stats_table();
+        // The map is the full-day cumulative; replace (not add) it.
+        if app_stats.is_empty() {
+            let delete_sql = format!("DELETE FROM {} WHERE date = ?1", app_table);
+            self.conn
+                .execute(&delete_sql, [date_str])
+                .map_err(|e| format!("delete empty app stats: {e}"))?;
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("begin app tx: {e}"))?;
+        let delete_sql = format!("DELETE FROM {} WHERE date = ?1", app_table);
+        tx.execute(&delete_sql, [date_str])
+            .map_err(|e| format!("delete app stats: {e}"))?;
+        let upsert_sql = format!(
+            "INSERT OR REPLACE INTO {} (date, app, keys, clicks) VALUES (?1, ?2, ?3, ?4)",
+            app_table
+        );
+        {
+            let mut stmt = tx
+                .prepare_cached(&upsert_sql)
+                .map_err(|e| format!("prepare app upsert: {e}"))?;
+            for (app, (keys, clicks)) in app_stats {
+                stmt.execute([date_str, app, &keys.to_string(), &clicks.to_string()])
+                    .map_err(|e| format!("upsert app stat: {e}"))?;
+            }
+        }
+        tx.commit().map_err(|e| format!("commit app: {e}"))?;
+        Ok(())
+    }
+
+    fn get_daily_app_stats_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        let app_table = self.app_stats_table();
+        let sql = format!(
+            "SELECT app, SUM(keys), SUM(clicks) FROM {} \
+             WHERE date BETWEEN ?1 AND ?2 GROUP BY app",
+            app_table
+        );
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare app range: {e}"))?;
+        let rows = stmt
+            .query_map([start_date, end_date], |row| {
+                let app: String = row.get(0)?;
+                let keys: i64 = row.get(1)?;
+                let clicks: i64 = row.get(2)?;
+                Ok((app, keys.max(0) as u64, clicks.max(0) as u64))
+            })
+            .map_err(|e| format!("query app range: {e}"))?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let (app, keys, clicks) = r.map_err(|e| format!("read app range: {e}"))?;
+            out.insert(app, (keys, clicks));
         }
         Ok(out)
     }

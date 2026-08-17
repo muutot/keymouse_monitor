@@ -129,6 +129,25 @@ pub trait DatabaseBackend: Send {
     ) -> Result<Vec<(String, u64, u64)>, String> {
         Ok(Vec::new())
     }
+    /// Persist the per-app (keys, clicks) cumulative for a date. The map is
+    /// the full-day value (not a delta), so backends replace rather than add.
+    fn upsert_daily_app_stats(
+        &self,
+        _date_str: &str,
+        _app_stats: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Aggregate per-app (keys, clicks) across a date range, summed per app.
+    /// Used by the stats page "top apps" ranking.
+    #[allow(dead_code)]
+    fn get_daily_app_stats_range(
+        &self,
+        _start_date: &str,
+        _end_date: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        Ok(HashMap::new())
+    }
     fn export_to_json(
         &self,
         format: &str,
@@ -484,6 +503,26 @@ impl Database {
     ) -> Vec<(String, u64, u64)> {
         self.read_with_fallback("get_daily_summary_range", |b| {
             b.get_daily_summary_range(start_date, end_date)
+        })
+    }
+
+    pub fn upsert_daily_app_stats(
+        &mut self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+    ) {
+        self.write_with_fallback("upsert_daily_app_stats", Some(date_str), |b| {
+            b.upsert_daily_app_stats(date_str, app_stats)
+        })
+    }
+
+    pub fn get_daily_app_stats_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> HashMap<String, (u64, u64)> {
+        self.read_with_fallback("get_daily_app_stats_range", |b| {
+            b.get_daily_app_stats_range(start_date, end_date)
         })
     }
 

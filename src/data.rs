@@ -41,6 +41,8 @@ pub struct SaveResult {
     pub yesterday_peak_kps: u64,
     /// Yesterday's peak CPS, populated only on rollover.
     pub yesterday_peak_cps: u64,
+    /// Per-app snapshot of *yesterday* on rollover, otherwise empty.
+    pub app_yesterday: HashMap<String, (u64, u64)>,
 }
 
 pub struct MonitorData {
@@ -56,6 +58,10 @@ pub struct MonitorData {
     cur_sec_clicks: u64,
     /// Wall-clock second the `cur_sec_*` counters belong to.
     cur_sec_epoch: u64,
+    /// Per-app cumulative (keys, clicks) already flushed to DB.
+    app_base: HashMap<String, (u64, u64)>,
+    /// Per-app incremental (keys, clicks) since last save.
+    app_incr: HashMap<String, (u64, u64)>,
 }
 
 /// Truncated unix seconds; used to bucket events into 1-second windows for
@@ -99,13 +105,15 @@ impl MonitorData {
             cur_sec_keys: 0,
             cur_sec_clicks: 0,
             cur_sec_epoch: start_epoch,
+            app_base: HashMap::new(),
+            app_incr: HashMap::new(),
         }
     }
 
     /// Record an input event of the given kind. Always increments the
     /// per-key count; `Keyboard`/`MouseClick` events additionally update the
     /// rolling 1-second window that produces the daily peak KPS / CPS.
-    pub fn record_event(&mut self, key_name: &str, kind: EventKind) {
+    pub fn record_event(&mut self, key_name: &str, kind: EventKind, app: &str) {
         *self
             .incremental_counts
             .entry(key_name.to_string())
@@ -125,15 +133,22 @@ impl MonitorData {
             self.cur_sec_epoch = sec;
         }
         match kind {
-            EventKind::Keyboard => self.cur_sec_keys += 1,
-            EventKind::MouseClick => self.cur_sec_clicks += 1,
+            EventKind::Keyboard => {
+                self.cur_sec_keys += 1;
+                self.app_incr.entry(app.to_string()).or_insert((0, 0)).0 += 1;
+            }
+            EventKind::MouseClick => {
+                self.cur_sec_clicks += 1;
+                self.app_incr.entry(app.to_string()).or_insert((0, 0)).1 += 1;
+            }
             EventKind::Other => {}
         }
     }
 
     /// Convenience for non-key/non-click counters (e.g. scroll direction).
+    #[allow(dead_code)]
     pub fn increase_count(&mut self, key_name: &str) {
-        self.record_event(key_name, EventKind::Other);
+        self.record_event(key_name, EventKind::Other, "unknown");
     }
 
     pub fn get_key_counts(&self) -> HashMap<String, u64> {
@@ -173,7 +188,14 @@ impl MonitorData {
             let yesterday_peak_kps = self.peak_kps;
             let yesterday_peak_cps = self.peak_cps;
             let yesterday_snapshot = mem::take(&mut self.base_counts);
+            let app_yesterday = mem::take(&mut self.app_base);
             let old_today = mem::replace(&mut self.today, today_str);
+            // Merge any pending per-app increments into today's cumulative base.
+            for (app, (keys, clicks)) in self.app_incr.drain() {
+                let entry = self.app_base.entry(app).or_insert((0, 0));
+                entry.0 += keys;
+                entry.1 += clicks;
+            }
             for (key, value) in self.incremental_counts.drain() {
                 *self.base_counts.entry(key).or_insert(0) += value;
             }
@@ -192,6 +214,7 @@ impl MonitorData {
                 peak_cps: 0,
                 yesterday_peak_kps,
                 yesterday_peak_cps,
+                app_yesterday,
             });
         }
 
@@ -207,6 +230,12 @@ impl MonitorData {
         for (key, value) in &delta {
             *self.base_counts.entry(key.clone()).or_insert(0) += value;
         }
+        // Merge pending per-app increments into today's cumulative base.
+        for (app, (keys, clicks)) in self.app_incr.drain() {
+            let entry = self.app_base.entry(app).or_insert((0, 0));
+            entry.0 += keys;
+            entry.1 += clicks;
+        }
         Some(SaveResult {
             date: self.today.clone(),
             delta,
@@ -216,6 +245,7 @@ impl MonitorData {
             peak_cps: self.peak_cps,
             yesterday_peak_kps: 0,
             yesterday_peak_cps: 0,
+            app_yesterday: HashMap::new(),
         })
     }
 
@@ -229,8 +259,12 @@ impl MonitorData {
                     result.yesterday_peak_kps,
                     result.yesterday_peak_cps,
                 );
+                db.upsert_daily_app_stats(&result.date, &result.app_yesterday);
                 if !self.base_counts.is_empty() {
                     db.upsert_day_stats(&self.today, &self.base_counts);
+                }
+                if !self.app_base.is_empty() {
+                    db.upsert_daily_app_stats(&self.today, &self.app_base);
                 }
             } else {
                 match update_mode {
@@ -239,6 +273,8 @@ impl MonitorData {
                 }
                 // Keep the running daily peak updated.
                 db.upsert_daily_summary(&result.date, result.peak_kps, result.peak_cps);
+                // Flush per-app cumulative (keys, clicks).
+                db.upsert_daily_app_stats(&result.date, &self.app_base);
             }
         }
     }
@@ -260,6 +296,8 @@ mod tests {
             cur_sec_keys: 0,
             cur_sec_clicks: 0,
             cur_sec_epoch: now_secs(),
+            app_base: HashMap::new(),
+            app_incr: HashMap::new(),
         }
     }
 
@@ -355,6 +393,8 @@ mod tests {
             cur_sec_keys: 0,
             cur_sec_clicks: 0,
             cur_sec_epoch: now_secs(),
+            app_base: HashMap::new(),
+            app_incr: HashMap::new(),
         };
         data.increase_count("a");
         data.increase_count("b");
@@ -462,6 +502,8 @@ mod tests {
             cur_sec_keys: 0,
             cur_sec_clicks: 0,
             cur_sec_epoch: now_secs(),
+            app_base: HashMap::new(),
+            app_incr: HashMap::new(),
         };
         assert_eq!(data.base_counts.get("a"), Some(&10));
 
@@ -484,5 +526,26 @@ mod tests {
         assert_eq!(saved.get("a"), Some(&12), "a was 11, incremented by 1 -> 12");
         assert_eq!(saved.get("b"), Some(&1), "b unchanged");
         assert_eq!(saved.get("c"), Some(&1), "c new -> 1");
+    }
+
+    #[test]
+    fn test_record_event_attributes_by_app() {
+        let mut data = make_empty();
+        let today = make_today();
+
+        // Keys in app A, clicks in app B, a scroll (Other) in app A.
+        data.record_event("a", EventKind::Keyboard, "code.exe");
+        data.record_event("a", EventKind::Keyboard, "code.exe");
+        data.record_event("left", EventKind::MouseClick, "explorer.exe");
+        data.record_event("mouse_scroll_up", EventKind::Other, "code.exe");
+
+        let mut db = make_db();
+        data.save_to_db(&mut db, &UpdateMode::Full);
+
+        let app_stats = db.get_daily_app_stats_range(&today, &today);
+        assert_eq!(app_stats.get("code.exe"), Some(&(2u64, 0u64)), "code.exe: 2 keys, 0 clicks");
+        assert_eq!(app_stats.get("explorer.exe"), Some(&(0u64, 1u64)), "explorer.exe: 0 keys, 1 click");
+        // Scroll (Other) does NOT contribute to keys/clicks per app.
+        assert_eq!(app_stats.get("code.exe").map(|(_, c)| c), Some(&0u64));
     }
 }

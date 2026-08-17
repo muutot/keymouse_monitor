@@ -34,6 +34,17 @@ struct FlatSummary {
     peak_cps: u64,
 }
 
+/// Per-day, per-app cumulative (keys, clicks). Stored in plaintext like the
+/// per-key `FlatStat` / `FlatSummary` aggregates (low-sensitivity, and the
+/// app granularity matches keyStats' process-level attribution).
+#[derive(Debug, Serialize, Deserialize)]
+struct AppStatDoc {
+    date: String,
+    app: String,
+    keys: u64,
+    clicks: u64,
+}
+
 /// A single encrypted, per-device daily snapshot used by the E2E sync mode.
 /// The server only ever stores opaque `blob` ciphertext; the passphrase never
 /// leaves the local machine.
@@ -281,6 +292,13 @@ impl MongoBackend {
         self.client
             .database(&self.db_name)
             .collection(&format!("{}_summary", self.collection_name))
+    }
+
+    /// Per-day, per-app companion collection (always plaintext).
+    fn app_stats_collection(&self) -> mongodb::Collection<AppStatDoc> {
+        self.client
+            .database(&self.db_name)
+            .collection(&format!("{}_app", self.collection_name))
     }
 
     fn encrypt_map(&self, data: &HashMap<String, u64>) -> Result<String, String> {
@@ -676,6 +694,81 @@ impl DatabaseBackend for MongoBackend {
             let mut out = Vec::new();
             while let Ok(Some(doc)) = cursor.try_next().await {
                 out.push((doc.date, doc.peak_kps, doc.peak_cps));
+            }
+            Ok(out)
+        })
+    }
+
+    fn upsert_daily_app_stats(
+        &self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        // The map is the full-day cumulative; replace (not add) it.
+        let col = self.app_stats_collection();
+        let ns = col.namespace();
+        let client = &self.client;
+        self.rt.block_on(async {
+            if app_stats.is_empty() {
+                col.delete_many(doc! { "date": date_str })
+                    .await
+                    .map_err(|e| format!("delete app stats: {e}"))?;
+                return Ok(());
+            }
+            let mut models: Vec<WriteModel> = Vec::with_capacity(1 + app_stats.len());
+            models.push(
+                DeleteManyModel::builder()
+                    .namespace(ns.clone())
+                    .filter(doc! { "date": date_str })
+                    .build()
+                    .into(),
+            );
+            for (app, (keys, clicks)) in app_stats {
+                models.push(
+                    InsertOneModel::builder()
+                        .namespace(ns.clone())
+                        .document(doc! {
+                            "date": date_str,
+                            "app": app,
+                            "keys": *keys as i64,
+                            "clicks": *clicks as i64,
+                        })
+                        .build()
+                        .into(),
+                );
+            }
+            client
+                .bulk_write(models)
+                .await
+                .map_err(|e| format!("upsert app stats: {e}"))?;
+            Ok::<(), String>(())
+        })
+    }
+
+    fn get_daily_app_stats_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        let col = self.app_stats_collection();
+        let pipeline = vec![
+            doc! { "$match": { "date": { "$gte": start_date, "$lte": end_date } } },
+            doc! { "$group": { "_id": "$app", "keys": { "$sum": "$keys" }, "clicks": { "$sum": "$clicks" } } },
+        ];
+        self.rt.block_on(async {
+            let mut cursor = col
+                .aggregate(pipeline)
+                .await
+                .map_err(|e| format!("aggregate app stats: {e}"))?;
+            let mut out = HashMap::new();
+            while let Ok(Some(doc)) = cursor.try_next().await {
+                if let (Some(app), Some(keys), Some(clicks)) = (
+                    doc.get_str("_id").ok().map(String::from),
+                    doc.get_i64("keys").ok().map(|v| v as u64),
+                    doc.get_i64("clicks").ok().map(|v| v as u64),
+                ) {
+                    out.insert(app, (keys, clicks));
+                }
             }
             Ok(out)
         })
