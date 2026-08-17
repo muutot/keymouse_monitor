@@ -100,8 +100,26 @@ impl BackendType {
 pub trait DatabaseBackend: Send {
     fn get_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String>;
     fn get_stats_for_range(&self, start_date: &str, end_date: &str) -> Result<HashMap<String, u64>, String>;
+    /// Per-day total counts for a date range, sorted ascending by date.
+    /// Used by the frontend trend chart. Returns `(date, total)`.
+    fn get_daily_totals(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let _ = start_date;
+        let _ = end_date;
+        Ok(Vec::new())
+    }
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String>;
     fn merge_incremental_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String>;
+    /// Persist the daily peak keys-per-second and clicks-per-second for a
+    /// date. Peak values are monotonic per day, so this replaces (not adds).
+    fn upsert_daily_summary(&self, date_str: &str, peak_kps: u64, peak_cps: u64) -> Result<(), String>;
+    /// Load the daily peak (kps, cps) for a date, if recorded.
+    fn get_daily_summary(&self, _date_str: &str) -> Result<Option<(u64, u64)>, String> {
+        Ok(None)
+    }
     fn export_to_json(
         &self,
         format: &str,
@@ -422,6 +440,12 @@ impl Database {
         })
     }
 
+    pub fn get_daily_totals(&self, start_date: &str, end_date: &str) -> Vec<(String, u64)> {
+        self.read_with_fallback("get_daily_totals", |b| {
+            b.get_daily_totals(start_date, end_date)
+        })
+    }
+
     pub fn upsert_day_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) {
         self.write_with_fallback("upsert_day_stats", Some(date_str), |b| {
             b.upsert_day_stats(date_str, data)
@@ -432,6 +456,16 @@ impl Database {
         self.write_with_fallback("merge_incremental_stats", Some(date_str), |b| {
             b.merge_incremental_stats(date_str, data)
         })
+    }
+
+    pub fn upsert_daily_summary(&mut self, date_str: &str, peak_kps: u64, peak_cps: u64) {
+        self.write_with_fallback("upsert_daily_summary", Some(date_str), |b| {
+            b.upsert_daily_summary(date_str, peak_kps, peak_cps)
+        })
+    }
+
+    pub fn get_daily_summary(&self, date_str: &str) -> Option<(u64, u64)> {
+        self.read_with_fallback("get_daily_summary", |b| b.get_daily_summary(date_str))
     }
 
     pub fn export_to_json(

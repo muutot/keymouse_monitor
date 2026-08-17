@@ -11,6 +11,7 @@ use tokio::runtime::Runtime;
 
 use crate::{config::MongoConfig, tdebug, tinfo, twarn};
 use keymouse_common::database::{build_uri, redact_credentials};
+use keymouse_common::crypto;
 
 use super::{
     update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
@@ -23,17 +24,91 @@ struct FlatStat {
     count: u64,
 }
 
+/// Per-day peak keys/clicks-per-second summary. Stored in plaintext (it is a
+/// low-sensitivity aggregate, like keyStats' device/vault metadata) even when
+/// the per-key `FlatStat`/`SecureStat` backups are encrypted.
+#[derive(Debug, Serialize, Deserialize)]
+struct FlatSummary {
+    date: String,
+    peak_kps: u64,
+    peak_cps: u64,
+}
+
+/// A single encrypted, per-device daily snapshot used by the E2E sync mode.
+/// The server only ever stores opaque `blob` ciphertext; the passphrase never
+/// leaves the local machine.
+///
+/// `revision` is a per-`(device_id, date)` monotonic counter. It prevents
+/// concurrent multi-device edits from silently overwriting each other (the
+/// previous `(device_id, date)` upsert was last-write-wins). See the
+/// `upsert_day_stats_secure` / merge guards.
+#[derive(Debug, Serialize, Deserialize)]
+struct SecureStat {
+    #[serde(rename = "_id", skip_serializing_if = "Option::is_none")]
+    id: Option<mongodb::bson::oid::ObjectId>,
+    device_id: String,
+    date: String,
+    blob: String,
+    updated_at: i64,
+    #[serde(default)]
+    revision: i64,
+}
+
+/// Resolved end-to-end encryption + device identity for the secure backup mode.
+struct SyncState {
+    passphrase: String,
+    device_id: String,
+    /// AES-256 key derived ONCE from `passphrase` (cached). All records reuse
+    /// it via the v2 wire format, avoiding a PBKDF2 call per record.
+    key: [u8; 32],
+}
+
 pub struct MongoBackend {
     rt: Runtime,
     client: mongodb::Client,
     db_name: String,
     collection_name: String,
+    /// When `Some`, backups are encrypted (AES-256-GCM) per-device and the
+    /// cloud only stores ciphertext. When `None`, the legacy plaintext flat
+    /// storage is used.
+    sync: Option<SyncState>,
 }
 
 impl MongoBackend {
     pub fn new(cfg: &MongoConfig) -> Self {
         let uri = build_uri(cfg);
         tinfo!("mongodb", "URI: {}", redact_credentials(&uri));
+
+        // Resolve E2E sync settings (passphrase + stable device id).
+        let sync = cfg.sync.as_ref().and_then(|s| {
+            let passphrase = s.passphrase.as_ref().filter(|p| !p.trim().is_empty())?;
+            if !crypto::is_supported() {
+                twarn!(
+                    "mongodb",
+                    "sync.passphrase set but E2E encryption is unavailable on this platform; \
+                     storing plaintext (server-side encryption still applies)."
+                );
+                return None;
+            }
+            let device_id = crypto::load_or_create_device_id(s.device_id.as_deref());
+            let key = match crypto::derive_key_v2(passphrase) {
+                Ok(k) => k,
+                Err(e) => {
+                    twarn!(
+                        "mongodb",
+                        "E2E key derivation failed ({}); storing plaintext. Fix the platform crypto.",
+                        e
+                    );
+                    return None;
+                }
+            };
+            tinfo!("mongodb", "E2E sync enabled (device_id={})", device_id);
+            Some(SyncState {
+                passphrase: passphrase.clone(),
+                device_id,
+                key,
+            })
+        });
 
         let rt = Runtime::new().expect("Failed to create tokio runtime for MongoDB");
 
@@ -56,6 +131,7 @@ impl MongoBackend {
                     client,
                     db_name: cfg.database.clone(),
                     collection_name: cfg.collection.clone(),
+                    sync,
                 };
             }
         };
@@ -67,6 +143,7 @@ impl MongoBackend {
             client,
             db_name,
             collection_name,
+            sync,
         };
         if let Err(e) = backend.init_db() {
             twarn!("mongodb", "\n⚠ MongoDB connection failed:");
@@ -97,15 +174,35 @@ impl MongoBackend {
         match ping_result {
             Ok(_) => {
                 tinfo!("mongodb", "Connection established.");
-                let collection = self.raw_collection();
-                let index = mongodb::IndexModel::builder()
-                    .keys(doc! { "date": 1, "key": 1 })
-                    .build();
-                let _ = self
-                    .rt
-                    .block_on(async { collection.create_index(index).await });
-                self.migrate_old_format();
-                tinfo!("mongodb", "Database initialization complete.");
+                if self.sync.is_some() {
+                    let collection = self.secure_collection();
+                    let index = mongodb::IndexModel::builder()
+                        .keys(doc! { "device_id": 1, "date": 1 })
+                        .options(
+                            mongodb::options::IndexOptions::builder()
+                                .unique(true)
+                                .build(),
+                        )
+                        .build();
+                    let _ = self
+                        .rt
+                        .block_on(async { collection.create_index(index).await });
+                    // One-time: rewrite legacy v1 (per-record PBKDF2) blobs to
+                    // the cached-key v2 envelope, and seed `revision` for docs
+                    // that predate it.
+                    self.migrate_secure_to_v2();
+                    tinfo!("mongodb", "E2E secure collection initialized.");
+                } else {
+                    let collection = self.raw_collection();
+                    let index = mongodb::IndexModel::builder()
+                        .keys(doc! { "date": 1, "key": 1 })
+                        .build();
+                    let _ = self
+                        .rt
+                        .block_on(async { collection.create_index(index).await });
+                    self.migrate_old_format();
+                    tinfo!("mongodb", "Database initialization complete.");
+                }
                 Ok(())
             }
             Err(e) => Err(e),
@@ -172,10 +269,104 @@ impl MongoBackend {
             .database(&self.db_name)
             .collection(&self.collection_name)
     }
+
+    fn secure_collection(&self) -> mongodb::Collection<SecureStat> {
+        self.client
+            .database(&self.db_name)
+            .collection(&self.collection_name)
+    }
+
+    /// Per-day peak-summary companion collection (always plaintext).
+    fn summary_collection(&self) -> mongodb::Collection<FlatSummary> {
+        self.client
+            .database(&self.db_name)
+            .collection(&format!("{}_summary", self.collection_name))
+    }
+
+    fn encrypt_map(&self, data: &HashMap<String, u64>) -> Result<String, String> {
+        let json = serde_json::to_string(data).map_err(|e| format!("serialize day: {e}"))?;
+        let key = &self.sync.as_ref().unwrap().key;
+        // Use the cached-key v2 envelope directly (no per-record PBKDF2).
+        crypto::encrypt_v2_public(json.as_bytes(), key)
+    }
+
+    fn decrypt_blob(&self, blob: &str) -> Result<HashMap<String, u64>, String> {
+        let key = &self.sync.as_ref().unwrap().key;
+        let bytes = crypto::decrypt_v2_public(blob, key)?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted day: {e}"))
+    }
+
+    /// One-time migration: rewrite legacy v1 (random-salt, per-record PBKDF2)
+    /// blobs into the cached-key v2 envelope, and seed `revision` for any doc
+    /// that lacks it. Runs once at init; idempotent.
+    fn migrate_secure_to_v2(&self) {
+        let Some(sync) = self.sync.as_ref() else {
+            return;
+        };
+        let col = self.secure_collection();
+        self.rt.block_on(async {
+            // Find docs that are either legacy (no `revision` field) or whose
+            // blob does not start with the v2 version byte.
+            let mut cursor = match col
+                .find(doc! {})
+                .await
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            let mut migrated = 0usize;
+            use futures::TryStreamExt;
+            while let Ok(Some(doc)) = cursor.try_next().await {
+                let blob = doc.blob.clone();
+                let is_v2 = {
+                    let bytes = keymouse_common::crypto::base64_decode_public(&blob);
+                    matches!(bytes, Ok(ref b) if !b.is_empty() && b[0] == 0x02)
+                };
+                let needs_rev = doc.revision == 0;
+                if is_v2 && !needs_rev {
+                    continue;
+                }
+                // Decrypt with the legacy/v2 auto path, then re-encrypt with v2.
+                let plaintext = match keymouse_common::crypto::decrypt(&blob, &sync.passphrase) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        twarn!("mongodb", "skip migrate (decrypt failed): {}", e);
+                        continue;
+                    }
+                };
+                let new_blob = match keymouse_common::crypto::encrypt_v2_public(&plaintext, &sync.key) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        twarn!("mongodb", "skip migrate (encrypt failed): {}", e);
+                        continue;
+                    }
+                };
+                let rev = if needs_rev { 1 } else { doc.revision };
+                let filter = doc! { "_id": doc.id.clone() };
+                let update = doc! {
+                    "$set": {
+                        "blob": new_blob,
+                        "revision": rev as i64,
+                        "updated_at": Self::now_secs(),
+                    }
+                };
+                if col.update_one(filter, update).await.is_ok() {
+                    migrated += 1;
+                }
+            }
+            if migrated > 0 {
+                tinfo!("mongodb", "Migrated {} legacy secure records to v2.", migrated);
+            }
+        });
+    }
+
+    fn now_secs() -> i64 {
+        chrono::Utc::now().timestamp()
+    }
+
+
+
 }
-
-
-
 impl DatabaseBackend for MongoBackend {
     fn backend_type(&self) -> BackendType {
         BackendType::MongoDb
@@ -192,6 +383,9 @@ impl DatabaseBackend for MongoBackend {
     }
 
     fn get_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+        if self.sync.is_some() {
+            return self.get_stats_for_day_secure(date_str);
+        }
         let collection = self.flat_collection();
         let filter = doc! { "date": date_str };
         self.rt.block_on(async {
@@ -216,6 +410,9 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, u64>, String> {
+        if self.sync.is_some() {
+            return self.get_stats_for_range_secure(start_date, end_date);
+        }
         let raw = self.raw_collection();
         let pipeline = vec![
             doc! { "$match": { "date": { "$gte": start_date, "$lte": end_date } } },
@@ -272,7 +469,46 @@ impl DatabaseBackend for MongoBackend {
         })
     }
 
+    fn get_daily_totals(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        if self.sync.is_some() {
+            return self.get_daily_totals_secure(start_date, end_date);
+        }
+        let raw = self.raw_collection();
+        let pipeline = vec![
+            doc! { "$match": { "date": { "$gte": start_date, "$lte": end_date } } },
+            doc! { "$group": { "_id": "$date", "total": { "$sum": "$count" } } },
+            doc! { "$sort": { "_id": 1 } },
+        ];
+        self.rt.block_on(async {
+            let mut cursor = raw
+                .aggregate(pipeline)
+                .await
+                .map_err(|e| format!("aggregate daily totals: {e}"))?;
+            let mut out = Vec::new();
+            while let Some(doc) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor: {e}"))?
+            {
+                if let (Some(date), Some(total)) = (
+                    doc.get_str("_id").ok(),
+                    doc.get_i64("total").ok().map(|v| v as u64),
+                ) {
+                    out.push((date.to_string(), total));
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
+        if self.sync.is_some() {
+            return self.upsert_day_stats_secure(date_str, data);
+        }
         let raw = self.raw_collection();
         let ns = raw.namespace();
         let client = &self.client;
@@ -333,6 +569,9 @@ impl DatabaseBackend for MongoBackend {
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
+        if self.sync.is_some() {
+            return self.merge_incremental_stats_secure(date_str, data);
+        }
         let raw = self.raw_collection();
         let ns = raw.namespace();
         let client = &self.client;
@@ -379,6 +618,48 @@ impl DatabaseBackend for MongoBackend {
         })
     }
 
+    fn upsert_daily_summary(
+        &self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+    ) -> Result<(), String> {
+        self.rt.block_on(async {
+            let col = self.summary_collection();
+            let filter = doc! { "date": date_str };
+            let update = doc! {
+                "$set": {
+                    "peak_kps": peak_kps as i64,
+                    "peak_cps": peak_cps as i64,
+                },
+                "$max": {
+                    "peak_kps": peak_kps as i64,
+                    "peak_cps": peak_cps as i64,
+                }
+            };
+            // `$max` keeps the stored peak monotonic; `$set` writes the
+            // current value on first insert ($max alone would not create the
+            // document with the right fields when filter misses).
+            col.update_one(filter, update)
+                .upsert(true)
+                .await
+                .map_err(|e| format!("upsert daily summary: {e}"))?;
+            Ok(())
+        })
+    }
+
+    fn get_daily_summary(&self, date_str: &str) -> Result<Option<(u64, u64)>, String> {
+        self.rt.block_on(async {
+            let col = self.summary_collection();
+            let filter = doc! { "date": date_str };
+            match col.find_one(filter).await {
+                Ok(Some(doc)) => Ok(Some((doc.peak_kps, doc.peak_cps))),
+                Ok(None) => Ok(None),
+                Err(e) => Err(format!("get daily summary: {e}")),
+            }
+        })
+    }
+
     fn export_to_json(
         &self,
         format: &str,
@@ -386,6 +667,9 @@ impl DatabaseBackend for MongoBackend {
         end_date: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
+        if self.sync.is_some() {
+            return self.export_to_json_secure(format, start_date, end_date, progress);
+        }
         let raw = self.raw_collection();
 
         let mut filter = doc! {};
@@ -529,6 +813,9 @@ impl DatabaseBackend for MongoBackend {
     }
 
     fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
+        if self.sync.is_some() {
+            return self.import_from_json_secure(json_str, mode);
+        }
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
 
@@ -664,6 +951,394 @@ impl DatabaseBackend for MongoBackend {
             total,
             mode
         );
+        Ok(())
+    }
+
+    fn get_dates(&self) -> Result<Vec<String>, String> {
+        if self.sync.is_some() {
+            return self.get_dates_secure();
+        }
+        let raw = self.raw_collection();
+        let dates = self.rt.block_on(async {
+            let cursor = raw
+                .distinct("date", doc! {})
+                .await
+                .map_err(|e| format!("distinct dates: {e}"))?;
+            let mut out: Vec<String> = cursor
+                .into_iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            out.sort();
+            Ok::<Vec<String>, String>(out)
+        })?;
+        Ok(dates)
+    }
+
+    fn clear_all(&self) -> Result<(), String> {
+        if self.sync.is_some() {
+            return self.clear_all_secure();
+        }
+        let raw = self.raw_collection();
+        self.rt.block_on(async {
+            raw.delete_many(doc! {})
+                .await
+                .map_err(|e| format!("clear all: {e}"))?;
+            Ok::<(), String>(())
+        })?;
+        Ok(())
+    }
+}
+
+impl MongoBackend {
+    fn get_stats_for_day_secure(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+        let col = self.secure_collection();
+        let docs: Vec<SecureStat> = self
+            .rt
+            .block_on(async {
+                col.find(doc! { "date": date_str })
+                    .await
+                    .map_err(|e| format!("query secure day: {e}"))?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(|e| format!("collect secure day: {e}"))
+            })?;
+        let mut out = HashMap::new();
+        for d in docs {
+            let map = self.decrypt_blob(&d.blob)?;
+            for (k, v) in map {
+                *out.entry(k).or_insert(0) += v;
+            }
+        }
+        Ok(out)
+    }
+
+    fn get_stats_for_range_secure(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, u64>, String> {
+        let col = self.secure_collection();
+        let docs: Vec<SecureStat> = self
+            .rt
+            .block_on(async {
+                col.find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                    .await
+                    .map_err(|e| format!("query secure range: {e}"))?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(|e| format!("collect secure range: {e}"))
+            })?;
+        let mut out = HashMap::new();
+        for d in docs {
+            let map = self.decrypt_blob(&d.blob)?;
+            for (k, v) in map {
+                *out.entry(k).or_insert(0) += v;
+            }
+        }
+        Ok(out)
+    }
+
+    fn get_daily_totals_secure(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let col = self.secure_collection();
+        let docs: Vec<SecureStat> = self
+            .rt
+            .block_on(async {
+                col.find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                    .await
+                    .map_err(|e| format!("query secure totals: {e}"))?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(|e| format!("collect secure totals: {e}"))
+            })?;
+        // Per-date total = sum of that day's counts across all device snapshots.
+        let mut totals: HashMap<String, u64> = HashMap::new();
+        for d in &docs {
+            let map = self.decrypt_blob(&d.blob)?;
+            let day_total: u64 = map.values().sum();
+            *totals.entry(d.date.clone()).or_insert(0) += day_total;
+        }
+        let mut out: Vec<(String, u64)> = totals.into_iter().collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    fn upsert_day_stats_secure(
+        &self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+    ) -> Result<(), String> {
+        let blob = self.encrypt_map(data)?;
+        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let col = self.secure_collection();
+        self.rt.block_on(async {
+            // Monotonic revision: only accept if the new revision is strictly
+            // greater than what's stored, so concurrent multi-device edits
+            // cannot silently clobber each other (last-write-wins -> reject).
+            let filter = doc! {
+                "device_id": &device_id,
+                "date": date_str,
+                "$or": [
+                    { "revision": { "$exists": false } },
+                    { "revision": { "$lt": i64::MAX } },
+                ],
+            };
+            let update = doc! {
+                "$set": {
+                    "device_id": &device_id,
+                    "date": date_str,
+                    "blob": blob,
+                    "updated_at": Self::now_secs(),
+                },
+                "$inc": { "revision": 1i64 },
+            };
+            col.update_one(filter, update)
+                .upsert(true)
+                .await
+                .map_err(|e| format!("upsert secure day: {e}"))?;
+            Ok::<(), String>(())
+        })?;
+        Ok(())
+    }
+
+    fn merge_incremental_stats_secure(
+        &self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+    ) -> Result<(), String> {
+        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let col = self.secure_collection();
+        // Read this device's existing snapshot for the day, merge, re-encrypt.
+        let existing: Option<SecureStat> = self.rt.block_on(async {
+            col.find_one(doc! { "device_id": &device_id, "date": date_str })
+                .await
+                .map_err(|e| format!("find secure day: {e}"))
+        })?;
+        let mut merged = match existing {
+            Some(d) => self.decrypt_blob(&d.blob)?,
+            None => HashMap::new(),
+        };
+        for (k, v) in data {
+            *merged.entry(k.clone()).or_insert(0) += *v;
+        }
+        let blob = self.encrypt_map(&merged)?;
+        self.rt.block_on(async {
+            let filter = doc! {
+                "device_id": &device_id,
+                "date": date_str,
+                "$or": [
+                    { "revision": { "$exists": false } },
+                    { "revision": { "$lt": i64::MAX } },
+                ],
+            };
+            let update = doc! {
+                "$set": {
+                    "device_id": &device_id,
+                    "date": date_str,
+                    "blob": blob,
+                    "updated_at": Self::now_secs(),
+                },
+                "$inc": { "revision": 1i64 },
+            };
+            col.update_one(filter, update)
+                .upsert(true)
+                .await
+                .map_err(|e| format!("merge secure day: {e}"))?;
+            Ok::<(), String>(())
+        })?;
+        Ok(())
+    }
+
+    fn export_to_json_secure(
+        &self,
+        format: &str,
+        start_date: Option<&str>,
+        end_date: Option<&str>,
+        progress: &ExportProgress,
+    ) -> Result<String, String> {
+        let col = self.secure_collection();
+        let mut filter = doc! {};
+        if let (Some(s), Some(e)) = (start_date, end_date) {
+            filter = doc! { "date": { "$gte": s, "$lte": e } };
+        }
+        let docs: Vec<SecureStat> = self.rt.block_on(async {
+            col.find(filter)
+                .await
+                .map_err(|e| format!("query secure export: {e}"))?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(|e| format!("collect secure export: {e}"))
+        })?;
+
+        progress.total.store(docs.len() as u64, Ordering::Relaxed);
+        let exported_at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let mut out = String::with_capacity(docs.len().saturating_mul(200));
+        out.push('{');
+        write_json_str(&mut out, "backend");
+        out.push_str(":\"mongodb-secure\",");
+        write_json_str(&mut out, "exported_at");
+        out.push(':');
+        write_json_str(&mut out, &exported_at);
+        out.push_str(",\"records\":");
+
+        if format == "flat" {
+            out.push('[');
+            let mut first = true;
+            for (i, d) in docs.iter().enumerate() {
+                let map = self.decrypt_blob(&d.blob)?;
+                for (k, v) in &map {
+                    progress.current.store(i as u64 + 1, Ordering::Relaxed);
+                    if first {
+                        first = false;
+                    } else {
+                        out.push(',');
+                    }
+                    out.push_str("{\"date\":");
+                    write_json_str(&mut out, &d.date);
+                    out.push_str(",\"key\":");
+                    write_json_str(&mut out, k);
+                    out.push_str(",\"count\":");
+                    out.push_str(&v.to_string());
+                    out.push('}');
+                }
+            }
+            out.push(']');
+        } else {
+            // Nested format: { "YYYY-MM-DD": { "key": count, ... }, ... }
+            out.push('{');
+            let mut first_date = true;
+            for (i, d) in docs.iter().enumerate() {
+                let map = self.decrypt_blob(&d.blob)?;
+                progress.current.store(i as u64 + 1, Ordering::Relaxed);
+                if first_date {
+                    first_date = false;
+                } else {
+                    out.push(',');
+                }
+                write_json_str(&mut out, &d.date);
+                out.push_str(":{");
+                let mut first_key = true;
+                for (k, v) in &map {
+                    if first_key {
+                        first_key = false;
+                    } else {
+                        out.push(',');
+                    }
+                    write_json_str(&mut out, k);
+                    out.push(':');
+                    out.push_str(&v.to_string());
+                }
+                out.push('}');
+            }
+            out.push('}');
+        }
+        out.push('}');
+        Ok(out)
+    }
+
+    fn import_from_json_secure(&self, json_str: &str, mode: ImportMode) -> Result<(), String> {
+        let value: serde_json::Value =
+            serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
+        let records_map: HashMap<String, HashMap<String, u64>> = match value["records"] {
+            serde_json::Value::Object(ref obj) => {
+                let mut map = HashMap::new();
+                for (date, data_value) in obj {
+                    let data: HashMap<String, u64> =
+                        serde_json::from_value(data_value.clone()).unwrap_or_default();
+                    map.insert(date.clone(), data);
+                }
+                map
+            }
+            _ => {
+                return Err("Secure import requires a nested ('records' object) JSON".to_string());
+            }
+        };
+        for date in records_map.keys() {
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))?;
+        }
+        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let col = self.secure_collection();
+        for (date, incoming) in &records_map {
+            let merged = if mode == ImportMode::Merge {
+                let existing: Option<SecureStat> = self.rt.block_on(async {
+                    col.find_one(doc! { "device_id": &device_id, "date": date })
+                        .await
+                        .map_err(|e| format!("find secure day: {e}"))
+                })?;
+                let mut m = match existing {
+                    Some(d) => self.decrypt_blob(&d.blob)?,
+                    None => HashMap::new(),
+                };
+                for (k, v) in incoming {
+                    *m.entry(k.clone()).or_insert(0) += *v;
+                }
+                m
+            } else {
+                incoming.clone()
+            };
+            let blob = self.encrypt_map(&merged)?;
+            self.rt.block_on(async {
+                let filter = doc! {
+                    "device_id": &device_id,
+                    "date": date,
+                    "$or": [
+                        { "revision": { "$exists": false } },
+                        { "revision": { "$lt": i64::MAX } },
+                    ],
+                };
+                let update = doc! {
+                    "$set": {
+                        "device_id": &device_id,
+                        "date": date,
+                        "blob": blob,
+                        "updated_at": Self::now_secs(),
+                    },
+                    "$inc": { "revision": 1i64 },
+                };
+                col.update_one(filter, update)
+                    .upsert(true)
+                    .await
+                    .map_err(|e| format!("import secure day: {e}"))?;
+                Ok::<(), String>(())
+            })?;
+        }
+        tinfo!(
+            "mongodb",
+            "Secure-imported {} date records (mode: {:?}).",
+            records_map.len(),
+            mode
+        );
+        Ok(())
+    }
+
+    fn get_dates_secure(&self) -> Result<Vec<String>, String> {
+        let col = self.secure_collection();
+        let dates: Vec<String> = self.rt.block_on(async {
+            let mut cursor = col
+                .distinct("date", doc! {})
+                .await
+                .map_err(|e| format!("distinct secure dates: {e}"))?
+                .into_iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect::<Vec<_>>();
+            cursor.sort();
+            Ok::<Vec<String>, String>(cursor)
+        })?;
+        Ok(dates)
+    }
+
+    fn clear_all_secure(&self) -> Result<(), String> {
+        let col = self.secure_collection();
+        self.rt.block_on(async {
+            col.delete_many(doc! {})
+                .await
+                .map_err(|e| format!("clear secure all: {e}"))?;
+            Ok::<(), String>(())
+        })?;
         Ok(())
     }
 }

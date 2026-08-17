@@ -164,6 +164,42 @@ impl SqliteBackend {
         }
 
         tinfo!("sqlite", "Database initialization complete.");
+        self.init_summary_table();
+    }
+
+    /// Name of the per-day peak-summary companion table.
+    fn summary_table(&self) -> String {
+        format!("{}_summary", self.table_name)
+    }
+
+    fn init_summary_table(&self) {
+        let summary = self.summary_table();
+        // Check whether the summary table already exists; if so, leave it.
+        let exists: bool = {
+            let mut stmt = self
+                .conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM sqlite_master \
+                     WHERE type='table' AND name=?1",
+                )
+                .expect("Failed to prepare summary schema check");
+            stmt.query_row([&summary], |row| row.get::<_, i64>(0))
+                .unwrap_or(0)
+                > 0
+        };
+        if exists {
+            return;
+        }
+        let sql = format!(
+            "CREATE TABLE IF NOT EXISTS {} (\
+             date TEXT PRIMARY KEY, peak_kps INTEGER NOT NULL DEFAULT 0, \
+             peak_cps INTEGER NOT NULL DEFAULT 0)",
+            summary
+        );
+        self.conn
+            .execute_batch(&sql)
+            .expect("Failed to create summary table");
+        tinfo!("sqlite", "Created daily summary table '{}'.", summary);
     }
 
 }
@@ -227,6 +263,34 @@ impl DatabaseBackend for SqliteBackend {
             aggregated.insert(key, value);
         }
         Ok(aggregated)
+    }
+
+    fn get_daily_totals(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let sql = format!(
+            "SELECT date, SUM(count) FROM {} \
+             WHERE date BETWEEN ?1 AND ?2 GROUP BY date ORDER BY date",
+            self.table_name
+        );
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare daily totals: {e}"))?;
+        let rows = stmt
+            .query_map([start_date, end_date], |row| {
+                let date: String = row.get(0)?;
+                let total: i64 = row.get(1)?;
+                Ok((date, total as u64))
+            })
+            .map_err(|e| format!("query daily totals: {e}"))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("row: {e}"))?);
+        }
+        Ok(out)
     }
 
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
@@ -326,6 +390,48 @@ impl DatabaseBackend for SqliteBackend {
             key_count,
         );
         Ok(())
+    }
+
+    fn upsert_daily_summary(
+        &self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+    ) -> Result<(), String> {
+        let summary = self.summary_table();
+        let sql = format!(
+            "INSERT INTO {} (date, peak_kps, peak_cps) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(date) DO UPDATE SET \
+             peak_kps = MAX(peak_kps, excluded.peak_kps), \
+             peak_cps = MAX(peak_cps, excluded.peak_cps)",
+            summary
+        );
+        self.conn
+            .execute(&sql, [date_str, &peak_kps.to_string(), &peak_cps.to_string()])
+            .map_err(|e| format!("upsert daily summary: {e}"))?;
+        Ok(())
+    }
+
+    fn get_daily_summary(&self, date_str: &str) -> Result<Option<(u64, u64)>, String> {
+        let summary = self.summary_table();
+        let sql = format!(
+            "SELECT peak_kps, peak_cps FROM {} WHERE date = ?1",
+            summary
+        );
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare summary select: {e}"))?;
+        let result = stmt.query_row([date_str], |row| {
+            let kps: i64 = row.get(0)?;
+            let cps: i64 = row.get(1)?;
+            Ok((kps.max(0) as u64, cps.max(0) as u64))
+        });
+        match result {
+            Ok(pair) => Ok(Some(pair)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(format!("query daily summary: {e}")),
+        }
     }
 
     fn export_to_json(
