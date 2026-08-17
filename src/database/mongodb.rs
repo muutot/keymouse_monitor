@@ -4,24 +4,39 @@ use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
-use mongodb::options::{DeleteManyModel, InsertOneModel, UpdateOneModel, WriteModel};
+use mongodb::options::{DeleteManyModel, InsertOneModel, WriteModel};
 
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 
 use crate::{config::MongoConfig, tdebug, tinfo, twarn};
-use keymouse_common::database::{build_uri, redact_credentials};
 use keymouse_common::crypto;
+use keymouse_common::database::{build_uri, redact_credentials};
+use keymouse_common::slots::{column_name, label_to_slot, slot_to_label};
 
 use super::{
     update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
 };
 
-#[derive(Debug, Serialize, Deserialize)]
-struct FlatStat {
-    date: String,
-    key: String,
-    count: u64,
+/// Plaintext MongoDB storage uses a *wide* document per day:
+/// `{ _id: "<date>", stats: { "c1": <count>, "c2": <count>, ... } }`
+/// where each `cN` key is the column name from `slots::column_name`.
+/// Unknown / dynamic keys get their own `cN` column (option C), never merged
+/// into a single "other" bucket. This mirrors the SQLite wide-table backend.
+fn wide_doc_to_map(doc: &Document) -> HashMap<String, u64> {
+    let mut map = HashMap::new();
+    if let Ok(stats) = doc.get_document("stats") {
+        for (col, val) in stats.iter() {
+            if let Some(slot) = col.strip_prefix('c').and_then(|r| r.parse::<u32>().ok()) {
+                if let Some(v) = val.as_i64().filter(|v| *v > 0) {
+                    if let Some(label) = slot_to_label(slot) {
+                        map.insert(label, v as u64);
+                    }
+                }
+            }
+        }
+    }
+    map
 }
 
 /// Per-day peak keys/clicks-per-second summary. Stored in plaintext (it is a
@@ -204,13 +219,6 @@ impl MongoBackend {
                     self.migrate_secure_to_v2();
                     tinfo!("mongodb", "E2E secure collection initialized.");
                 } else {
-                    let collection = self.raw_collection();
-                    let index = mongodb::IndexModel::builder()
-                        .keys(doc! { "date": 1, "key": 1 })
-                        .build();
-                    let _ = self
-                        .rt
-                        .block_on(async { collection.create_index(index).await });
                     self.migrate_old_format();
                     tinfo!("mongodb", "Database initialization complete.");
                 }
@@ -223,59 +231,88 @@ impl MongoBackend {
     fn migrate_old_format(&self) {
         let raw = self.raw_collection();
         let has_old = self.rt.block_on(async {
-            raw.find_one(doc! { "data": { "$exists": true } })
-                .await
-                .ok()
-                .flatten()
-                .is_some()
+            raw.find_one(doc! {
+                "$or": [
+                    { "data": { "$exists": true } },
+                    { "key": { "$exists": true } },
+                ]
+            })
+            .await
+            .ok()
+            .flatten()
+            .is_some()
         });
         if !has_old {
             return;
         }
 
-        tinfo!("mongodb", "Migrating old nested format to flat format...");
+        tinfo!("mongodb", "Migrating old per-key/nested format to wide format...");
         self.rt.block_on(async {
             let mut cursor = raw
-                .find(doc! { "data": { "$exists": true } })
+                .find(doc! {
+                    "$or": [
+                        { "data": { "$exists": true } },
+                        { "key": { "$exists": true } },
+                    ]
+                })
                 .await
                 .expect("Failed to query old format docs");
 
-            let mut flat_docs = Vec::new();
+            let mut by_date: HashMap<String, HashMap<u32, u64>> = HashMap::new();
             while let Some(old_doc) = cursor.try_next().await.unwrap_or(None) {
-                let date = old_doc.get_str("date").ok().map(String::from);
-                let data = old_doc.get_document("data").ok().cloned();
-                if let (Some(date), Some(data)) = (date, data) {
+                let date = match old_doc.get_str("date").ok() {
+                    Some(d) => d.to_string(),
+                    None => continue,
+                };
+                if let Ok(data) = old_doc.get_document("data") {
                     for (key, value) in data.iter() {
-                        if let Some(count) = value.as_i64() {
-                            flat_docs.push(doc! {
-                                "date": &date,
-                                "key": key,
-                                "count": count,
-                            });
+                        if let (Some(slot), Some(count)) = (
+                            label_to_slot(key),
+                            value.as_i64().filter(|v| *v > 0).map(|v| v as u64),
+                        ) {
+                            *by_date.entry(date.clone()).or_default().entry(slot).or_insert(0) +=
+                                count;
                         }
+                    }
+                } else if let (Some(key), Some(count)) = (
+                    old_doc.get_str("key").ok().map(String::from),
+                    old_doc.get_i64("count").ok().filter(|v| *v > 0).map(|v| v as u64),
+                ) {
+                    if let Some(slot) = label_to_slot(&key) {
+                        *by_date.entry(date.clone()).or_default().entry(slot).or_insert(0) +=
+                            count;
                     }
                 }
             }
 
-            if !flat_docs.is_empty() {
-                raw.insert_many(flat_docs)
+            if !by_date.is_empty() {
+                for (date, slots) in by_date {
+                    let mut stats = Document::new();
+                    for (slot, count) in slots {
+                        stats.insert(column_name(slot), count as i64);
+                    }
+                    raw.replace_one(
+                        doc! { "_id": &date },
+                        doc! { "_id": &date, "stats": stats },
+                    )
+                    .upsert(true)
                     .await
-                    .expect("Failed to insert migrated flat docs");
-                raw.delete_many(doc! { "data": { "$exists": true } })
-                    .await
-                    .expect("Failed to delete old format docs");
+                    .expect("Failed to write migrated wide doc");
+                }
+                raw.delete_many(doc! {
+                    "$or": [
+                        { "data": { "$exists": true } },
+                        { "key": { "$exists": true } },
+                    ]
+                })
+                .await
+                .expect("Failed to delete old format docs");
                 tinfo!("mongodb", "Migration complete.");
             }
         });
     }
 
     fn raw_collection(&self) -> mongodb::Collection<Document> {
-        self.client
-            .database(&self.db_name)
-            .collection(&self.collection_name)
-    }
-
-    fn flat_collection(&self) -> mongodb::Collection<FlatStat> {
         self.client
             .database(&self.db_name)
             .collection(&self.collection_name)
@@ -404,22 +441,16 @@ impl DatabaseBackend for MongoBackend {
         if self.sync.is_some() {
             return self.get_stats_for_day_secure(date_str);
         }
-        let collection = self.flat_collection();
-        let filter = doc! { "date": date_str };
+        let collection = self.raw_collection();
         self.rt.block_on(async {
-            let mut cursor = collection
-                .find(filter)
+            match collection
+                .find_one(doc! { "_id": date_str })
                 .await
-                .map_err(|e| format!("query day stats: {e}"))?;
-            let mut result = HashMap::new();
-            while let Some(stat) = cursor
-                .try_next()
-                .await
-                .map_err(|e| format!("cursor: {e}"))?
+                .map_err(|e| format!("query day stats: {e}"))?
             {
-                result.insert(stat.key, stat.count);
+                Some(doc) => Ok(wide_doc_to_map(&doc)),
+                None => Ok(HashMap::new()),
             }
-            Ok(result)
         })
     }
 
@@ -433,8 +464,10 @@ impl DatabaseBackend for MongoBackend {
         }
         let raw = self.raw_collection();
         let pipeline = vec![
-            doc! { "$match": { "date": { "$gte": start_date, "$lte": end_date } } },
-            doc! { "$group": { "_id": "$key", "total": { "$sum": "$count" } } },
+            doc! { "$match": { "_id": { "$gte": start_date, "$lte": end_date } } },
+            doc! { "$project": { "pairs": { "$objectToArray": "$stats" } } },
+            doc! { "$unwind": "$pairs" },
+            doc! { "$group": { "_id": "$pairs.k", "total": { "$sum": "$pairs.v" } } },
         ];
         self.rt.block_on(async {
             let t0 = Instant::now();
@@ -460,11 +493,15 @@ impl DatabaseBackend for MongoBackend {
                 count += 1;
 
                 let proc_start = Instant::now();
-                if let (Some(key), Some(value)) = (
+                if let (Some(col), Some(value)) = (
                     doc.get_str("_id").ok(),
                     doc.get_i64("total").ok().map(|v| v as u64),
                 ) {
-                    aggregated.insert(key.to_string(), value);
+                    if let Some(slot) = col.strip_prefix('c').and_then(|r| r.parse::<u32>().ok()) {
+                        if let Some(label) = slot_to_label(slot) {
+                            aggregated.insert(label, value);
+                        }
+                    }
                 }
                 process_total += proc_start.elapsed();
             }
@@ -486,7 +523,6 @@ impl DatabaseBackend for MongoBackend {
             Ok(aggregated)
         })
     }
-
     fn get_daily_totals(
         &self,
         start_date: &str,
@@ -497,8 +533,10 @@ impl DatabaseBackend for MongoBackend {
         }
         let raw = self.raw_collection();
         let pipeline = vec![
-            doc! { "$match": { "date": { "$gte": start_date, "$lte": end_date } } },
-            doc! { "$group": { "_id": "$date", "total": { "$sum": "$count" } } },
+            doc! { "$match": { "_id": { "$gte": start_date, "$lte": end_date } } },
+            doc! { "$project": { "pairs": { "$objectToArray": "$stats" } } },
+            doc! { "$unwind": "$pairs" },
+            doc! { "$group": { "_id": "$_id", "total": { "$sum": "$pairs.v" } } },
             doc! { "$sort": { "_id": 1 } },
         ];
         self.rt.block_on(async {
@@ -528,48 +566,38 @@ impl DatabaseBackend for MongoBackend {
             return self.upsert_day_stats_secure(date_str, data);
         }
         let raw = self.raw_collection();
-        let ns = raw.namespace();
-        let client = &self.client;
         let t0 = Instant::now();
         let key_count = data.len();
         let is_empty = data.is_empty();
         self.rt.block_on(async {
             if data.is_empty() {
-                raw.delete_many(doc! { "date": date_str })
+                raw.delete_one(doc! { "_id": date_str })
                     .await
                     .map_err(|e| format!("delete day stats: {e}"))?;
             } else {
-                let mut models: Vec<WriteModel> = Vec::with_capacity(1 + key_count);
-
-                models.push(
-                    DeleteManyModel::builder()
-                        .namespace(ns.clone())
-                        .filter(doc! { "date": date_str })
-                        .build()
-                        .into(),
-                );
-
-                for (key, count) in data.iter() {
-                    models.push(
-                        InsertOneModel::builder()
-                            .namespace(ns.clone())
-                            .document(doc! {
-                                "date": date_str,
-                                "key": key,
-                                "count": *count as i64,
-                            })
-                            .build()
-                            .into(),
-                    );
+                let mut stats = Document::new();
+                let mut any = false;
+                for (label, count) in data.iter() {
+                    if let Some(slot) = label_to_slot(label) {
+                        stats.insert(column_name(slot), *count as i64);
+                        any = true;
+                    }
                 }
-
-                client
-                    .bulk_write(models)
+                if any {
+                    raw.replace_one(
+                        doc! { "_id": date_str },
+                        doc! { "_id": date_str, "stats": stats },
+                    )
+                    .upsert(true)
                     .await
                     .map_err(|e| format!("upsert day stats: {e}"))?;
+                } else {
+                    raw.delete_one(doc! { "_id": date_str })
+                        .await
+                        .map_err(|e| format!("delete unmappable: {e}"))?;
+                }
             }
             let t1 = Instant::now();
-
             tdebug!(
                 "mongodb",
                 "upsert_day_stats({}): {:?} ({} keys{})",
@@ -591,8 +619,6 @@ impl DatabaseBackend for MongoBackend {
             return self.merge_incremental_stats_secure(date_str, data);
         }
         let raw = self.raw_collection();
-        let ns = raw.namespace();
-        let client = &self.client;
         let t0 = Instant::now();
         let key_count = data.len();
 
@@ -606,28 +632,26 @@ impl DatabaseBackend for MongoBackend {
         }
 
         self.rt.block_on(async {
-            let models: Vec<WriteModel> = data
-                .iter()
-                .map(|(key, count)| {
-                    UpdateOneModel::builder()
-                        .namespace(ns.clone())
-                        .filter(doc! { "date": date_str, "key": key })
-                        .update(doc! { "$inc": { "count": *count as i64 } })
-                        .upsert(true)
-                        .build()
-                        .into()
-                })
-                .collect();
-
-            client
-                .bulk_write(models)
-                .await
-                .map_err(|e| format!("merge inc stats: {e}"))?;
+            let mut inc = Document::new();
+            for (label, count) in data.iter() {
+                if let Some(slot) = label_to_slot(label) {
+                    inc.insert(format!("stats.{}", column_name(slot)), *count as i64);
+                }
+            }
+            if inc.is_empty() {
+                return Ok(());
+            }
+            raw.update_one(
+                doc! { "_id": date_str },
+                doc! { "$inc": inc },
+            )
+            .upsert(true)
+            .await
+            .map_err(|e| format!("merge inc stats: {e}"))?;
             let t1 = Instant::now();
-
             tdebug!(
                 "mongodb",
-                "merge_incremental_stats({}): bulk_write={:?} ({} keys)",
+                "merge_incremental_stats({}): update={:?} ({} keys)",
                 date_str,
                 t1 - t0,
                 key_count,
@@ -788,7 +812,7 @@ impl DatabaseBackend for MongoBackend {
 
         let mut filter = doc! {};
         if let (Some(s), Some(e)) = (start_date, end_date) {
-            filter = doc! { "date": { "$gte": s, "$lte": e } };
+            filter = doc! { "_id": { "$gte": s, "$lte": e } };
         }
 
         self.rt.block_on(async {
@@ -798,14 +822,9 @@ impl DatabaseBackend for MongoBackend {
                 .map_err(|e| format!("count: {e}"))?;
             progress.total.store(total, Ordering::Relaxed);
 
-            let pipeline = vec![
-                doc! { "$match": filter.clone() },
-                doc! { "$sort": { "date": 1, "key": 1 } },
-            ];
             let mut cursor = raw
-                .aggregate(pipeline)
-                .allow_disk_use(true)
-                .batch_size(5000)
+                .find(filter)
+                .sort(doc! { "_id": 1i32 })
                 .await
                 .map_err(|e| format!("query export: {e}"))?;
 
@@ -832,32 +851,35 @@ impl DatabaseBackend for MongoBackend {
                         .map_err(|e| format!("cursor: {e}"))?
                     {
                         current += 1;
-                        let prev = last_pct;
-                        let pct = update_export_progress(progress, current, total, &mut last_pct);
-                        if pct != prev {
-                            tdebug!(
-                                "mongodb",
-                                "export progress: {}% ({}/{})",
-                                pct,
-                                current,
-                                total
-                            );
+                        let _pct = update_export_progress(progress, current, total, &mut last_pct);
+                        let date = doc.get_str("_id").unwrap_or("").to_string();
+                        if let Ok(stats) = doc.get_document("stats") {
+                            for (col, val) in stats.iter() {
+                                let cnt = val.as_i64().unwrap_or(0);
+                                if cnt <= 0 {
+                                    continue;
+                                }
+                                let Some(label) = col
+                                    .strip_prefix('c')
+                                    .and_then(|r| r.parse::<u32>().ok())
+                                    .and_then(slot_to_label)
+                                else {
+                                    continue;
+                                };
+                                if first {
+                                    first = false;
+                                } else {
+                                    out.push(',');
+                                }
+                                out.push_str("{\"date\":");
+                                write_json_str(&mut out, &date);
+                                out.push_str(",\"key\":");
+                                write_json_str(&mut out, &label);
+                                out.push_str(",\"count\":");
+                                out.push_str(&cnt.to_string());
+                                out.push('}');
+                            }
                         }
-                        if first {
-                            first = false;
-                        } else {
-                            out.push(',');
-                        }
-                        let date = doc.get_str("date").unwrap_or("");
-                        let key = doc.get_str("key").unwrap_or("");
-                        let cnt = doc.get_i64("count").unwrap_or(0);
-                        out.push_str("{\"date\":");
-                        write_json_str(&mut out, date);
-                        out.push_str(",\"key\":");
-                        write_json_str(&mut out, key);
-                        out.push_str(",\"count\":");
-                        out.push_str(&cnt.to_string());
-                        out.push('}');
                     }
                     out.push(']');
                     current
@@ -865,7 +887,6 @@ impl DatabaseBackend for MongoBackend {
                 _ => {
                     out.push('{');
                     let mut first_date = true;
-                    let mut current_date = String::new();
                     let mut current = 0u64;
                     let mut last_pct = -1i32;
                     while let Some(doc) = cursor
@@ -874,41 +895,38 @@ impl DatabaseBackend for MongoBackend {
                         .map_err(|e| format!("cursor: {e}"))?
                     {
                         current += 1;
-                        let prev = last_pct;
-                        let pct = update_export_progress(progress, current, total, &mut last_pct);
-                        if pct != prev {
-                            tdebug!(
-                                "mongodb",
-                                "export progress: {}% ({}/{})",
-                                pct,
-                                current,
-                                total
-                            );
-                        }
-                        let date = doc.get_str("date").unwrap_or("");
-                        let key = doc.get_str("key").unwrap_or("");
-                        let cnt = doc.get_i64("count").unwrap_or(0);
-
-                        if date != current_date {
-                            if !first_date {
-                                out.push('}');
-                            }
-                            if first_date {
-                                first_date = false;
-                            } else {
-                                out.push(',');
-                            }
-                            current_date = date.to_string();
-                            write_json_str(&mut out, &current_date);
-                            out.push_str(":{");
-                        } else {
+                        let _pct = update_export_progress(progress, current, total, &mut last_pct);
+                        let date = doc.get_str("_id").unwrap_or("").to_string();
+                        if !first_date {
                             out.push(',');
                         }
-                        write_json_str(&mut out, key);
-                        out.push(':');
-                        out.push_str(&cnt.to_string());
-                    }
-                    if !first_date {
+                        first_date = false;
+                        write_json_str(&mut out, &date);
+                        out.push_str(":{");
+                        let mut first_key = true;
+                        if let Ok(stats) = doc.get_document("stats") {
+                            for (col, val) in stats.iter() {
+                                let cnt = val.as_i64().unwrap_or(0);
+                                if cnt <= 0 {
+                                    continue;
+                                }
+                                let Some(label) = col
+                                    .strip_prefix('c')
+                                    .and_then(|r| r.parse::<u32>().ok())
+                                    .and_then(slot_to_label)
+                                else {
+                                    continue;
+                                };
+                                if first_key {
+                                    first_key = false;
+                                } else {
+                                    out.push(',');
+                                }
+                                write_json_str(&mut out, &label);
+                                out.push(':');
+                                out.push_str(&cnt.to_string());
+                            }
+                        }
                         out.push('}');
                     }
                     out.push('}');
@@ -925,7 +943,6 @@ impl DatabaseBackend for MongoBackend {
             Ok(out)
         })
     }
-
     fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
         if self.sync.is_some() {
             return self.import_from_json_secure(json_str, mode);
@@ -984,20 +1001,20 @@ impl DatabaseBackend for MongoBackend {
 
         self.rt.block_on(async {
             if mode == ImportMode::Overwrite {
-                raw.delete_many(doc! { "date": { "$in": &dates } })
+                raw.delete_many(doc! { "_id": { "$in": &dates } })
                     .await
                     .map_err(|e| format!("delete: {e}"))?;
 
                 let docs: Vec<Document> = records_map
                     .iter()
-                    .flat_map(|(date, data)| {
-                        data.iter().map(move |(key, count)| {
-                            doc! {
-                                "date": date,
-                                "key": key,
-                                "count": *count as i64,
+                    .map(|(date, data)| {
+                        let mut stats = Document::new();
+                        for (label, count) in data {
+                            if let Some(slot) = label_to_slot(label) {
+                                stats.insert(column_name(slot), *count as i64);
                             }
-                        })
+                        }
+                        doc! { "_id": date, "stats": stats }
                     })
                     .collect();
 
@@ -1007,7 +1024,7 @@ impl DatabaseBackend for MongoBackend {
                         .map_err(|e| format!("insert: {e}"))?;
                 }
             } else {
-                let filter = doc! { "date": { "$in": &dates } };
+                let filter = doc! { "_id": { "$in": &dates } };
                 let mut existing_map: HashMap<String, HashMap<String, u64>> = HashMap::new();
                 {
                     let mut cursor = raw
@@ -1019,34 +1036,32 @@ impl DatabaseBackend for MongoBackend {
                         .await
                         .map_err(|e| format!("cursor: {e}"))?
                     {
-                        if let (Some(date), Some(key), Some(count)) = (
-                            d.get_str("date").ok().map(String::from),
-                            d.get_str("key").ok().map(String::from),
-                            d.get_i64("count").ok().map(|v| v as u64),
-                        ) {
-                            existing_map.entry(date).or_default().insert(key, count);
+                        let date = d.get_str("_id").ok().map(String::from);
+                        let map = wide_doc_to_map(&d);
+                        if let Some(date) = date {
+                            existing_map.insert(date, map);
                         }
                     }
                 }
 
-                raw.delete_many(doc! { "date": { "$in": &dates } })
+                raw.delete_many(doc! { "_id": { "$in": &dates } })
                     .await
                     .map_err(|e| format!("delete for merge: {e}"))?;
 
                 let docs: Vec<Document> = records_map
                     .iter()
-                    .flat_map(|(date, incoming)| {
+                    .map(|(date, incoming)| {
                         let mut merged = existing_map.remove(date.as_str()).unwrap_or_default();
                         for (k, v) in incoming {
                             *merged.entry(k.clone()).or_insert(0) += v;
                         }
-                        merged.into_iter().map(move |(key, count)| {
-                            doc! {
-                                "date": date,
-                                "key": key,
-                                "count": count as i64,
+                        let mut stats = Document::new();
+                        for (label, count) in merged.iter() {
+                            if let Some(slot) = label_to_slot(label) {
+                                stats.insert(column_name(slot), *count as i64);
                             }
-                        })
+                        }
+                        doc! { "_id": date, "stats": stats }
                     })
                     .collect();
 
@@ -1075,7 +1090,7 @@ impl DatabaseBackend for MongoBackend {
         let raw = self.raw_collection();
         let dates = self.rt.block_on(async {
             let cursor = raw
-                .distinct("date", doc! {})
+                .distinct("_id", doc! {})
                 .await
                 .map_err(|e| format!("distinct dates: {e}"))?;
             let mut out: Vec<String> = cursor
