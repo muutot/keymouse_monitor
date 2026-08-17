@@ -122,7 +122,9 @@ pub fn key_to_string(key: &Key) -> Option<Cow<'static, str>> {
 
         Key::Function => borrowed!("fn"),
 
-        Key::Unknown(vk) => vk_to_string(*vk).map(Cow::Borrowed),
+        Key::Unknown(vk) => vk_to_string(*vk)
+            .map(Cow::Borrowed)
+            .or_else(|| Some(Cow::Owned(format!("unknown_{}", vk)))),
     }
 }
 
@@ -289,8 +291,8 @@ mod tests {
 
     #[test]
     fn test_unknown_key_with_unmapped_vk() {
-        assert_eq!(key_to_string(&Key::Unknown(999)), None);
-        assert_eq!(key_to_string(&Key::Unknown(0)), None);
+        assert_eq!(key_to_string(&Key::Unknown(999)), Some("unknown_999".into()));
+        assert_eq!(key_to_string(&Key::Unknown(0)), Some("unknown_0".into()));
     }
 
     #[test]
