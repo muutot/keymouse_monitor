@@ -103,6 +103,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/keycounts", get(get_keycounts))
         .route("/history", get(get_history))
         .route("/api/daily-totals", get(get_daily_totals))
+    .route("/api/daily-summary", get(get_daily_summary))
         .route("/events", get(sse_handler))
         .route("/api/export", get(export_handler))
         .route("/api/export/progress", get(export_progress_handler))
@@ -159,6 +160,45 @@ async fn get_daily_totals(
     let series: Vec<Value> = result
         .into_iter()
         .map(|(date, total)| json!({ "date": date, "total": total }))
+        .collect();
+    Ok(Json(json!(series)))
+}
+
+/// Per-day peak KPS/CPS across a date range, used by the stats page.
+async fn get_daily_summary(
+    State(state): State<AppState>,
+    Query(params): Query<HistoryParams>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
+        )
+    })?;
+    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
+        )
+    })?;
+
+    let db = state.db.clone();
+    let start = params.start.clone();
+    let end = params.end.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let db = db.lock();
+        db.get_daily_summary_range(&start, &end)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Database query failed."})),
+        )
+    })?;
+    let series: Vec<Value> = result
+        .into_iter()
+        .map(|(date, kps, cps)| json!({ "date": date, "peak_kps": kps, "peak_cps": cps }))
         .collect();
     Ok(Json(json!(series)))
 }

@@ -660,6 +660,27 @@ impl DatabaseBackend for MongoBackend {
         })
     }
 
+    fn get_daily_summary_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64, u64)>, String> {
+        self.rt.block_on(async {
+            let col = self.summary_collection();
+            let filter = doc! { "date": { "$gte": start_date, "$lte": end_date } };
+            let mut cursor = col
+                .find(filter)
+                .sort(doc! { "date": 1i32 })
+                .await
+                .map_err(|e| format!("summary range find: {e}"))?;
+            let mut out = Vec::new();
+            while let Ok(Some(doc)) = cursor.try_next().await {
+                out.push((doc.date, doc.peak_kps, doc.peak_cps));
+            }
+            Ok(out)
+        })
+    }
+
     fn export_to_json(
         &self,
         format: &str,

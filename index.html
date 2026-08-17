@@ -857,6 +857,108 @@
         .trend-svg .val { fill: #ccc; font-size: 10px; }
         .trend-empty { color: #888; font-size: 13px; padding: 20px 0; }
         .trend-error { color: #ff8a80; font-size: 13px; padding: 20px 0; }
+
+        /* ── Page switch slider (实时 / 统计) ── */
+        .page-switch {
+            display: flex;
+            justify-content: center;
+            margin: 4px 0 18px;
+        }
+        .page-switch .track {
+            position: relative;
+            display: inline-flex;
+            background: var(--keyboard-bg);
+            border: 1px solid var(--key-border);
+            border-radius: 999px;
+            padding: 4px;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+        }
+        .page-switch .thumb {
+            position: absolute;
+            top: 4px;
+            left: 4px;
+            bottom: 4px;
+            width: calc(50% - 4px);
+            background: linear-gradient(135deg, #bb86fc, #9a5cff);
+            border-radius: 999px;
+            transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+            z-index: 0;
+        }
+        .page-switch[data-page="stats"] .thumb {
+            transform: translateX(100%);
+        }
+        .page-switch button {
+            position: relative;
+            z-index: 1;
+            border: none;
+            background: transparent;
+            color: #b0b0b0;
+            font-size: 15px;
+            font-weight: 600;
+            padding: 9px 34px;
+            cursor: pointer;
+            transition: color 0.25s ease;
+            white-space: nowrap;
+        }
+        .page-switch button.active {
+            color: #121212;
+        }
+        .page-switch .label-en {
+            font-size: 11px;
+            opacity: 0.7;
+            margin-left: 6px;
+            font-weight: 500;
+        }
+
+        .page { display: none; width: 100%; max-width: 1320px; }
+        .page.active { display: block; }
+
+        /* Stats page: keep history controls + status together */
+        .stats-controls {
+            background-color: var(--keyboard-bg);
+            padding: 15px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            flex-wrap: wrap;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.5);
+        }
+        .stats-controls input[type="date"] {
+            background-color: var(--key-bg);
+            color: var(--key-text);
+            border: 1px solid var(--key-border);
+            border-radius: 5px;
+            padding: 8px;
+        }
+        .stats-controls button {
+            background-color: #bb86fc;
+            color: #121212;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        .peak-cards {
+            display: flex;
+            gap: 16px;
+            margin: 0 0 18px;
+            flex-wrap: wrap;
+        }
+        .peak-card {
+            flex: 1 1 220px;
+            background: var(--keyboard-bg);
+            border: 1px solid var(--key-border);
+            border-radius: 12px;
+            padding: 18px 20px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.4);
+        }
+        .peak-card .peak-label { color: #999; font-size: 13px; }
+        .peak-card .peak-value { color: #03dac6; font-size: 30px; font-weight: 700; margin-top: 6px; }
+        .peak-card .peak-value small { color: #888; font-size: 14px; font-weight: 500; margin-left: 4px; }
+        .peak-card.kps .peak-value { color: #bb86fc; }
     </style>
 </head>
 <body>
@@ -872,22 +974,22 @@
     </div>
 </div>
 
+<div class="page-switch" id="page-switch" data-page="live">
+    <div class="thumb" id="page-thumb"></div>
+    <button type="button" id="page-live-btn" class="active" data-i18n="page.live">实时<span class="label-en">Live</span></button>
+    <button type="button" id="page-stats-btn" data-i18n="page.stats">统计<span class="label-en">Stats</span></button>
+</div>
+
+<!-- ===================== 实时页面 ===================== -->
+<div class="page active" id="page-live">
 <div class="controls-panel">
-    <label for="start-date" data-i18n="ctl.start">开始日期:</label>
-    <input type="date" id="start-date">
-    <label for="end-date" data-i18n="ctl.end">结束日期:</label>
-    <input type="date" id="end-date">
-    <button type="button" id="query-history-btn" data-i18n="ctl.query">查询历史</button>
-    <button type="button" id="refresh-live-btn" data-i18n="ctl.refresh">刷新实时数据</button>
     <button type="button" id="import-btn" style="background-color:#03dac6;" data-i18n="ctl.import">导入数据</button>
     <button type="button" id="export-btn" style="background-color:#03dac6;" data-i18n="ctl.export">导出数据</button>
     <button type="button" id="heatmap-toggle">热力图: 关</button>
-    <button type="button" id="trend-toggle" data-i18n="ctl.trend">趋势图</button>
     <button type="button" id="lang-toggle" title="切换语言 / Switch language">中文</button>
     <div class="status-display" id="status-display" data-i18n="status.live">当前模式: 实时数据</div>
 </div>
 
-<div class="main-content">
 <div class="keyboard-and-mouse">
 <div class="keyboard-container">
 
@@ -1125,6 +1227,31 @@
 </div>
 </div>
 
+<!-- ===================== 统计页面 ===================== -->
+<div class="page" id="page-stats">
+<div class="stats-controls">
+    <label for="start-date" data-i18n="ctl.start">开始日期:</label>
+    <input type="date" id="start-date">
+    <label for="end-date" data-i18n="ctl.end">结束日期:</label>
+    <input type="date" id="end-date">
+    <button type="button" id="query-history-btn" data-i18n="ctl.query">查询历史</button>
+    <button type="button" id="heatmap-toggle-stats">热力图: 关</button>
+    <button type="button" id="trend-toggle-stats" data-i18n="ctl.trend">趋势图</button>
+    <button type="button" id="lang-toggle-stats" title="切换语言 / Switch language">中文</button>
+    <div class="status-display" id="status-display-stats" data-i18n="status.live">当前模式: 实时数据</div>
+</div>
+
+<div class="peak-cards">
+    <div class="peak-card kps">
+        <div class="peak-label" data-i18n="stats.peakKps">峰值 KPS（每秒按键）</div>
+        <div class="peak-value" id="peak-kps-value">--<small id="peak-kps-date"></small></div>
+    </div>
+    <div class="peak-card cps">
+        <div class="peak-label" data-i18n="stats.peakCps">峰值 CPS（每秒点击）</div>
+        <div class="peak-value" id="peak-cps-value">--<small id="peak-cps-date"></small></div>
+    </div>
+</div>
+
 <div class="trend-panel" id="trend-panel">
     <h2 data-i18n="trend.title">每日击键量趋势</h2>
     <div class="trend-controls">
@@ -1140,6 +1267,7 @@
     <div class="trend-svg-wrap" id="trend-svg-wrap">
         <div class="trend-empty" id="trend-empty" data-i18n="trend.loading">加载中...</div>
     </div>
+</div>
 </div>
 
 <div class="modal-overlay" id="import-modal">
@@ -1346,7 +1474,10 @@
     }
 
     stopLiveUpdates();
-    statusDisplay.textContent = `${t('status.history')} ${startDate} ${t('status.to')} ${endDate}`;
+    const statusStats = document.getElementById('status-display-stats');
+    const msg = `${t('status.history')} ${startDate} ${t('status.to')} ${endDate}`;
+    statusDisplay.textContent = msg;
+    if (statusStats) statusStats.textContent = msg;
 
     const overlay = document.getElementById('loading-overlay');
     const fill = document.getElementById('loading-bar-fill');
@@ -1367,6 +1498,7 @@
 
       if (Object.keys(historyData).length === 0) {
         statusDisplay.textContent += ` (${t('status.noRecord')})`;
+        if (statusStats) statusStats.textContent += ` (${t('status.noRecord')})`;
         updateTopN({});
       } else {
         // Update UI with static data, no animation
@@ -1381,6 +1513,7 @@
     } catch (error) {
       console.error('获取历史数据失败:', error);
       statusDisplay.textContent = `${t('status.error')} ${t('status.history')} ${t('status.failed')}`;
+      if (statusStats) statusStats.textContent = statusDisplay.textContent;
     } finally {
       fill.style.width = '100%';
       setTimeout(() => { overlay.classList.remove('show'); }, 350);
@@ -1665,7 +1798,15 @@
       'trend.empty': '该时间段暂无数据',
       'loading.history': '查询历史数据中…',
       'heatmap.on': '热力图: 开',
-      'heatmap.off': '热力图: 关'
+      'heatmap.off': '热力图: 关',
+      'page.live': '实时',
+      'page.stats': '统计',
+      'stats.query': '查询历史',
+      'stats.trendTitle': '每日击键量趋势',
+      'stats.peakTitle': '峰值手速',
+      'stats.peakKps': '峰值 KPS（每秒按键）',
+      'stats.peakCps': '峰值 CPS（每秒点击）',
+      'stats.peakNone': '暂无记录'
     },
     en: {
       'app.title': 'Keyboard & Mouse Click Monitor',
@@ -1706,7 +1847,15 @@
       'trend.empty': 'No data in this period',
       'loading.history': 'Querying history...',
       'heatmap.on': 'Heatmap: ON',
-      'heatmap.off': 'Heatmap: OFF'
+      'heatmap.off': 'Heatmap: OFF',
+      'page.live': 'Live',
+      'page.stats': 'Stats',
+      'stats.query': 'Query history',
+      'stats.trendTitle': 'Daily keystroke trend',
+      'stats.peakTitle': 'Peak speed',
+      'stats.peakKps': 'Peak KPS (keys/sec)',
+      'stats.peakCps': 'Peak CPS (clicks/sec)',
+      'stats.peakNone': 'No record yet'
     }
   };
 
@@ -1728,6 +1877,8 @@
     });
     const hm = document.getElementById('heatmap-toggle');
     if (hm) hm.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
+    const hms = document.getElementById('heatmap-toggle-stats');
+    if (hms) hms.textContent = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
     const lt = document.getElementById('lang-toggle');
     if (lt) lt.textContent = (currentLang === 'zh') ? 'EN' : '中文';
     try { localStorage.setItem('km_lang', currentLang); } catch (_) {}
@@ -1873,6 +2024,87 @@
     langToggle.addEventListener('click', () => {
       applyI18n(currentLang === 'zh' ? 'en' : 'zh');
     });
+  }
+
+  /* ── Stats-page duplicate controls ── */
+  const heatmapToggleStats = document.getElementById('heatmap-toggle-stats');
+  if (heatmapToggleStats) {
+    heatmapToggleStats.addEventListener('click', () => {
+      heatmapEnabled = !heatmapEnabled;
+      const label = heatmapEnabled ? t('heatmap.on') : t('heatmap.off');
+      heatmapToggleStats.textContent = label;
+      if (heatmapToggle) heatmapToggle.textContent = label;
+      applyHeatmap();
+    });
+  }
+  const langToggleStats = document.getElementById('lang-toggle-stats');
+  if (langToggleStats) {
+    langToggleStats.addEventListener('click', () => {
+      applyI18n(currentLang === 'zh' ? 'en' : 'zh');
+    });
+  }
+
+  /* ── Page switch slider (实时 / 统计) ── */
+  const pageSwitch = document.getElementById('page-switch');
+  const pageLiveBtn = document.getElementById('page-live-btn');
+  const pageStatsBtn = document.getElementById('page-stats-btn');
+  const pageLive = document.getElementById('page-live');
+  const pageStats = document.getElementById('page-stats');
+
+  function setPage(page) {
+    if (!pageSwitch) return;
+    pageSwitch.setAttribute('data-page', page);
+    const isLive = page === 'live';
+    if (pageLive) pageLive.classList.toggle('active', isLive);
+    if (pageStats) pageStats.classList.toggle('active', !isLive);
+    if (pageLiveBtn) pageLiveBtn.classList.toggle('active', isLive);
+    if (pageStatsBtn) pageStatsBtn.classList.toggle('active', !isLive);
+    if (!isLive) {
+      loadTrend();
+      loadPeakSummary();
+    }
+  }
+
+  if (pageLiveBtn) pageLiveBtn.addEventListener('click', () => setPage('live'));
+  if (pageStatsBtn) pageStatsBtn.addEventListener('click', () => setPage('stats'));
+
+  /* ── Peak KPS/CPS cards (stats page) ── */
+  async function loadPeakSummary() {
+    const startEl = document.getElementById('start-date');
+    const endEl = document.getElementById('end-date');
+    const start = startEl ? startEl.value : '';
+    const end = endEl ? endEl.value : '';
+    const kpsVal = document.getElementById('peak-kps-value');
+    const cpsVal = document.getElementById('peak-cps-value');
+    const kpsDate = document.getElementById('peak-kps-date');
+    const cpsDate = document.getElementById('peak-cps-date');
+    if (!kpsVal || !cpsVal || !start || !end) return;
+    try {
+      const resp = await fetch(`${API_URL}/api/daily-summary?start=${start}&end=${end}`);
+      if (!resp.ok) throw new Error('http ' + resp.status);
+      const series = await resp.json();
+      let bestK = null, bestC = null;
+      for (const d of series) {
+        if (!bestK || d.peak_kps > bestK.peak_kps) bestK = d;
+        if (!bestC || d.peak_cps > bestC.peak_cps) bestC = d;
+      }
+      if (bestK) {
+        kpsVal.firstChild.textContent = bestK.peak_kps;
+        kpsDate.textContent = ' · ' + bestK.date;
+      } else {
+        kpsVal.firstChild.textContent = '--';
+        kpsDate.textContent = '';
+      }
+      if (bestC) {
+        cpsVal.firstChild.textContent = bestC.peak_cps;
+        cpsDate.textContent = ' · ' + bestC.date;
+      } else {
+        cpsVal.firstChild.textContent = '--';
+        cpsDate.textContent = '';
+      }
+    } catch (e) {
+      console.error('loadPeakSummary failed:', e);
+    }
   }
 
   window.addEventListener('load', initialize);

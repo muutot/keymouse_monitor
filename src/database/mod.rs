@@ -120,6 +120,15 @@ pub trait DatabaseBackend: Send {
     fn get_daily_summary(&self, _date_str: &str) -> Result<Option<(u64, u64)>, String> {
         Ok(None)
     }
+    /// Per-day peak KPS/CPS for a date range, sorted ascending by date.
+    /// Used by the stats page. Returns `(date, peak_kps, peak_cps)`.
+    fn get_daily_summary_range(
+        &self,
+        _start_date: &str,
+        _end_date: &str,
+    ) -> Result<Vec<(String, u64, u64)>, String> {
+        Ok(Vec::new())
+    }
     fn export_to_json(
         &self,
         format: &str,
@@ -466,6 +475,16 @@ impl Database {
 
     pub fn get_daily_summary(&self, date_str: &str) -> Option<(u64, u64)> {
         self.read_with_fallback("get_daily_summary", |b| b.get_daily_summary(date_str))
+    }
+
+    pub fn get_daily_summary_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Vec<(String, u64, u64)> {
+        self.read_with_fallback("get_daily_summary_range", |b| {
+            b.get_daily_summary_range(start_date, end_date)
+        })
     }
 
     pub fn export_to_json(

@@ -434,6 +434,36 @@ impl DatabaseBackend for SqliteBackend {
         }
     }
 
+    fn get_daily_summary_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<(String, u64, u64)>, String> {
+        let summary = self.summary_table();
+        let sql = format!(
+            "SELECT date, peak_kps, peak_cps FROM {} \
+             WHERE date >= ?1 AND date <= ?2 ORDER BY date ASC",
+            summary
+        );
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare summary range: {e}"))?;
+        let rows = stmt
+            .query_map([start_date, end_date], |row| {
+                let date: String = row.get(0)?;
+                let kps: i64 = row.get(1)?;
+                let cps: i64 = row.get(2)?;
+                Ok((date, kps.max(0) as u64, cps.max(0) as u64))
+            })
+            .map_err(|e| format!("query summary range: {e}"))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| format!("read summary range: {e}"))?);
+        }
+        Ok(out)
+    }
+
     fn export_to_json(
         &self,
         format: &str,
