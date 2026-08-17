@@ -827,9 +827,8 @@
             border: 1px solid #333;
             border-radius: 12px;
             padding: 18px 20px 22px;
-            display: none;
+            display: block;
         }
-        .trend-panel.open { display: block; }
         .trend-panel h2 {
             margin: 0 0 4px 0;
             font-size: 16px;
@@ -1279,7 +1278,6 @@
     <input type="date" id="end-date">
     <button type="button" id="query-history-btn" data-i18n="ctl.query">查询历史</button>
     <button type="button" id="heatmap-toggle-stats">热力图: 关</button>
-    <button type="button" id="trend-toggle-stats" data-i18n="ctl.trend">趋势图</button>
     <button type="button" id="lang-toggle-stats" title="切换语言 / Switch language">中文</button>
     <div class="status-display" id="status-display-stats" data-i18n="status.live">当前模式: 实时数据</div>
 </div>
@@ -2066,21 +2064,12 @@
     });
   }
 
-  const trendPanel = document.getElementById('trend-panel');
-  const trendToggle = document.getElementById('trend-toggle');
-  if (trendToggle) {
-    trendToggle.addEventListener('click', () => {
-      if (!trendPanel) return;
-      trendPanel.classList.toggle('open');
-      if (trendPanel.classList.contains('open')) loadTrend();
-    });
-  }
   const trendRefresh = document.getElementById('trend-refresh');
   if (trendRefresh) trendRefresh.addEventListener('click', loadTrend);
   const trendRange = document.getElementById('trend-range');
   if (trendRange) {
     trendRange.addEventListener('change', () => {
-      if (trendPanel && trendPanel.classList.contains('open')) loadTrend();
+      loadTrend();
     });
   }
 
