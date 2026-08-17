@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::mem;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 
@@ -8,6 +9,17 @@ use crate::{
     database::{Database, ImportMode},
     tinfo,
 };
+
+/// Which input class an event belongs to — drives the peak-rate accounting.
+/// `Keyboard` feeds KPS (keys per second), `MouseClick` feeds CPS (clicks
+/// per second). `Other` (e.g. scroll-direction markers) is counted for the
+/// per-key totals but does NOT contribute to either rate peak.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Keyboard,
+    MouseClick,
+    Other,
+}
 
 /// Result of `prepare_save`.  `delta` is always populated for the
 /// current day; on a day-rollover `is_rollover` is set and the caller
@@ -21,18 +33,48 @@ pub struct SaveResult {
     /// Snapshot of the *previous* day on rollover, otherwise empty.
     pub yesterday_snapshot: HashMap<String, u64>,
     pub is_rollover: bool,
+    /// Peak keys-per-second observed so far *today* (non-rollover path).
+    pub peak_kps: u64,
+    /// Peak clicks-per-second observed so far *today* (non-rollover path).
+    pub peak_cps: u64,
+    /// Yesterday's peak KPS, populated only on rollover.
+    pub yesterday_peak_kps: u64,
+    /// Yesterday's peak CPS, populated only on rollover.
+    pub yesterday_peak_cps: u64,
 }
 
 pub struct MonitorData {
     pub base_counts: HashMap<String, u64>,
     pub incremental_counts: HashMap<String, u64>,
     pub today: String,
+    /// Peak keys-per-second for the current day (in-memory, flushed on save).
+    peak_kps: u64,
+    /// Peak clicks-per-second for the current day.
+    peak_cps: u64,
+    /// Per-second running counters for the current wall-clock second.
+    cur_sec_keys: u64,
+    cur_sec_clicks: u64,
+    /// Wall-clock second the `cur_sec_*` counters belong to.
+    cur_sec_epoch: u64,
+}
+
+/// Truncated unix seconds; used to bucket events into 1-second windows for
+/// the KPS/CPS peak calculation.
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl MonitorData {
     pub fn new(db: &Database) -> Self {
         let today_str = Local::now().format("%Y-%m-%d").to_string();
         let base = db.get_stats_for_day(&today_str);
+        // Resume today's peak from a previous session if it was already saved.
+        let (peak_kps, peak_cps) = db
+            .get_daily_summary(&today_str)
+            .unwrap_or((0, 0));
 
         tinfo!("data", "Data loading...");
         if base.is_empty() {
@@ -47,18 +89,51 @@ impl MonitorData {
             );
         }
 
+        let start_epoch = now_secs();
         Self {
             base_counts: base,
             incremental_counts: HashMap::new(),
             today: today_str,
+            peak_kps,
+            peak_cps,
+            cur_sec_keys: 0,
+            cur_sec_clicks: 0,
+            cur_sec_epoch: start_epoch,
         }
     }
 
-    pub fn increase_count(&mut self, key_name: &str) {
+    /// Record an input event of the given kind. Always increments the
+    /// per-key count; `Keyboard`/`MouseClick` events additionally update the
+    /// rolling 1-second window that produces the daily peak KPS / CPS.
+    pub fn record_event(&mut self, key_name: &str, kind: EventKind) {
         *self
             .incremental_counts
             .entry(key_name.to_string())
             .or_insert(0) += 1;
+
+        if kind == EventKind::Other {
+            return;
+        }
+
+        let sec = now_secs();
+        if sec != self.cur_sec_epoch {
+            // Second boundary crossed: settle the window, then start fresh.
+            self.peak_kps = self.peak_kps.max(self.cur_sec_keys);
+            self.peak_cps = self.peak_cps.max(self.cur_sec_clicks);
+            self.cur_sec_keys = 0;
+            self.cur_sec_clicks = 0;
+            self.cur_sec_epoch = sec;
+        }
+        match kind {
+            EventKind::Keyboard => self.cur_sec_keys += 1,
+            EventKind::MouseClick => self.cur_sec_clicks += 1,
+            EventKind::Other => {}
+        }
+    }
+
+    /// Convenience for non-key/non-click counters (e.g. scroll direction).
+    pub fn increase_count(&mut self, key_name: &str) {
+        self.record_event(key_name, EventKind::Other);
     }
 
     pub fn get_key_counts(&self) -> HashMap<String, u64> {
@@ -91,23 +166,42 @@ impl MonitorData {
 
         if self.today != today_str {
             // Day rollover: base_counts belong to yesterday, so capture
-            // them and reset.
+            // them and reset. Settle the current second window first so the
+            // final partial second is not lost from the peak.
+            self.peak_kps = self.peak_kps.max(self.cur_sec_keys);
+            self.peak_cps = self.peak_cps.max(self.cur_sec_clicks);
+            let yesterday_peak_kps = self.peak_kps;
+            let yesterday_peak_cps = self.peak_cps;
             let yesterday_snapshot = mem::take(&mut self.base_counts);
             let old_today = mem::replace(&mut self.today, today_str);
             for (key, value) in self.incremental_counts.drain() {
                 *self.base_counts.entry(key).or_insert(0) += value;
             }
+            // Reset peak accounting for the new day.
+            self.peak_kps = 0;
+            self.peak_cps = 0;
+            self.cur_sec_keys = 0;
+            self.cur_sec_clicks = 0;
+            self.cur_sec_epoch = now_secs();
             return Some(SaveResult {
                 date: old_today,
                 delta: HashMap::new(),
                 yesterday_snapshot,
                 is_rollover: true,
+                peak_kps: 0,
+                peak_cps: 0,
+                yesterday_peak_kps,
+                yesterday_peak_cps,
             });
         }
 
         if self.incremental_counts.is_empty() {
             return None;
         }
+
+        // Settle any open second window before reporting today's peak.
+        self.peak_kps = self.peak_kps.max(self.cur_sec_keys);
+        self.peak_cps = self.peak_cps.max(self.cur_sec_clicks);
 
         let delta = mem::take(&mut self.incremental_counts);
         for (key, value) in &delta {
@@ -118,6 +212,10 @@ impl MonitorData {
             delta,
             yesterday_snapshot: HashMap::new(),
             is_rollover: false,
+            peak_kps: self.peak_kps,
+            peak_cps: self.peak_cps,
+            yesterday_peak_kps: 0,
+            yesterday_peak_cps: 0,
         })
     }
 
@@ -125,6 +223,12 @@ impl MonitorData {
         if let Some(result) = self.prepare_save() {
             if result.is_rollover {
                 db.upsert_day_stats(&result.date, &result.yesterday_snapshot);
+                // Persist yesterday's peak KPS/CPS to its own summary row.
+                db.upsert_daily_summary(
+                    &result.date,
+                    result.yesterday_peak_kps,
+                    result.yesterday_peak_cps,
+                );
                 if !self.base_counts.is_empty() {
                     db.upsert_day_stats(&self.today, &self.base_counts);
                 }
@@ -133,6 +237,8 @@ impl MonitorData {
                     UpdateMode::Diff => db.merge_incremental_stats(&result.date, &result.delta),
                     UpdateMode::Full => db.upsert_day_stats(&result.date, &self.get_key_counts()),
                 }
+                // Keep the running daily peak updated.
+                db.upsert_daily_summary(&result.date, result.peak_kps, result.peak_cps);
             }
         }
     }
@@ -149,6 +255,11 @@ mod tests {
             base_counts: HashMap::new(),
             incremental_counts: HashMap::new(),
             today,
+            peak_kps: 0,
+            peak_cps: 0,
+            cur_sec_keys: 0,
+            cur_sec_clicks: 0,
+            cur_sec_epoch: now_secs(),
         }
     }
 
@@ -239,6 +350,11 @@ mod tests {
             base_counts: db.get_stats_for_day(&today),
             incremental_counts: HashMap::new(),
             today: today.clone(),
+            peak_kps: 0,
+            peak_cps: 0,
+            cur_sec_keys: 0,
+            cur_sec_clicks: 0,
+            cur_sec_epoch: now_secs(),
         };
         data.increase_count("a");
         data.increase_count("b");
@@ -341,6 +457,11 @@ mod tests {
             base_counts: db.get_stats_for_day(&today),
             incremental_counts: HashMap::new(),
             today: today.clone(),
+            peak_kps: 0,
+            peak_cps: 0,
+            cur_sec_keys: 0,
+            cur_sec_clicks: 0,
+            cur_sec_epoch: now_secs(),
         };
         assert_eq!(data.base_counts.get("a"), Some(&10));
 

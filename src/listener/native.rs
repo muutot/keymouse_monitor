@@ -8,7 +8,7 @@ use rdev::{Button, EventType};
 use tokio::sync::watch;
 #[allow(clippy::wildcard_imports)]
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use crate::{tinfo, terror, data::MonitorData, listener::{common, keyboard}};
 
@@ -77,25 +77,96 @@ unsafe fn msg_to_event(wparam: WPARAM, lparam: LPARAM) -> Option<EventType> {
     }
 }
 
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_POWERBROADCAST {
+        let event = wparam as u32;
+        if event == PBT_APMRESUMEAUTOMATIC
+            || event == PBT_APMRESUMESUSPEND
+            || event == PBT_APMRESUMECRITICAL
+        {
+            // The system just woke up: low-level hooks are dead, re-arm them.
+            rearm_hooks();
+            return 0;
+        }
+        return DefWindowProcA(hwnd, msg, wparam, lparam);
+    }
+    DefWindowProcA(hwnd, msg, wparam, lparam)
+}
+
+/// Re-install the keyboard and mouse hooks. Called once at startup and again
+/// on every system resume, where low-level input hooks stop firing.
+unsafe fn rearm_hooks() {
+    if !KEYBOARD_HOOK.is_null() {
+        UnhookWindowsHookEx(KEYBOARD_HOOK);
+        KEYBOARD_HOOK = null_mut();
+    }
+    if !MOUSE_HOOK.is_null() {
+        UnhookWindowsHookEx(MOUSE_HOOK);
+        MOUSE_HOOK = null_mut();
+    }
+    KEYBOARD_HOOK = SetWindowsHookExA(WH_KEYBOARD_LL, Some(hook_callback), null_mut(), 0);
+    MOUSE_HOOK = SetWindowsHookExA(WH_MOUSE_LL, Some(hook_callback), null_mut(), 0);
+    tinfo!("native", "Input hooks armed.");
+}
+
 pub fn start(data: Arc<RwLock<MonitorData>>, change_tx: watch::Sender<()>, client_count: Arc<AtomicUsize>) {
     thread::spawn(move || {
         unsafe {
             CB = Some(common::CallbackData { data, change_tx, client_count });
 
-            KEYBOARD_HOOK = SetWindowsHookExA(WH_KEYBOARD_LL, Some(hook_callback), null_mut(), 0);
-            if KEYBOARD_HOOK.is_null() {
-                terror!("native", "Failed to set keyboard hook");
+            // Build an invisible message window so we can receive
+            // WM_POWERBROADCAST and re-arm hooks after system resume.
+            let instance = null_mut();
+            let class_name = b"KeyMouseNativeWnd\0";
+            let wc = WNDCLASSEXA {
+                cbSize: std::mem::size_of::<WNDCLASSEXA>() as u32,
+                style: 0,
+                lpfnWndProc: Some(wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: instance,
+                hIcon: null_mut(),
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null_mut(),
+                lpszClassName: class_name.as_ptr(),
+                hIconSm: null_mut(),
+            };
+            if RegisterClassExA(&wc) == 0 {
+                terror!("native", "Failed to register window class");
+                return;
+            }
+            let hwnd = CreateWindowExA(
+                0,
+                class_name.as_ptr(),
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                instance,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                terror!("native", "Failed to create message window");
                 return;
             }
 
-            MOUSE_HOOK = SetWindowsHookExA(WH_MOUSE_LL, Some(hook_callback), null_mut(), 0);
-            if MOUSE_HOOK.is_null() {
-                terror!("native", "Failed to set mouse hook");
-                return;
-            }
+            rearm_hooks();
 
             let mut msg = mem::zeroed();
-            while GetMessageA(&mut msg, null_mut(), 0, 0) != 0 {}
+            while GetMessageA(&mut msg, null_mut(), 0, 0) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
         }
     });
 

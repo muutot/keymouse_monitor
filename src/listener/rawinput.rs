@@ -6,7 +6,7 @@ use std::thread;
 use parking_lot::RwLock;
 use rdev::{Button, EventType};
 use tokio::sync::watch;
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 // FFI wildcard imports are conventional: the windows_sys surface area is
 // dozens of constants per module, and listing each by hand just adds noise
 // to the call sites.
@@ -22,6 +22,11 @@ use crate::{
 };
 
 static CB: OnceLock<common::CallbackData> = OnceLock::new();
+
+// Survive system sleep/resume: low-level input hooks stop firing after the
+// machine wakes, so we re-install them on WM_POWERBROADCAST resume events.
+static mut KEYHOOK: HHOOK = null_mut();
+static mut HWND_CELL: HWND = null_mut();
 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
@@ -117,6 +122,54 @@ unsafe fn process_raw_input(lparam: LPARAM) {
     }
 }
 
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_POWERBROADCAST {
+        let event = wparam as u32;
+        if event == PBT_APMRESUMEAUTOMATIC
+            || event == PBT_APMRESUMESUSPEND
+            || event == PBT_APMRESUMECRITICAL
+        {
+            // The system just woke up: low-level hooks are dead, re-arm them.
+            rearm_hooks(hwnd);
+            return 0;
+        }
+        return DefWindowProcA(hwnd, msg, wparam, lparam);
+    }
+    DefWindowProcA(hwnd, msg, wparam, lparam)
+}
+
+/// Re-install the keyboard hook and re-register the raw input device. Called
+/// once at startup and again on every system resume.
+unsafe fn rearm_hooks(hwnd: HWND) {
+    if !KEYHOOK.is_null() {
+        UnhookWindowsHookEx(KEYHOOK);
+        KEYHOOK = null_mut();
+    }
+    let hook = SetWindowsHookExA(WH_KEYBOARD_LL, Some(keyboard_hook), null_mut(), 0);
+    if hook.is_null() {
+        terror!("rawinput", "Failed to re-install keyboard hook after resume");
+    } else {
+        KEYHOOK = hook;
+    }
+    if !keymouse_rawinput::register_raw_input_device(
+        hwnd,
+        0x01,
+        0x02,
+        RIDEV_INPUTSINK | RIDEV_NOLEGACY,
+    ) {
+        terror!(
+            "rawinput",
+            "Failed to re-register raw input device after resume"
+        );
+    }
+    tinfo!("rawinput", "Input hooks armed.");
+}
+
 pub fn start(
     data: Arc<RwLock<MonitorData>>,
     change_tx: watch::Sender<()>,
@@ -133,7 +186,7 @@ pub fn start(
         unsafe {
             let hwnd = match keymouse_rawinput::create_message_window(
                 b"KeyMouseMonWndClass\0",
-                Some(DefWindowProcA),
+                Some(wnd_proc),
             ) {
                 Ok(h) => h,
                 Err(e) => {
@@ -142,21 +195,8 @@ pub fn start(
                 }
             };
 
-            if !keymouse_rawinput::register_raw_input_device(
-                hwnd,
-                0x01,
-                0x02,
-                RIDEV_INPUTSINK | RIDEV_NOLEGACY,
-            ) {
-                terror!("rawinput", "Failed to register raw input device");
-                return;
-            }
-
-            let hook = SetWindowsHookExA(WH_KEYBOARD_LL, Some(keyboard_hook), null_mut(), 0);
-            if hook.is_null() {
-                terror!("rawinput", "Failed to set keyboard hook");
-                return;
-            }
+            HWND_CELL = hwnd;
+            rearm_hooks(hwnd);
 
             let mut msg = mem::zeroed();
             while GetMessageA(&mut msg, null_mut(), 0, 0) != 0 {

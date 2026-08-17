@@ -5,7 +5,7 @@ use parking_lot::RwLock;
 use rdev::EventType;
 use tokio::sync::watch;
 
-use crate::data::MonitorData;
+use crate::data::{EventKind, MonitorData};
 use keymouse_common::maps;
 
 pub struct CallbackData {
@@ -15,27 +15,30 @@ pub struct CallbackData {
 }
 
 pub fn process_event(event_type: &EventType, cb: &CallbackData) {
-    let key_name: Option<Cow<'static, str>> = match event_type {
-        EventType::KeyRelease(key) => maps::key_to_string(key),
-        EventType::ButtonPress(button) => maps::button_to_string(button),
+    let (key_name, kind): (Option<Cow<'static, str>>, EventKind) = match event_type {
+        EventType::KeyRelease(key) => (maps::key_to_string(key), EventKind::Keyboard),
+        EventType::ButtonPress(button) => (maps::button_to_string(button), EventKind::MouseClick),
         EventType::Wheel { delta_x, delta_y } => {
+            // Scroll direction is counted but does NOT feed the click/key
+            // rate peaks (per project scope: we track clicks, not scroll
+            // distance).
             if *delta_y > 0 {
-                Some(Cow::Borrowed("mouse_scroll_up"))
+                (Some(Cow::Borrowed("mouse_scroll_up")), EventKind::Other)
             } else if *delta_y < 0 {
-                Some(Cow::Borrowed("mouse_scroll_down"))
+                (Some(Cow::Borrowed("mouse_scroll_down")), EventKind::Other)
             } else if *delta_x > 0 {
-                Some(Cow::Borrowed("scroll_right_dir"))
+                (Some(Cow::Borrowed("scroll_right_dir")), EventKind::Other)
             } else if *delta_x < 0 {
-                Some(Cow::Borrowed("scroll_left_dir"))
+                (Some(Cow::Borrowed("scroll_left_dir")), EventKind::Other)
             } else {
-                None
+                (None, EventKind::Other)
             }
         }
-        _ => None,
+        _ => (None, EventKind::Other),
     };
 
     if let Some(ref name) = key_name {
-        cb.data.write().increase_count(name);
+        cb.data.write().record_event(name, kind);
         if cb.client_count.load(Ordering::Relaxed) > 0 {
             cb.change_tx.send_modify(|_| ());
         }
