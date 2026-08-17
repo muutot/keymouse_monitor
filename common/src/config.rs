@@ -117,6 +117,25 @@ pub struct MongoConfig {
     pub collection: String,
     #[serde(default)]
     pub fallback: Option<FallbackConfig>,
+    /// End-to-end encryption + multi-device sync settings for the remote
+    /// backup. When `sync.passphrase` is set, data pushed to MongoDB is
+    /// encrypted (AES-256-GCM) so the server only ever stores ciphertext.
+    #[serde(default)]
+    pub sync: Option<MongoSyncConfig>,
+}
+
+/// Per-device end-to-end encryption settings for the MongoDB backup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MongoSyncConfig {
+    /// Passphrase used to derive the encryption key (PBKDF2). Leave empty to
+    /// disable E2E encryption and store plaintext on the server.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// Stable per-device identifier used to isolate each machine's data inside
+    /// a shared collection. Auto-generated and persisted to `.device_id` when
+    /// omitted, so the same physical machine keeps the same id across runs.
+    #[serde(default)]
+    pub device_id: Option<String>,
 }
 
 fn default_mongo_collection() -> String {
@@ -159,6 +178,7 @@ impl Default for MongoConfig {
             server_selection_timeout_ms: default_server_selection_timeout_ms(),
             collection: default_mongo_collection(),
             fallback: None,
+            sync: None,
         }
     }
 }

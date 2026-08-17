@@ -100,6 +100,14 @@ async fn main() {
 
     log::init_logger(&config.log);
 
+    // E2E encryption self-test: verify the Windows CNG FFI wiring works
+    // before we touch any real data. A wrong FFI call would otherwise
+    // silently corrupt encrypted backups. Non-fatal on failure.
+    #[cfg(windows)]
+    if let Err(e) = keymouse_common::crypto::self_test() {
+        twarn!("main", "E2E encryption self-test failed: {}", e);
+    }
+
     tinfo!(
         "main",
         "Full-featured keyboard and mouse recorder backend starting..."
