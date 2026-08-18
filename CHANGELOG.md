@@ -2,23 +2,35 @@
 
 ## [Unreleased]
 
-- :sparkles: [database]: SQLite primary with remote MongoDB backup — write
-  always goes to local SQLite first, then best-effort to remote MongoDB; on
-  reconnect, only dirty dates (modified while offline) are incrementally synced
-- :sparkles: [database]: add `sync_on_start` and `target` to `BackupConfig` —
-  full initial sync when switching to a new backup instance, and extensible
-  target dispatch for future backend types
-- :wrench: [skills]: add commit-message-gen and context-mirror skills for
-  workflow automation
-- :recycle: [database]: fallback slot generalized from `SqliteBackend` to
-  `Box<dyn DatabaseBackend>`, `get_dates`/`clear_all` promoted to trait methods
-- :recycle: [database]: replace `is_mongodb` bool with
-  `DatabaseBackend::backend_type()` — backends report their own type
-- :recycle: [log]: replace `tracing-appender` with custom rolling writer so
-  rotated logs follow `{stem}.{date}.{ext}` instead of `{name}.{date}`
+- :sparkles: [database]: wide-table storage for SQLite and MongoDB plaintext —
+  one row/doc per day, one `c{n}`/`m{n}` column per key; keyboard and mouse
+  live in separate column spaces and never collide, with a single global
+  label↔column mapping table as the source of truth
+- :sparkles: [database]: stable labels for unknown virtual-key codes and mouse
+  buttons — deterministic and reversible, each unknown gets its own column
+- :recycle: [database]: remove all legacy DB-format migrations — old nested /
+  long storage layouts enter only through the JSON import interface, which
+  keeps label compatibility (`mouse_*`, `cmd_r`, `media_next`, `scroll_*_dir`)
+  so historical exports import without data loss
+- :sparkles: [stats]: per-application (keys/clicks) accumulation with
+  foreground-process attribution, `/api/daily-app-stats`, and top-apps ranking
+- :zap: [stats]: capture peak KPS/CPS and classify keys vs clicks, re-arm hooks
+  on resume
+- :lock: [database]: E2E secure sync — AES-256-GCM encryption via Windows CNG,
+  revision guard, per-day peak summary, sync-on-start and startup self-test
+- :sparkles: [database]: SQLite primary with remote MongoDB backup — dirty-date
+  incremental sync on reconnect, `sync_on_start` + `target` config
+- :sparkles: [ui]: heatmap, daily-trend chart, center-slider page switch,
+  slider toggles, i18n, live/history mode with date pickers defaulting to today
+- :sparkles: [ui]: count tooltips with full value and K/M/B abbreviation;
+  right-side mouse buttons (`m_unknown_3/4`), repositioned horizontal scroll
 - :bug: [frontend]: fix `API_URL` resolving to `window.location.origin` when
   served from a static file server — remove protocol/host check so the default
   `http://127.0.0.1:5000` is used instead
+- :wrench: [build]: aggressive release profile; `start.bat` locates the backend
+  exe under `target\` instead of `dist\` and waits for the Mongo connect
+- :recycle: [log]: replace `tracing-appender` with custom rolling writer so
+  rotated logs follow `{stem}.{date}.{ext}` instead of `{name}.{date}`
 
 ## [2.3.0]
 

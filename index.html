@@ -250,6 +250,24 @@
             color: var(--key-count-text);
         }
 
+        /* 悬浮快速提示：显示计数的具体数值 */
+        #count-tooltip {
+            position: fixed;
+            z-index: 9999;
+            display: none;
+            padding: 4px 8px;
+            border-radius: 6px;
+            background: rgba(20, 20, 28, 0.95);
+            color: #fff;
+            font-size: 0.85em;
+            font-weight: 500;
+            line-height: 1.2;
+            white-space: nowrap;
+            pointer-events: none;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
         .key.pressed {
             transform: translateY(4px);
             border-bottom-width: 1px;
@@ -550,53 +568,36 @@
             border-bottom-color: rgba(3, 218, 198, 0.25);
         }
 
-        /* Scroll left direction - bottom area, middle row left */
-        /* Horizontal scroll left (滚轮←) */
+        /* Horizontal scroll left (滚轮←) - centered between scroll up/down */
         .mz-scroll-left {
-            right: 8px;
-            top: 210px;
+            left: 14px;
+            top: 322px;
             width: 85px;
-            height: 55px;
+            height: 42px;
             border-radius: 8px;
-            z-index: 3;
+            z-index: 4;
             background: rgba(255, 255, 255, 0.04);
             border: 1px solid rgba(255, 255, 255, 0.06);
             border-bottom-color: rgba(187, 134, 252, 0.25);
         }
-        .mz-scroll-left::after {
-            content: '';
-            position: absolute;
-            right: -6px;
-            top: 50%;
-            width: 6px;
-            height: 14px;
-            background: #3a3a3a;
-            border-radius: 0 3px 3px 0;
-            transform: translateY(-50%);
+        .mz-scroll-left .key-name {
+            font-size: 12px;
         }
 
-        /* Horizontal scroll right (滚轮→) */
+        /* Horizontal scroll right (滚轮→) - centered between scroll up/down */
         .mz-scroll-right {
-            right: 8px;
-            top: 150px;
+            right: 14px;
+            top: 322px;
             width: 85px;
-            height: 55px;
+            height: 42px;
             border-radius: 8px;
-            z-index: 3;
+            z-index: 4;
             background: rgba(255, 255, 255, 0.04);
             border: 1px solid rgba(255, 255, 255, 0.06);
             border-bottom-color: rgba(187, 134, 252, 0.25);
         }
-        .mz-scroll-right::after {
-            content: '';
-            position: absolute;
-            right: -6px;
-            top: 50%;
-            width: 6px;
-            height: 14px;
-            background: #3a3a3a;
-            border-radius: 0 3px 3px 0;
-            transform: translateY(-50%);
+        .mz-scroll-right .key-name {
+            font-size: 12px;
         }
 
         /* Left side button: X1 (左后侧键) - left column, row 1 */
@@ -647,6 +648,54 @@
             transform: translateY(-50%);
         }
 
+        /* Right side button: Unknown(3) (右后侧键) - right column, row 1 (symmetric to X1) */
+        .mz-rx1 {
+            right: 8px;
+            top: 210px;
+            width: 85px;
+            height: 55px;
+            border-radius: 8px;
+            z-index: 3;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            border-bottom-color: rgba(187, 134, 252, 0.25);
+        }
+        .mz-rx1::after {
+            content: '';
+            position: absolute;
+            right: -6px;
+            top: 50%;
+            width: 6px;
+            height: 14px;
+            background: #3a3a3a;
+            border-radius: 0 3px 3px 0;
+            transform: translateY(-50%);
+        }
+
+        /* Right side button: Unknown(4) (右前侧键) - right column, row 2 (symmetric to X2) */
+        .mz-rx2 {
+            right: 8px;
+            top: 150px;
+            width: 85px;
+            height: 55px;
+            border-radius: 8px;
+            z-index: 3;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            border-bottom-color: rgba(187, 134, 252, 0.25);
+        }
+        .mz-rx2::after {
+            content: '';
+            position: absolute;
+            right: -6px;
+            top: 50%;
+            width: 6px;
+            height: 14px;
+            background: #3a3a3a;
+            border-radius: 0 3px 3px 0;
+            transform: translateY(-50%);
+        }
+
         /* --- 新增: Top N 模块样式 --- */
         .top-n-area {
             align-self: stretch;
@@ -655,6 +704,7 @@
             padding: 15px;
             border-radius: 12px;
             box-shadow: 0 5px 15px rgba(0, 0, 0, 0.5);
+            text-align: center;
         }
 
         .top-n-area h2 {
@@ -666,10 +716,15 @@
         }
 
         .top-n-keys {
-            display: flex;
+            display: inline-flex;
             justify-content: center;
             gap: var(--gap);
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
+            max-width: 100%;
+            overflow-x: auto;
+            overflow-y: hidden;
+            padding-bottom: 6px;
+            vertical-align: top;
         }
 
         .top-key {
@@ -691,12 +746,14 @@
         .top-key .key-count {
             font-size: 1.1em;
             color: #c19fcf;
+            white-space: nowrap;
         }
 
         .top-key .key-name {
             font-size: 15px;
             color: #aaa;
             padding: 2px 0 3px 0;
+            white-space: nowrap;
         }
 
         .modal-overlay {
@@ -1191,7 +1248,7 @@
             <div class="key" data-key="0"><span class="key-name">0</span><span class="key-count">0</span></div>
             <div class="key" data-key="-"><span class="key-name">-</span><span class="key-count">0</span></div>
             <div class="key" data-key="="><span class="key-name">=</span><span class="key-count">0</span></div>
-            <div class="key key-fixed key-backspace" data-key="backspace"><span class="key-name">Backspace</span><span class="key-count">0</span></div>
+            <div class="key key-fixed key-backspace" data-key="backspace"><span class="key-name">Back</span><span class="key-count">0</span></div>
         </div>
         <div class="keyboard-row">
             <div class="key key-fixed key-tab" data-key="tab"><span class="key-name">Tab</span><span class="key-count">0</span></div>
@@ -1311,6 +1368,14 @@
             </div>
             <div class="mouse-zone mz-x2" data-key="m_x2">
                 <span class="key-name">左前侧键</span>
+                <span class="key-count">0</span>
+            </div>
+            <div class="mouse-zone mz-rx1" data-key="m_unknown_3">
+                <span class="key-name">右后侧键</span>
+                <span class="key-count">0</span>
+            </div>
+            <div class="mouse-zone mz-rx2" data-key="m_unknown_4">
+                <span class="key-name">右前侧键</span>
                 <span class="key-count">0</span>
             </div>
             <div class="mouse-zone mz-scroll-left" data-key="m_scroll_left">
@@ -1483,13 +1548,20 @@
   let reconnectAttempts = 0;
   let reconnectTimer = null;
   let lastLiveData = {};
-  let isHistory = false;
+  let historyActive = false;   // 处于历史查询模式时，实时 SSE 数据不应覆盖界面
   const statusDisplay = document.getElementById('status-display');
   const startDateInput = document.getElementById('start-date');
   const endDateInput = document.getElementById('end-date');
 
   const topNContainer = document.getElementById('top-n-keys');
   const TOP_N_COUNT = 25;
+
+  // 本地时区的“今天”，避免 toISOString() 按 UTC 取日期导致跨时区临界差一天
+  function todayISO() {
+    const d = new Date();
+    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+    return local.toISOString().split('T')[0];
+  }
 
   const keyElementMap = {};
   const topKeyElements = [];
@@ -1529,6 +1601,15 @@
     });
   }
 
+  // 大数值缩写：>=1e3 → x.xxK，>=1e6 → x.xxM，>=1e9 → x.xxB；其余原样显示
+  function formatCount(n) {
+    if (typeof n !== 'number' || isNaN(n)) return String(n);
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(2) + 'K';
+    return String(n);
+  }
+
   function updateElement(keyName, count, animate) {
     const elements = keyElementMap[keyName];
     if (!elements) return;
@@ -1536,7 +1617,8 @@
       const el = elements[i];
       const countEl = el.querySelector('.key-count');
       if (countEl) {
-        countEl.textContent = count;
+        countEl.textContent = formatCount(count);
+        countEl.dataset.full = count.toLocaleString('en-US'); // 悬浮显示具体数值
         if (animate) {
           el.classList.remove('pressed');
           el.classList.add('pressed');
@@ -1569,7 +1651,8 @@
         el.root.style.visibility = '';
         el.root.style.pointerEvents = '';
         el.name.textContent = getDisplayName(sortedKeys[i].key);
-        el.count.textContent = sortedKeys[i].count;
+        el.count.textContent = formatCount(sortedKeys[i].count);
+        el.count.dataset.full = sortedKeys[i].count.toLocaleString('en-US'); // 悬浮显示具体数值
       } else {
         el.root.style.visibility = 'hidden';
         el.root.style.pointerEvents = 'none';
@@ -1589,11 +1672,9 @@
    * keys must keep their previous value.
    */
   function handleLiveData(currentData) {
+    // 历史查询模式下，忽略实时推送，避免覆盖已查询出的历史快照
+    if (historyActive) return;
     let animate = Object.keys(lastLiveData).length > 0;
-    if (isHistory) {
-      isHistory = false;
-      animate = false;
-    }
     let hadChange = false;
     for (const key of Object.keys(currentData)) {
       const oldValue = lastLiveData[key] || 0;
@@ -1627,6 +1708,7 @@
     }
 
     stopLiveUpdates();
+    historyActive = true;   // 进入历史模式：随后的实时推送不再刷新界面
     const msg = `${t('status.history')} ${start} ${t('status.to')} ${end}`;
     if (statusEl) statusEl.textContent = msg;
 
@@ -1658,7 +1740,6 @@
         updateTopN(historyData); // --- 修改: 更新Top N模块
       }
       lastLiveData = historyData;
-      isHistory = true;
       applyHeatmap();
     } catch (error) {
       console.error('获取历史数据失败:', error);
@@ -1711,7 +1792,13 @@
    */
   function startLiveUpdates() {
     if (eventSource) return; // 已经是实时模式，无需重置
+    historyActive = false;   // 切回实时模式：允许实时推送刷新界面
     lastLiveData = {};
+    // Wipe the board to zero BEFORE reconnecting. The live snapshot from the
+    // server contains only keys pressed today (others are omitted), so any
+    // key not touched by the snapshot must fall back to 0 — otherwise stale
+    // history numbers from a previous runHistory() would remain on screen.
+    clearUI();
     statusDisplay.textContent = t('status.live');
     connectSSE();
   }
@@ -1736,14 +1823,11 @@
    */
   function initialize() {
     // Single global time filter, shared by the dashboard (history query) and
-    // every stats panel (peak cards, app ranking, trend chart). Default to the
-    // last 30 days so the stats page shows data on first open.
-    const toISO = d => d.toISOString().split('T')[0];
-    const today = new Date();
-    const startDef = new Date(today);
-    startDef.setDate(today.getDate() - 29);
-    startDateInput.value = toISO(startDef);
-    endDateInput.value = toISO(today);
+    // every stats panel (peak cards, app ranking, trend chart). On refresh both
+    // pickers default to TODAY (per user request).
+    const today = todayISO();
+    startDateInput.value = today;
+    endDateInput.value = today;
 
     // 统计页与仪表盘共享同一组 start-date / end-date（见顶部 #controls-panel）
     buildKeyMap();
@@ -1757,16 +1841,36 @@
     if (edEl) edEl.addEventListener('change', refreshStats);
 
     // 实时页：使用共享的 start-date / end-date，查询后显示静态历史
+    // 注意：选完日期后 <input type="date"> 仍保有焦点/打开原生选择器，会“吞掉”
+    // 按钮的第一次点击（首次点击只是让日期框失焦/关闭选择器，第二次才真正触发
+    // 按钮）。因此在 mousedown 阶段 preventDefault 并主动 blur 日期框，保证“查询
+    // 历史”一次点击即可真正发起查询。
     const liveQueryBtn = document.getElementById('live-query-btn');
-    if (liveQueryBtn) liveQueryBtn.addEventListener('click', () => {
-      runHistory(startDateInput.value, endDateInput.value, statusDisplay, false);
-    });
+    if (liveQueryBtn) {
+      liveQueryBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (document.activeElement && typeof document.activeElement.blur === 'function') {
+          document.activeElement.blur();
+        }
+      });
+      liveQueryBtn.addEventListener('click', () => {
+        runHistory(startDateInput.value, endDateInput.value, statusDisplay, false);
+      });
+    }
 
-    // 实时页：从历史快照切回实时 SSE 流
+    // 实时页：从历史快照切回实时 SSE 流（同样规避日期框吞点击的问题）
     const liveLiveBtn = document.getElementById('live-live-btn');
-    if (liveLiveBtn) liveLiveBtn.addEventListener('click', () => {
-      startLiveUpdates();
-    });
+    if (liveLiveBtn) {
+      liveLiveBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (document.activeElement && typeof document.activeElement.blur === 'function') {
+          document.activeElement.blur();
+        }
+      });
+      liveLiveBtn.addEventListener('click', () => {
+        startLiveUpdates();
+      });
+    }
 
     fetch(`${API_URL}/api/version`).then(r => r.json()).then(d => {
       document.getElementById('version-badge').textContent = 'v' + d.version;
@@ -1837,7 +1941,18 @@
       modalResult.style.display = 'block';
     } catch (e) {
       modalResult.className = 'error';
-      modalResult.textContent = e.message || '错误: ' + e;
+      let msg = (e && e.message) ? e.message : ('错误: ' + e);
+      // A failed fetch (TypeError "NetworkError when attempting to fetch
+      // resource" / "Failed to fetch") means the backend is unreachable.
+      const isNetworkErr = (e instanceof TypeError) || /network|fetch|resource/i.test(msg);
+      if (isNetworkErr) {
+        msg = '无法连接后端 (' + API_URL + ')。\n' +
+          '请确认已先通过 start.bat 启动后端程序，且浏览器地址栏打开的是 ' +
+          'http://localhost:5000/（与后端端口一致）。\n' +
+          '若后端在其它地址/端口，请在页面 URL 后加 ?api=后端地址 再访问。\n\n' +
+          '原始错误: ' + ((e && e.message) ? e.message : e);
+      }
+      modalResult.textContent = msg;
       modalResult.style.display = 'block';
     } finally {
       modalImport.disabled = false;
@@ -1857,7 +1972,7 @@
 
   document.getElementById('export-btn').addEventListener('click', () => {
     const so = document.getElementById('settings-modal'); if (so) so.classList.remove('active');
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayISO();
     exportStart.value = startDateInput.value || today;
     exportEnd.value = endDateInput.value || today;
     exportOverlay.classList.add('active');
@@ -2398,6 +2513,47 @@
   }
 
   window.addEventListener('load', initialize);
+
+  /* 自定义悬浮提示：显示计数具体数值，延迟可配置（比浏览器原生 title 短得多） */
+  (function setupCountTooltip() {
+    const tip = document.createElement('div');
+    tip.id = 'count-tooltip';
+    document.body.appendChild(tip);
+
+    const SHOW_DELAY = 120; // ms：悬浮后多久显示具体数值
+    let tipTimer = null;
+
+    function positionTip(target) {
+      const rect = target.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      let top = rect.top - tipRect.height - 8;
+      left = Math.max(4, Math.min(left, window.innerWidth - tipRect.width - 4));
+      if (top < 4) top = rect.bottom + 8; // 顶部空间不足则显示到下方
+      tip.style.left = left + 'px';
+      tip.style.top = top + 'px';
+    }
+
+    document.addEventListener('mouseover', function (e) {
+      const t = e.target.closest && e.target.closest('.key-count');
+      if (!t || t.dataset.full === undefined) return;
+      if (tipTimer) clearTimeout(tipTimer);
+      tipTimer = setTimeout(function () {
+        const full = t.dataset.full;
+        if (full === '' || full === undefined) return;
+        tip.textContent = full;
+        tip.style.display = 'block';
+        positionTip(t);
+      }, SHOW_DELAY);
+    });
+
+    document.addEventListener('mouseout', function (e) {
+      const t = e.target.closest && e.target.closest('.key-count');
+      if (!t) return;
+      if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
+      tip.style.display = 'none';
+    });
+  })();
 
 </script>
 

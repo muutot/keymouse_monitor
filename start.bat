@@ -6,11 +6,25 @@ rem  - 默认端口 5000，可在项目根 config.json 里改 "port"
 rem ============================================================
 cd /d "%~dp0"
 
-echo Starting keymouse-monitor backend (dist\monitor.exe)...
-start "" "dist\monitor.exe"
+rem 找到已构建的后端可执行文件（cargo 输出在 target\ 下，而非 dist\）
+set "BIN="
+if exist "dist\monitor.exe"                        (set "BIN=dist\monitor.exe")
+if not defined BIN if exist "target\release\keymouse-monitor.exe" (set "BIN=target\release\keymouse-monitor.exe")
+if not defined BIN if exist "target\debug\keymouse-monitor.exe"   (set "BIN=target\debug\keymouse-monitor.exe")
 
-rem 等后端绑定端口（SQLite 默认很快，留 3 秒余量）
-timeout /t 3 >nul
+if not defined BIN (
+  echo [错误] 未找到后端可执行文件。
+  echo 请先构建：  cargo build --release
+  echo 构建完成后会生成 target\release\keymouse-monitor.exe
+  pause
+  exit /b 1
+)
+
+echo Starting keymouse-monitor backend (%BIN%)...
+start "" "%BIN%"
+
+rem 等后端绑定端口（MongoDB 连接稍慢，留 5 秒余量）
+timeout /t 5 >nul
 
 echo Opening frontend at http://localhost:5000/
 start "" "http://localhost:5000/"

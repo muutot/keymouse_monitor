@@ -12,26 +12,28 @@ use tokio::runtime::Runtime;
 use crate::{config::MongoConfig, tdebug, tinfo, twarn};
 use keymouse_common::crypto;
 use keymouse_common::database::{build_uri, redact_credentials};
-use keymouse_common::slots::{column_name, label_to_slot, slot_to_label};
+use keymouse_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
     update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
 };
 
 /// Plaintext MongoDB storage uses a *wide* document per day:
-/// `{ _id: "<date>", stats: { "c1": <count>, "c2": <count>, ... } }`
-/// where each `cN` key is the column name from `slots::column_name`.
-/// Unknown / dynamic keys get their own `cN` column (option C), never merged
-/// into a single "other" bucket. This mirrors the SQLite wide-table backend.
+/// `{ _id: "<date>", stats: { "c1": <count>, "m1": <count>, ... } }`
+/// where each key is the column name from `keymouse_common::slots`
+/// (keyboard `c{n}`, mouse `m{n}`, separate enum spaces). Unknown / dynamic
+/// keys get their own column (option C), never merged into a single "other"
+/// bucket. This mirrors the SQLite wide-table backend.
 fn wide_doc_to_map(doc: &Document) -> HashMap<String, u64> {
     let mut map = HashMap::new();
     if let Ok(stats) = doc.get_document("stats") {
         for (col, val) in stats.iter() {
-            if let Some(slot) = col.strip_prefix('c').and_then(|r| r.parse::<u32>().ok()) {
-                if let Some(v) = val.as_i64().filter(|v| *v > 0) {
-                    if let Some(label) = slot_to_label(slot) {
-                        map.insert(label, v as u64);
-                    }
+            if !is_data_column(col) {
+                continue;
+            }
+            if let Some(v) = val.as_i64().filter(|v| *v > 0) {
+                if let Some(label) = column_to_label(col) {
+                    map.insert(label, v as u64);
                 }
             }
         }
@@ -239,97 +241,12 @@ impl MongoBackend {
                     self.migrate_secure_to_v2();
                     tinfo!("mongodb", "E2E secure collection initialized.");
                 } else {
-                    self.migrate_old_format();
                     tinfo!("mongodb", "Database initialization complete.");
                 }
                 Ok(())
             }
             Err(e) => Err(e),
         }
-    }
-
-    fn migrate_old_format(&self) {
-        let raw = self.raw_collection();
-        let has_old = self.rt.block_on(async {
-            raw.find_one(doc! {
-                "$or": [
-                    { "data": { "$exists": true } },
-                    { "key": { "$exists": true } },
-                ]
-            })
-            .await
-            .ok()
-            .flatten()
-            .is_some()
-        });
-        if !has_old {
-            return;
-        }
-
-        tinfo!("mongodb", "Migrating old per-key/nested format to wide format...");
-        self.rt.block_on(async {
-            let mut cursor = raw
-                .find(doc! {
-                    "$or": [
-                        { "data": { "$exists": true } },
-                        { "key": { "$exists": true } },
-                    ]
-                })
-                .await
-                .expect("Failed to query old format docs");
-
-            let mut by_date: HashMap<String, HashMap<u32, u64>> = HashMap::new();
-            while let Some(old_doc) = cursor.try_next().await.unwrap_or(None) {
-                let date = match old_doc.get_str("date").ok() {
-                    Some(d) => d.to_string(),
-                    None => continue,
-                };
-                if let Ok(data) = old_doc.get_document("data") {
-                    for (key, value) in data.iter() {
-                        if let (Some(slot), Some(count)) = (
-                            label_to_slot(key),
-                            value.as_i64().filter(|v| *v > 0).map(|v| v as u64),
-                        ) {
-                            *by_date.entry(date.clone()).or_default().entry(slot).or_insert(0) +=
-                                count;
-                        }
-                    }
-                } else if let (Some(key), Some(count)) = (
-                    old_doc.get_str("key").ok().map(String::from),
-                    old_doc.get_i64("count").ok().filter(|v| *v > 0).map(|v| v as u64),
-                ) {
-                    if let Some(slot) = label_to_slot(&key) {
-                        *by_date.entry(date.clone()).or_default().entry(slot).or_insert(0) +=
-                            count;
-                    }
-                }
-            }
-
-            if !by_date.is_empty() {
-                for (date, slots) in by_date {
-                    let mut stats = Document::new();
-                    for (slot, count) in slots {
-                        stats.insert(column_name(slot), count as i64);
-                    }
-                    raw.replace_one(
-                        doc! { "_id": &date },
-                        doc! { "_id": &date, "stats": stats },
-                    )
-                    .upsert(true)
-                    .await
-                    .expect("Failed to write migrated wide doc");
-                }
-                raw.delete_many(doc! {
-                    "$or": [
-                        { "data": { "$exists": true } },
-                        { "key": { "$exists": true } },
-                    ]
-                })
-                .await
-                .expect("Failed to delete old format docs");
-                tinfo!("mongodb", "Migration complete.");
-            }
-        });
     }
 
     fn raw_collection(&self) -> mongodb::Collection<Document> {
@@ -536,8 +453,8 @@ impl DatabaseBackend for MongoBackend {
                     doc.get_str("_id").ok(),
                     doc.get_i64("total").ok().map(|v| v as u64),
                 ) {
-                    if let Some(slot) = col.strip_prefix('c').and_then(|r| r.parse::<u32>().ok()) {
-                        if let Some(label) = slot_to_label(slot) {
+                    if is_data_column(col) {
+                        if let Some(label) = column_to_label(col) {
                             aggregated.insert(label, value);
                         }
                     }
@@ -617,8 +534,8 @@ impl DatabaseBackend for MongoBackend {
                 let mut stats = Document::new();
                 let mut any = false;
                 for (label, count) in data.iter() {
-                    if let Some(slot) = label_to_slot(label) {
-                        stats.insert(column_name(slot), *count as i64);
+                    if let Some(col) = label_to_column(label) {
+                        stats.insert(col.into_owned(), *count as i64);
                         any = true;
                     }
                 }
@@ -673,8 +590,8 @@ impl DatabaseBackend for MongoBackend {
         self.rt.block_on(async {
             let mut inc = Document::new();
             for (label, count) in data.iter() {
-                if let Some(slot) = label_to_slot(label) {
-                    inc.insert(format!("stats.{}", column_name(slot)), *count as i64);
+                if let Some(col) = label_to_column(label) {
+                    inc.insert(format!("stats.{}", col), *count as i64);
                 }
             }
             if inc.is_empty() {
@@ -904,11 +821,7 @@ impl DatabaseBackend for MongoBackend {
                                 if cnt <= 0 {
                                     continue;
                                 }
-                                let Some(label) = col
-                                    .strip_prefix('c')
-                                    .and_then(|r| r.parse::<u32>().ok())
-                                    .and_then(slot_to_label)
-                                else {
+                                let Some(label) = column_to_label(col) else {
                                     continue;
                                 };
                                 if first {
@@ -955,11 +868,7 @@ impl DatabaseBackend for MongoBackend {
                                 if cnt <= 0 {
                                     continue;
                                 }
-                                let Some(label) = col
-                                    .strip_prefix('c')
-                                    .and_then(|r| r.parse::<u32>().ok())
-                                    .and_then(slot_to_label)
-                                else {
+                                let Some(label) = column_to_label(col) else {
                                     continue;
                                 };
                                 if first_key {
@@ -1055,8 +964,8 @@ impl DatabaseBackend for MongoBackend {
                     .map(|(date, data)| {
                         let mut stats = Document::new();
                         for (label, count) in data {
-                            if let Some(slot) = label_to_slot(label) {
-                                stats.insert(column_name(slot), *count as i64);
+                            if let Some(col) = label_to_column(label) {
+                                stats.insert(col.into_owned(), *count as i64);
                             }
                         }
                         doc! { "_id": date, "stats": stats }
@@ -1102,8 +1011,8 @@ impl DatabaseBackend for MongoBackend {
                         }
                         let mut stats = Document::new();
                         for (label, count) in merged.iter() {
-                            if let Some(slot) = label_to_slot(label) {
-                                stats.insert(column_name(slot), *count as i64);
+                            if let Some(col) = label_to_column(label) {
+                                stats.insert(col.into_owned(), *count as i64);
                             }
                         }
                         doc! { "_id": date, "stats": stats }

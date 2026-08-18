@@ -6,7 +6,7 @@ use std::time::Instant;
 use rusqlite::Connection;
 
 use crate::{config::SqliteConfig, tdebug, tinfo, twarn};
-use keymouse_common::slots::{label_to_slot, slot_to_label, column_name};
+use keymouse_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
     update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
@@ -56,9 +56,9 @@ fn validate_date(date: &str) -> Result<(), String> {
 pub struct SqliteBackend {
     conn: Connection,
     pub(crate) table_name: String,
-    /// Slots that currently have a physical `cN` column in the table. Kept in
-    /// sync lazily via [`SqliteBackend::ensure_columns`].
-    known_columns: RefCell<HashSet<u32>>,
+    /// Data columns (`c{N}` / `m{N}`) that currently have a physical column in
+    /// the table. Kept in sync lazily via [`SqliteBackend::ensure_columns`].
+    known_columns: RefCell<HashSet<String>>,
 }
 
 impl SqliteBackend {
@@ -93,12 +93,13 @@ impl SqliteBackend {
         cols
     }
 
-    /// Ordered list of physical `c{N}` slot columns, in table-definition order.
-    /// Used as the single source of truth for reading wide rows by index.
-    fn slot_columns(&self) -> Vec<u32> {
+    /// Ordered list of physical data columns (`c{N}` / `m{N}`), in
+    /// table-definition order. Used as the single source of truth for reading
+    /// wide rows by index.
+    fn data_columns(&self) -> Vec<String> {
         self.table_columns()
             .into_iter()
-            .filter_map(|c| c.strip_prefix('c').and_then(|r| r.parse::<u32>().ok()))
+            .filter(|c| is_data_column(c))
             .collect()
     }
 
@@ -127,17 +128,9 @@ impl SqliteBackend {
 
         if !exists {
             self.create_wide_table();
-        } else {
-            let cols = self.table_columns();
-            if cols.contains(&"data".to_string()) {
-                tinfo!("sqlite", "Migrating old nested format to wide format...");
-                self.migrate_nested_to_wide();
-            } else if cols.contains(&"key".to_string()) && cols.contains(&"count".to_string()) {
-                tinfo!("sqlite", "Migrating old long-table format to wide format...");
-                self.migrate_long_to_wide();
-            }
-            // Otherwise the table is already wide (has `date`, maybe cN columns).
         }
+        // Existing databases are only ever read in the wide format; older
+        // storage layouts are handled exclusively through the JSON import path.
 
         self.load_known_columns();
         self.init_summary_table();
@@ -150,23 +143,22 @@ impl SqliteBackend {
         let mut set = self.known_columns.borrow_mut();
         set.clear();
         for c in self.table_columns() {
-            if let Some(rest) = c.strip_prefix('c') {
-                if let Ok(slot) = rest.parse::<u32>() {
-                    set.insert(slot);
-                }
+            if is_data_column(&c) {
+                set.insert(c);
             }
         }
     }
 
-    /// Ensure a `cN` column exists for every slot in `slots`. New columns are
-    /// appended with `INTEGER NOT NULL DEFAULT 0` so a missing column reads as 0.
-    fn ensure_columns(&self, slots: &[u32]) {
-        let mut to_add: Vec<u32> = Vec::new();
+    /// Ensure a `cN`/`mN` column exists for every name in `cols`. New columns
+    /// are appended with `INTEGER NOT NULL DEFAULT 0` so a missing column
+    /// reads as 0.
+    fn ensure_columns(&self, cols: &[String]) {
+        let mut to_add: Vec<String> = Vec::new();
         {
             let set = self.known_columns.borrow();
-            for &s in slots {
-                if !set.contains(&s) {
-                    to_add.push(s);
+            for c in cols {
+                if !set.contains(c) {
+                    to_add.push(c.clone());
                 }
             }
         }
@@ -174,8 +166,7 @@ impl SqliteBackend {
             return;
         }
         let mut set = self.known_columns.borrow_mut();
-        for s in to_add {
-            let col = column_name(s);
+        for col in to_add {
             let sql = format!(
                 "ALTER TABLE {} ADD COLUMN {} INTEGER NOT NULL DEFAULT 0",
                 self.table_name, col
@@ -183,17 +174,18 @@ impl SqliteBackend {
             self.conn
                 .execute_batch(&sql)
                 .unwrap_or_else(|e| panic!("Failed to add column {}: {}", col, e));
-            set.insert(s);
+            set.insert(col);
         }
     }
 
-    /// Convert an app-level label map into ordered (slot, count) pairs, dropping
-    /// any label that has no slot (should not happen for app-generated labels).
-    fn map_to_slots(data: &HashMap<String, u64>) -> Vec<(u32, u64)> {
+    /// Convert an app-level label map into ordered (column, count) pairs,
+    /// dropping any label that has no column (should not happen for
+    /// app-generated labels).
+    fn map_to_columns(data: &HashMap<String, u64>) -> Vec<(String, u64)> {
         let mut out = Vec::with_capacity(data.len());
         for (label, &count) in data {
-            match label_to_slot(label) {
-                Some(slot) => out.push((slot, count)),
+            match label_to_column(label) {
+                Some(col) => out.push((col.into_owned(), count)),
                 None => twarn!("sqlite", "Skipping unmappable label '{}'", label),
             }
         }
@@ -202,11 +194,10 @@ impl SqliteBackend {
 
     /// Read one day's wide row into a label map (only non-zero cells).
     fn read_wide_row(&self, date: &str) -> Result<HashMap<String, u64>, String> {
-        let slots = self.slot_columns();
-        if slots.is_empty() {
+        let cols = self.data_columns();
+        if cols.is_empty() {
             return Ok(HashMap::new());
         }
-        let cols: Vec<String> = slots.iter().map(|s| column_name(*s)).collect();
         let sql = format!(
             "SELECT {} FROM {} WHERE date = ?1",
             cols.join(", "),
@@ -218,10 +209,10 @@ impl SqliteBackend {
             .map_err(|e| format!("prepare select row: {e}"))?;
         let rows = stmt
             .query_map([date], |row| {
-                let mut out: Vec<(u32, i64)> = Vec::with_capacity(slots.len());
-                for (i, &slot) in slots.iter().enumerate() {
+                let mut out: Vec<(String, i64)> = Vec::with_capacity(cols.len());
+                for (i, col) in cols.iter().enumerate() {
                     let v: Option<i64> = row.get(i)?;
-                    out.push((slot, v.unwrap_or(0)));
+                    out.push((col.clone(), v.unwrap_or(0)));
                 }
                 Ok(out)
             })
@@ -229,128 +220,15 @@ impl SqliteBackend {
         let mut map = HashMap::new();
         for r in rows {
             let pairs = r.map_err(|e| format!("row: {e}"))?;
-            for (slot, v) in pairs {
+            for (col, v) in pairs {
                 if v > 0 {
-                    if let Some(label) = slot_to_label(slot) {
+                    if let Some(label) = column_to_label(&col) {
                         map.insert(label, v as u64);
                     }
                 }
             }
         }
         Ok(map)
-    }
-
-    /// Build a temporary wide table from grouped slot data, then swap it in.
-    fn build_wide_table(&self, tmp: &str, by_date: &HashMap<String, HashMap<u32, u64>>) {
-        self.conn
-            .execute_batch(&format!("CREATE TABLE {} (date TEXT PRIMARY KEY)", tmp))
-            .expect("migrate create");
-        let mut seen = HashSet::new();
-        let mut needed: Vec<u32> = Vec::new();
-        for slots in by_date.values() {
-            for s in slots.keys() {
-                if seen.insert(*s) {
-                    needed.push(*s);
-                }
-            }
-        }
-        for slot in needed {
-            let col = column_name(slot);
-            self.conn
-                .execute_batch(&format!(
-                    "ALTER TABLE {} ADD COLUMN {} INTEGER NOT NULL DEFAULT 0",
-                    tmp, col
-                ))
-                .expect("migrate add col");
-        }
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .expect("migrate tx");
-        for (date, slots) in by_date {
-            let cols: Vec<String> = slots.keys().map(|s| column_name(*s)).collect();
-            let col_list = cols.join(", ");
-            let placeholders: Vec<String> = (0..slots.len()).map(|i| format!("?{}", i + 2)).collect();
-            let sql = format!(
-                "INSERT INTO {} (date, {}) VALUES (?1, {})",
-                tmp,
-                col_list,
-                placeholders.join(", ")
-            );
-            let mut stmt = tx
-                .prepare_cached(&sql)
-                .expect("migrate insert prep");
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-                Vec::with_capacity(slots.len() + 1);
-            params.push(Box::new(date.clone()));
-            for (_, c) in slots {
-                params.push(Box::new(*c as i64));
-            }
-            let params_refs: Vec<&dyn rusqlite::types::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            stmt.execute(params_refs.as_slice()).expect("migrate insert");
-        }
-        tx.commit().expect("migrate commit");
-        self.conn
-            .execute_batch(&format!(
-                "DROP TABLE {}; ALTER TABLE {} RENAME TO {}",
-                self.table_name, tmp, self.table_name
-            ))
-            .expect("migrate swap");
-    }
-
-    fn migrate_long_to_wide(&self) {
-        let mut stmt = self
-            .conn
-            .prepare_cached(&format!("SELECT date, key, count FROM {}", self.table_name))
-            .expect("migrate select");
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
-            })
-            .expect("migrate query");
-        let mut by_date: HashMap<String, HashMap<u32, u64>> = HashMap::new();
-        for r in rows {
-            let (date, key, count) = r.expect("migrate row");
-            if let Some(slot) = label_to_slot(&key) {
-                *by_date.entry(date).or_default().entry(slot).or_insert(0) += count.max(0) as u64;
-            } else {
-                twarn!("sqlite", "Migration (long): skipping unmappable label '{}'", key);
-            }
-        }
-        let tmp = format!("{}_new", self.table_name);
-        self.build_wide_table(&tmp, &by_date);
-        tinfo!("sqlite", "Migration (long->wide) complete.");
-    }
-
-    fn migrate_nested_to_wide(&self) {
-        let mut stmt = self
-            .conn
-            .prepare_cached(&format!("SELECT date, data FROM {}", self.table_name))
-            .expect("migrate select");
-        let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-            .expect("migrate query");
-        let mut by_date: HashMap<String, HashMap<u32, u64>> = HashMap::new();
-        for r in rows {
-            let (date, data_json) = r.expect("migrate row");
-            if let Ok(map) = serde_json::from_str::<HashMap<String, u64>>(&data_json) {
-                for (key, count) in map {
-                    if let Some(slot) = label_to_slot(&key) {
-                        *by_date
-                            .entry(date.clone())
-                            .or_default()
-                            .entry(slot)
-                            .or_insert(0) += count;
-                    } else {
-                        twarn!("sqlite", "Migration (nested): skipping unmappable label '{}'", key);
-                    }
-                }
-            }
-        }
-        let tmp = format!("{}_new", self.table_name);
-        self.build_wide_table(&tmp, &by_date);
-        tinfo!("sqlite", "Migration (nested->wide) complete.");
     }
 
     /// Name of the per-day peak-summary companion table.
@@ -439,11 +317,11 @@ impl DatabaseBackend for SqliteBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, u64>, String> {
-        let slots = self.slot_columns();
-        if slots.is_empty() {
+        let cols = self.data_columns();
+        if cols.is_empty() {
             return Ok(HashMap::new());
         }
-        let sums: Vec<String> = slots.iter().map(|s| format!("SUM({})", column_name(*s))).collect();
+        let sums: Vec<String> = cols.iter().map(|c| format!("SUM({})", c)).collect();
         let sql = format!(
             "SELECT {} FROM {} WHERE date BETWEEN ?1 AND ?2",
             sums.join(", "),
@@ -455,18 +333,18 @@ impl DatabaseBackend for SqliteBackend {
             .map_err(|e| format!("prepare agg: {e}"))?;
         let row = stmt
             .query_row([start_date, end_date], |row| {
-                let mut out: Vec<(u32, i64)> = Vec::with_capacity(slots.len());
-                for (i, &slot) in slots.iter().enumerate() {
+                let mut out: Vec<(String, i64)> = Vec::with_capacity(cols.len());
+                for (i, col) in cols.iter().enumerate() {
                     let v: Option<i64> = row.get(i)?;
-                    out.push((slot, v.unwrap_or(0)));
+                    out.push((col.clone(), v.unwrap_or(0)));
                 }
                 Ok(out)
             })
             .map_err(|e| format!("query agg: {e}"))?;
         let mut map = HashMap::new();
-        for (slot, v) in row {
+        for (col, v) in row {
             if v > 0 {
-                if let Some(label) = slot_to_label(slot) {
+                if let Some(label) = column_to_label(&col) {
                     map.insert(label, v as u64);
                 }
             }
@@ -479,9 +357,9 @@ impl DatabaseBackend for SqliteBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<Vec<(String, u64)>, String> {
-        let slots = self.slot_columns();
+        let slots = self.data_columns();
         let cols: Vec<String> = std::iter::once("date".to_string())
-            .chain(slots.iter().map(|s| column_name(*s)))
+            .chain(slots.iter().cloned())
             .collect();
         let sql = format!(
             "SELECT {} FROM {} WHERE date BETWEEN ?1 AND ?2 ORDER BY date",
@@ -496,7 +374,7 @@ impl DatabaseBackend for SqliteBackend {
             .query_map([start_date, end_date], |row| {
                 let date: String = row.get(0)?;
                 let mut total: i64 = 0;
-                for (i, &_slot) in slots.iter().enumerate() {
+                for (i, _col) in slots.iter().enumerate() {
                     let v: Option<i64> = row.get(i + 1)?;
                     if let Some(v) = v {
                         if v > 0 {
@@ -526,15 +404,15 @@ impl DatabaseBackend for SqliteBackend {
             return Ok(());
         }
 
-        let slot_vals = Self::map_to_slots(data);
-        if slot_vals.is_empty() {
+        let col_vals = Self::map_to_columns(data);
+        if col_vals.is_empty() {
             let delete_sql = format!("DELETE FROM {} WHERE date = ?1", self.table_name);
             self.conn
                 .execute(&delete_sql, [date_str])
                 .map_err(|e| format!("delete unmappable: {e}"))?;
             return Ok(());
         }
-        self.ensure_columns(&slot_vals.iter().map(|(s, _)| *s).collect::<Vec<_>>());
+        self.ensure_columns(&col_vals.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
 
         // Full-day replace: delete the date row, then insert only the given
         // columns (others default to 0), matching the original long-table
@@ -547,9 +425,9 @@ impl DatabaseBackend for SqliteBackend {
         tx.execute(&delete_sql, [date_str])
             .map_err(|e| format!("delete: {e}"))?;
 
-        let cols: Vec<String> = slot_vals.iter().map(|(s, _)| column_name(*s)).collect();
+        let cols: Vec<String> = col_vals.iter().map(|(c, _)| c.clone()).collect();
         let col_list = cols.join(", ");
-        let placeholders: Vec<String> = (0..slot_vals.len()).map(|i| format!("?{}", i + 2)).collect();
+        let placeholders: Vec<String> = (0..col_vals.len()).map(|i| format!("?{}", i + 2)).collect();
         let upsert_sql = format!(
             "INSERT INTO {} (date, {}) VALUES (?1, {})",
             self.table_name,
@@ -561,9 +439,9 @@ impl DatabaseBackend for SqliteBackend {
                 .prepare_cached(&upsert_sql)
                 .map_err(|e| format!("prepare upsert: {e}"))?;
             let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-                Vec::with_capacity(slot_vals.len() + 1);
+                Vec::with_capacity(col_vals.len() + 1);
             params.push(Box::new(date_str.to_string()));
-            for (_, count) in &slot_vals {
+            for (_, count) in &col_vals {
                 params.push(Box::new(*count as i64));
             }
             let params_refs: Vec<&dyn rusqlite::types::ToSql> =
@@ -599,20 +477,20 @@ impl DatabaseBackend for SqliteBackend {
             return Ok(());
         }
 
-        let slot_vals = Self::map_to_slots(data);
-        if slot_vals.is_empty() {
+        let col_vals = Self::map_to_columns(data);
+        if col_vals.is_empty() {
             return Ok(());
         }
-        self.ensure_columns(&slot_vals.iter().map(|(s, _)| *s).collect::<Vec<_>>());
+        self.ensure_columns(&col_vals.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
 
         // Additive merge: columns not mentioned keep their previous value.
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("begin tx: {e}"))?;
-        let cols: Vec<String> = slot_vals.iter().map(|(s, _)| column_name(*s)).collect();
+        let cols: Vec<String> = col_vals.iter().map(|(c, _)| c.clone()).collect();
         let col_list = cols.join(", ");
-        let placeholders: Vec<String> = (0..slot_vals.len()).map(|i| format!("?{}", i + 2)).collect();
+        let placeholders: Vec<String> = (0..col_vals.len()).map(|i| format!("?{}", i + 2)).collect();
         let set_clause: Vec<String> = cols
             .iter()
             .map(|c| format!("{} = {} + excluded.{}", c, c, c))
@@ -630,9 +508,9 @@ impl DatabaseBackend for SqliteBackend {
                 .prepare_cached(&upsert_sql)
                 .map_err(|e| format!("prepare inc upsert: {e}"))?;
             let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-                Vec::with_capacity(slot_vals.len() + 1);
+                Vec::with_capacity(col_vals.len() + 1);
             params.push(Box::new(date_str.to_string()));
-            for (_, count) in &slot_vals {
+            for (_, count) in &col_vals {
                 params.push(Box::new(*count as i64));
             }
             let params_refs: Vec<&dyn rusqlite::types::ToSql> =
@@ -802,9 +680,9 @@ impl DatabaseBackend for SqliteBackend {
             Box::new(s.to_string())
         }
         let t = &self.table_name;
-        let slots = self.slot_columns();
+        let slots = self.data_columns();
         let select_cols: Vec<String> = std::iter::once("date".to_string())
-            .chain(slots.iter().map(|s| column_name(*s)))
+            .chain(slots.iter().cloned())
             .collect();
         let (sql, count_sql, params): (String, String, Vec<Box<dyn rusqlite::types::ToSql>>) =
             match (start_date, end_date) {
@@ -888,22 +766,22 @@ impl DatabaseBackend for SqliteBackend {
                     let date: String = row
                         .get(0)
                         .map_err(|e| format!("get date: {e}"))?;
-                    let mut pairs: Vec<(u32, i64)> = Vec::with_capacity(slots.len());
-                    for (i, &slot) in slots.iter().enumerate() {
+                    let mut pairs: Vec<(String, i64)> = Vec::with_capacity(slots.len());
+                    for (i, col) in slots.iter().enumerate() {
                         let v: Option<i64> = row
                             .get(i + 1)
                             .map_err(|e| format!("get col: {e}"))?;
                         if let Some(v) = v {
                             if v > 0 {
-                                pairs.push((slot, v));
+                                pairs.push((col.clone(), v));
                             }
                         }
                     }
-                    for (slot, v) in pairs {
+                    for (col, v) in pairs {
                         if v <= 0 {
                             continue;
                         }
-                        let Some(label) = slot_to_label(slot) else {
+                        let Some(label) = column_to_label(&col) else {
                             continue;
                         };
                         if first {
@@ -936,14 +814,14 @@ impl DatabaseBackend for SqliteBackend {
                     let date: String = row
                         .get(0)
                         .map_err(|e| format!("get date: {e}"))?;
-                    let mut pairs: Vec<(u32, i64)> = Vec::with_capacity(slots.len());
-                    for (i, &slot) in slots.iter().enumerate() {
+                    let mut pairs: Vec<(String, i64)> = Vec::with_capacity(slots.len());
+                    for (i, col) in slots.iter().enumerate() {
                         let v: Option<i64> = row
                             .get(i + 1)
                             .map_err(|e| format!("get col: {e}"))?;
                         if let Some(v) = v {
                             if v > 0 {
-                                pairs.push((slot, v));
+                                pairs.push((col.clone(), v));
                             }
                         }
                     }
@@ -958,11 +836,11 @@ impl DatabaseBackend for SqliteBackend {
                         write_json_str(&mut out, &current_date);
                         out.push_str(":{");
                     }
-                    for (slot, v) in pairs {
+                    for (col, v) in pairs {
                         if v <= 0 {
                             continue;
                         }
-                        let Some(label) = slot_to_label(slot) else {
+                        let Some(label) = column_to_label(&col) else {
                             continue;
                         };
                         if first_key {
@@ -1057,21 +935,21 @@ impl DatabaseBackend for SqliteBackend {
             HashMap::new()
         };
 
-        // Resolve every slot we will ever need, then add the columns once
+        // Resolve every column we will ever need, then add the columns once
         // (outside the transaction, since ALTER TABLE inside a tx is fragile).
-        let mut needed: Vec<u32> = Vec::new();
+        let mut needed: Vec<String> = Vec::new();
         for (_, incoming) in &records_map {
             for label in incoming.keys() {
-                if let Some(s) = label_to_slot(label) {
-                    needed.push(s);
+                if let Some(col) = label_to_column(label) {
+                    needed.push(col.into_owned());
                 }
             }
         }
         if mode == ImportMode::Merge {
             for (_, existing) in &existing_map {
                 for label in existing.keys() {
-                    if let Some(s) = label_to_slot(label) {
-                        needed.push(s);
+                    if let Some(col) = label_to_column(label) {
+                        needed.push(col.into_owned());
                     }
                 }
             }
@@ -1103,14 +981,14 @@ impl DatabaseBackend for SqliteBackend {
                     incoming.clone()
                 };
 
-                let slot_vals = Self::map_to_slots(&data);
-                if slot_vals.is_empty() {
+                let col_vals = Self::map_to_columns(&data);
+                if col_vals.is_empty() {
                     continue;
                 }
-                let cols: Vec<String> = slot_vals.iter().map(|(s, _)| column_name(*s)).collect();
+                let cols: Vec<String> = col_vals.iter().map(|(c, _)| c.clone()).collect();
                 let col_list = cols.join(", ");
                 let placeholders: Vec<String> =
-                    (0..slot_vals.len()).map(|i| format!("?{}", i + 2)).collect();
+                    (0..col_vals.len()).map(|i| format!("?{}", i + 2)).collect();
                 let insert_sql = format!(
                     "INSERT INTO {} (date, {}) VALUES (?1, {})",
                     self.table_name,
@@ -1121,9 +999,9 @@ impl DatabaseBackend for SqliteBackend {
                     .prepare_cached(&insert_sql)
                     .map_err(|e| format!("prepare insert: {e}"))?;
                 let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-                    Vec::with_capacity(slot_vals.len() + 1);
+                    Vec::with_capacity(col_vals.len() + 1);
                 params.push(Box::new(date.to_string()));
-                for (_, count) in &slot_vals {
+                for (_, count) in &col_vals {
                     params.push(Box::new(*count as i64));
                 }
                 let params_refs: Vec<&dyn rusqlite::types::ToSql> =
@@ -1258,41 +1136,5 @@ mod tests {
         let got = backend.get_stats_for_day("2024-01-01").unwrap();
         assert_eq!(got.get("a"), Some(&15));
         assert_eq!(got.get("b"), Some(&3));
-    }
-
-    #[test]
-    fn migrate_long_to_wide() {
-        let path = std::env::temp_dir().join(format!("km_migrate_test_{}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE daily_stats (date TEXT, key TEXT, count INTEGER, PRIMARY KEY (date, key))",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO daily_stats (date, key, count) VALUES (?1,?2,?3)",
-                ["2024-01-01", "a", "10"],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO daily_stats (date, key, count) VALUES (?1,?2,?3)",
-                ["2024-01-01", "b", "7"],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO daily_stats (date, key, count) VALUES (?1,?2,?3)",
-                ["2024-01-02", "a", "3"],
-            )
-            .unwrap();
-        }
-        let cfg = test_cfg(path.to_str().unwrap());
-        let backend = SqliteBackend::new(&cfg); // triggers migration
-        let d1 = backend.get_stats_for_day("2024-01-01").unwrap();
-        assert_eq!(d1.get("a"), Some(&10));
-        assert_eq!(d1.get("b"), Some(&7));
-        let d2 = backend.get_stats_for_day("2024-01-02").unwrap();
-        assert_eq!(d2.get("a"), Some(&3));
-        let _ = std::fs::remove_file(&path);
     }
 }
