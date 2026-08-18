@@ -562,7 +562,7 @@ mod tests {
         data.record_event("a", EventKind::Keyboard, "code.exe");
         data.record_event("a", EventKind::Keyboard, "code.exe");
         data.record_event("left", EventKind::MouseClick, "explorer.exe");
-        data.record_event("mouse_scroll_up", EventKind::Other, "code.exe");
+        data.record_event("m_scroll_up", EventKind::Other, "code.exe");
 
         let mut db = make_db();
         data.save_to_db(&mut db, &UpdateMode::Full);

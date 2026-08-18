@@ -32,9 +32,9 @@
 | 主键粒度 | `(vault_id, record_id, revision)` 事件溯源 | SQLite: `PRIMARY KEY(date, key)`；Mongo secure: `(device_id, date)` 覆盖写 | 我们无 revision，多设备并发 last-write-wins 会丢数 |
 | 按键总数 | `keyPresses: Int64` 单独存 | 由 `SUM(count)` 现算 | 等价（我们省存储） |
 | 逐键计数 | `keyPressCounts: {canonicalKey: Int64}`，**最多 512 键/天，键名 ≤64 UTF-8 字节，无控制字符** | `key TEXT, count INTEGER`，**任意字符串，无规范化** | 我们无键规范化 → "Enter"/"Return"/"KEY_ENTER" 碎片成多行，既涨存储又稀释热力图 |
-| 鼠标按键 | `left/right/middle/sideBack/sideForward` 结构化字段 | 作为通用 key（如 `mouse_left`） | 我们无结构化，但能采到 |
+| 鼠标按键 | `left/right/middle/sideBack/sideForward` 结构化字段 | 作为通用 key（如 `m_left`） | 我们无结构化，但能采到 |
 | 鼠标移动距离 | `mouseDistance: Double`（米） | **无** | 缺 |
-| 滚轮距离 | `scrollDistance: Double` | 仅方向键名（`mouse_scroll_up/down`） | 缺量化距离 |
+| 滚轮距离 | `scrollDistance: Double` | 仅方向键名（`m_scroll_up/down`） | 缺量化距离 |
 | 峰值 KPS/CPS | `peakKPS / peakCPS`（当日 1s 滑窗峰值） | **无** | 缺（需在采集端维护滑窗） |
 | 按应用统计 | `appStats: {app: AppStats}` | **无** | 缺（需前台窗口/应用识别，OS 集成大） |
 | 时间分桶 | 仅 per-day，**无 per-hour / 会话 / 活跃时长** | 仅 per-day | 两边都没存子天级序列 |

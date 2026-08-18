@@ -92,16 +92,16 @@ unsafe fn process_mouse(mouse: &RAWMOUSE) {
         };
     }
 
-    check_flag!(RI_MOUSE_LEFT_BUTTON_DOWN, "左键按下", "mouse_left");
-    check_flag!(RI_MOUSE_LEFT_BUTTON_UP, "左键释放", "mouse_left");
-    check_flag!(RI_MOUSE_RIGHT_BUTTON_DOWN, "右键按下", "mouse_right");
-    check_flag!(RI_MOUSE_RIGHT_BUTTON_UP, "右键释放", "mouse_right");
-    check_flag!(RI_MOUSE_MIDDLE_BUTTON_DOWN, "中键按下", "mouse_middle");
-    check_flag!(RI_MOUSE_MIDDLE_BUTTON_UP, "中键释放", "mouse_middle");
-    check_flag!(RI_MOUSE_BUTTON_4_DOWN, "X1按下", "mouse_x1");
-    check_flag!(RI_MOUSE_BUTTON_4_UP, "X1释放", "mouse_x1");
-    check_flag!(RI_MOUSE_BUTTON_5_DOWN, "X2按下", "mouse_x2");
-    check_flag!(RI_MOUSE_BUTTON_5_UP, "X2释放", "mouse_x2");
+    check_flag!(RI_MOUSE_LEFT_BUTTON_DOWN, "左键按下", "m_left");
+    check_flag!(RI_MOUSE_LEFT_BUTTON_UP, "左键释放", "m_left");
+    check_flag!(RI_MOUSE_RIGHT_BUTTON_DOWN, "右键按下", "m_right");
+    check_flag!(RI_MOUSE_RIGHT_BUTTON_UP, "右键释放", "m_right");
+    check_flag!(RI_MOUSE_MIDDLE_BUTTON_DOWN, "中键按下", "m_middle");
+    check_flag!(RI_MOUSE_MIDDLE_BUTTON_UP, "中键释放", "m_middle");
+    check_flag!(RI_MOUSE_BUTTON_4_DOWN, "X1按下", "m_x1");
+    check_flag!(RI_MOUSE_BUTTON_4_UP, "X1释放", "m_x1");
+    check_flag!(RI_MOUSE_BUTTON_5_DOWN, "X2按下", "m_x2");
+    check_flag!(RI_MOUSE_BUTTON_5_UP, "X2释放", "m_x2");
 
     if flags & RI_MOUSE_WHEEL != 0 {
         let delta = data as i16;

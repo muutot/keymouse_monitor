@@ -27,13 +27,13 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
             // rate peaks (per project scope: we track clicks, not scroll
             // distance).
             if *delta_y > 0 {
-                (Some(Cow::Borrowed("mouse_scroll_up")), EventKind::Other)
+                (Some(Cow::Borrowed("m_scroll_up")), EventKind::Other)
             } else if *delta_y < 0 {
-                (Some(Cow::Borrowed("mouse_scroll_down")), EventKind::Other)
+                (Some(Cow::Borrowed("m_scroll_down")), EventKind::Other)
             } else if *delta_x > 0 {
-                (Some(Cow::Borrowed("scroll_right_dir")), EventKind::Other)
+                (Some(Cow::Borrowed("m_scroll_right")), EventKind::Other)
             } else if *delta_x < 0 {
-                (Some(Cow::Borrowed("scroll_left_dir")), EventKind::Other)
+                (Some(Cow::Borrowed("m_scroll_left")), EventKind::Other)
             } else {
                 (None, EventKind::Other)
             }
@@ -42,6 +42,9 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
     };
 
     if let Some(ref name) = key_name {
+        // Every event is attributed to the foreground window as cached by the
+        // AppMonitor poller (refreshed ~1s).  We intentionally accept the small
+        // lag on a focus switch rather than resolving the foreground per-event.
         let app = cb.app_monitor.current_app();
         cb.data.write().record_event(name, kind, app.as_str());
         if cb.client_count.load(Ordering::Relaxed) > 0 {

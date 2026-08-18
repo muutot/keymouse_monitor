@@ -12,10 +12,10 @@
 //!                             (see [`STATIC_LABELS`]).
 //! - `UNKNOWN_BASE..`        : `unknown_{vk}` dynamic keys. Deterministic and
 //!                             reversible for the normal (small) vk range.
-//! - `MOUSE_UNKNOWN_BASE..`  : `mouse_unknown_{n}` dynamic buttons. Deterministic
+//! - `MOUSE_UNKNOWN_BASE..`  : `m_unknown_{n}` dynamic buttons. Deterministic
 //!                             and reversible for the normal (small) `n` range.
 //!
-//! Dynamic (`unknown_` / `mouse_unknown_`) keys each get their OWN column
+//! Dynamic (`unknown_` / `m_unknown_`) keys each get their OWN column
 //! (never merged into a single "Other" bucket) — this is the user-selected
 //! option C. The reserved blocks are bounded, so the worst-case column count
 //! stays well within any sane SQLite limit.
@@ -33,10 +33,45 @@ pub const UNKNOWN_BASE: u32 = STATIC_MAX + 1; // 111
 /// in size (worst case ~`UNKNOWN_BASE + UNKNOWN_BLOCK` columns).
 pub const UNKNOWN_BLOCK: u32 = 1024;
 
-/// Base slot for `mouse_unknown_{n}` dynamic buttons.
+/// Base slot for `m_unknown_{n}` dynamic buttons.
 pub const MOUSE_UNKNOWN_BASE: u32 = UNKNOWN_BASE + UNKNOWN_BLOCK; // 1135
-/// Size of the reserved `mouse_unknown_{n}` block.
+/// Size of the reserved `m_unknown_{n}` block.
 pub const MOUSE_UNKNOWN_BLOCK: u32 = 512;
+
+/// Base slot for the fixed scroll-direction labels. Placed AFTER the
+/// `m_unknown` block so adding them never shifts the `unknown_` /
+/// `m_unknown_` slot ranges or any already-stored wide-table columns
+/// (backward compatible for existing databases that already hold
+/// `unknown_{vk}` / `m_unknown_{n}` data).
+pub const SCROLL_BASE: u32 = MOUSE_UNKNOWN_BASE + MOUSE_UNKNOWN_BLOCK; // 1647
+/// The four fixed scroll-direction labels, in slot order. These mirror the
+/// labels emitted by the listener in `keymouse_monitor::listener::common`.
+pub const SCROLL_LABELS: &[&str] = &[
+    "m_scroll_up",
+    "m_scroll_down",
+    "m_scroll_right",
+    "m_scroll_left",
+];
+
+/// Base slot for a reserved block of *media* keys (volume / play / track
+/// control). Placed AFTER the scroll block so adding it never shifts any
+/// already-stored `unknown_` / `m_unknown_` / scroll slot ranges or the
+/// wide-table columns that back them (backward compatible for existing
+/// databases). These labels were emitted by older listener builds and must
+/// stay resolvable so legacy long/nested rows still migrate.
+pub const MEDIA_BASE: u32 = SCROLL_BASE + SCROLL_LABELS.len() as u32; // 1651
+/// The fixed media-key labels, in slot order. Only a subset was ever stored by
+/// the legacy build (`media_volume_up` / `media_volume_down`); the rest are
+/// reserved so the block stays contiguous and self-documenting.
+pub const MEDIA_LABELS: &[&str] = &[
+    "media_volume_up",
+    "media_volume_down",
+    "media_volume_mute",
+    "media_play_pause",
+    "media_stop",
+    "media_next_track",
+    "media_prev_track",
+];
 
 /// Stable label for each static slot. `STATIC_LABELS[i]` is the label for slot
 /// `i + 1`. MUST stay in sync with `keymouse_common::maps` (the outputs of
@@ -65,7 +100,7 @@ pub const STATIC_LABELS: &[&str] = &[
     // group 7: fn (1)
     "fn",
     // group 8: mouse buttons (5)
-    "mouse_left", "mouse_right", "mouse_middle", "mouse_x1", "mouse_x2",
+    "m_left", "m_right", "m_middle", "m_x1", "m_x2",
 ];
 
 // Compile-time guard: the static label array must contain exactly STATIC_MAX
@@ -89,10 +124,34 @@ fn build_label_map() -> &'static HashMap<&'static str, u32> {
 ///
 /// * Named keys/mouse buttons resolve to their fixed slot (`1..=STATIC_MAX`).
 /// * `unknown_{vk}` resolves to `UNKNOWN_BASE + (vk % UNKNOWN_BLOCK)`.
-/// * `mouse_unknown_{n}` resolves to `MOUSE_UNKNOWN_BASE + (n % MOUSE_UNKNOWN_BLOCK)`.
+/// * `m_unknown_{n}` resolves to `MOUSE_UNKNOWN_BASE + (n % MOUSE_UNKNOWN_BLOCK)`.
 pub fn label_to_slot(label: &str) -> Option<u32> {
+    // Backward compatibility: legacy databases stored mouse labels with the
+    // `mouse_` prefix (e.g. `mouse_left`, `mouse_scroll_up`, `mouse_unknown_3`).
+    // Accept them and resolve through the current `m_` prefix so old long-table
+    // rows still migrate and decode after the rename.
+    if let Some(rest) = label.strip_prefix("mouse_") {
+        return label_to_slot(&format!("m_{rest}"));
+    }
+    // Legacy alias: older listener builds named the right Meta/Win key
+    // `cmd_r`; the current label is `meta_r`. Redirect so legacy rows still
+    // migrate instead of being silently dropped.
+    if label == "cmd_r" {
+        return label_to_slot("meta_r");
+    }
     if let Some(&slot) = build_label_map().get(label) {
         return Some(slot);
+    }
+    // Fixed scroll-direction labels. These live in their own reserved block
+    // (after the `m_unknown` block) so they never collide with the static
+    // or `unknown_` / `m_unknown_` slot numbers.
+    if let Some(idx) = SCROLL_LABELS.iter().position(|l| *l == label) {
+        return Some(SCROLL_BASE + idx as u32);
+    }
+    // Reserved media-key block (volume / play / track). Placed after the scroll
+    // block so it never collides with `unknown_` / `m_unknown_` slots.
+    if let Some(idx) = MEDIA_LABELS.iter().position(|l| *l == label) {
+        return Some(MEDIA_BASE + idx as u32);
     }
     if let Some(rest) = label.strip_prefix("unknown_") {
         if let Ok(vk) = rest.parse::<u32>() {
@@ -100,7 +159,7 @@ pub fn label_to_slot(label: &str) -> Option<u32> {
         }
         return None;
     }
-    if let Some(rest) = label.strip_prefix("mouse_unknown_") {
+    if let Some(rest) = label.strip_prefix("m_unknown_") {
         if let Ok(n) = rest.parse::<u32>() {
             return Some(MOUSE_UNKNOWN_BASE + (n % MOUSE_UNKNOWN_BLOCK));
         }
@@ -125,7 +184,13 @@ pub fn slot_to_label(slot: u32) -> Option<String> {
         return Some(format!("unknown_{}", slot - UNKNOWN_BASE));
     }
     if slot >= MOUSE_UNKNOWN_BASE && slot < MOUSE_UNKNOWN_BASE + MOUSE_UNKNOWN_BLOCK {
-        return Some(format!("mouse_unknown_{}", slot - MOUSE_UNKNOWN_BASE));
+        return Some(format!("m_unknown_{}", slot - MOUSE_UNKNOWN_BASE));
+    }
+    if slot >= SCROLL_BASE && slot < SCROLL_BASE + SCROLL_LABELS.len() as u32 {
+        return Some(SCROLL_LABELS[(slot - SCROLL_BASE) as usize].to_string());
+    }
+    if slot >= MEDIA_BASE && slot < MEDIA_BASE + MEDIA_LABELS.len() as u32 {
+        return Some(MEDIA_LABELS[(slot - MEDIA_BASE) as usize].to_string());
     }
     None
 }
@@ -175,7 +240,7 @@ mod tests {
     #[test]
     fn mouse_unknown_deterministic_and_reversible() {
         for n in [1u32, 3, 99, 511] {
-            let label = format!("mouse_unknown_{n}");
+            let label = format!("m_unknown_{n}");
             let slot = label_to_slot(&label).unwrap();
             assert!(slot >= MOUSE_UNKNOWN_BASE && slot < MOUSE_UNKNOWN_BASE + MOUSE_UNKNOWN_BLOCK);
             assert_eq!(slot_to_label(slot).unwrap(), label);
@@ -191,7 +256,73 @@ mod tests {
     }
 
     #[test]
+    fn scroll_labels_map_and_roundtrip() {
+        assert_eq!(label_to_slot("m_scroll_up"), Some(SCROLL_BASE));
+        assert_eq!(label_to_slot("m_scroll_down"), Some(SCROLL_BASE + 1));
+        assert_eq!(label_to_slot("m_scroll_right"), Some(SCROLL_BASE + 2));
+        assert_eq!(label_to_slot("m_scroll_left"), Some(SCROLL_BASE + 3));
+        for label in SCROLL_LABELS {
+            let slot = label_to_slot(label).unwrap();
+            assert!(
+                slot >= SCROLL_BASE && slot < SCROLL_BASE + SCROLL_LABELS.len() as u32,
+                "scroll slot out of range for {label}"
+            );
+            assert_eq!(slot_to_label(slot).as_deref(), Some(*label));
+        }
+    }
+
+    #[test]
+    fn scroll_labels_do_not_collide_with_existing_ranges() {
+        // Scroll block must sit strictly after the mouse_unknown block, so no
+        // already-stored `unknown_*` / `mouse_unknown_*` column is reinterpreted.
+        assert!(SCROLL_BASE >= MOUSE_UNKNOWN_BASE + MOUSE_UNKNOWN_BLOCK);
+    }
+
+    #[test]
     fn unmapped_label_is_none() {
         assert_eq!(label_to_slot("totally_made_up"), None);
+    }
+
+    #[test]
+    fn legacy_mouse_prefix_aliases_to_m_prefix() {
+        // Old databases used the `mouse_` prefix; after the rename to `m_` the
+        // alias keeps them resolvable so long-table migration / decoding still
+        // works.
+        assert_eq!(label_to_slot("mouse_left"), label_to_slot("m_left"));
+        assert_eq!(label_to_slot("mouse_scroll_up"), label_to_slot("m_scroll_up"));
+        assert_eq!(label_to_slot("mouse_unknown_3"), label_to_slot("m_unknown_3"));
+        assert!(label_to_slot("mouse_left").is_some());
+        assert!(label_to_slot("mouse_scroll_up").is_some());
+        assert!(label_to_slot("mouse_unknown_3").is_some());
+    }
+
+    #[test]
+    fn media_labels_map_and_roundtrip() {
+        assert_eq!(label_to_slot("media_volume_up"), Some(MEDIA_BASE));
+        assert_eq!(label_to_slot("media_volume_down"), Some(MEDIA_BASE + 1));
+        for label in MEDIA_LABELS {
+            let slot = label_to_slot(label).unwrap();
+            assert!(
+                slot >= MEDIA_BASE && slot < MEDIA_BASE + MEDIA_LABELS.len() as u32,
+                "media slot out of range for {label}"
+            );
+            assert_eq!(slot_to_label(slot).as_deref(), Some(*label));
+        }
+    }
+
+    #[test]
+    fn media_block_does_not_collide_with_existing_ranges() {
+        // Media block must sit strictly after the scroll block, so no
+        // already-stored `unknown_*` / `m_unknown_*` / scroll column is
+        // reinterpreted.
+        assert!(MEDIA_BASE >= SCROLL_BASE + SCROLL_LABELS.len() as u32);
+    }
+
+    #[test]
+    fn legacy_cmd_r_aliases_to_meta_r() {
+        // Old builds named the right Meta/Win key `cmd_r`; it must resolve to
+        // the same slot as the current `meta_r` so legacy rows migrate.
+        assert_eq!(label_to_slot("cmd_r"), label_to_slot("meta_r"));
+        assert!(label_to_slot("cmd_r").is_some());
     }
 }

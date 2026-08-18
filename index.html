@@ -35,12 +35,13 @@
 
         .app-header {
             display: flex;
+            flex-direction: column;
             align-items: center;
-            justify-content: space-between;
+            justify-content: center;
+            gap: 10px;
             width: 100%;
             max-width: 1320px;
-            flex: 0 0 64px;
-            height: 64px;
+            flex: 0 0 auto;
             margin-bottom: 18px;
         }
 
@@ -49,6 +50,7 @@
             align-items: center;
             gap: 16px;
             margin-bottom: 0;
+            position: relative;
         }
 
         .logo-icon {
@@ -61,7 +63,7 @@
             color: #bb86fc;
             margin: 0;
             font-size: 24px;
-            text-align: left;
+            text-align: center;
         }
 
         .logo-text .subtitle {
@@ -69,6 +71,7 @@
             font-size: 12px;
             margin: 2px 0 0 0;
             letter-spacing: 0.5px;
+            text-align: center;
         }
         .logo-text .subtitle #version-badge {
             margin-left: 8px;
@@ -84,7 +87,9 @@
             display: flex;
             align-items: center;
             gap: 15px;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
+            width: max-content;
+            margin: 0 auto 20px;
             box-shadow: 0 5px 15px rgba(0, 0, 0, 0.5);
         }
 
@@ -546,32 +551,7 @@
         }
 
         /* Scroll left direction - bottom area, middle row left */
-        .mz-scroll-left-dir {
-            left: 10px;
-            top: 320px;
-            width: 85px;
-            height: 46px;
-            z-index: 4;
-            border-radius: 8px;
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.06);
-            border-bottom-color: rgba(3, 218, 198, 0.2);
-        }
-
-        /* Scroll right direction - bottom area, middle row right */
-        .mz-scroll-right-dir {
-            right: 10px;
-            top: 320px;
-            width: 85px;
-            height: 46px;
-            z-index: 4;
-            border-radius: 8px;
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.06);
-            border-bottom-color: rgba(3, 218, 198, 0.2);
-        }
-
-        /* Scroll left - right side button (右后侧键) */
+        /* Horizontal scroll left (滚轮←) */
         .mz-scroll-left {
             right: 8px;
             top: 210px;
@@ -595,7 +575,7 @@
             transform: translateY(-50%);
         }
 
-        /* Scroll right - right side button (右前侧键) */
+        /* Horizontal scroll right (滚轮→) */
         .mz-scroll-right {
             right: 8px;
             top: 150px;
@@ -670,6 +650,7 @@
         /* --- 新增: Top N 模块样式 --- */
         .top-n-area {
             align-self: stretch;
+            margin: 20px auto 0;
             background-color: var(--keyboard-bg);
             padding: 15px;
             border-radius: 12px;
@@ -896,13 +877,9 @@
 
         /* ── Heatmap mode ── */
         .key.heatmap {
-            color: #fff;
-            border-color: rgba(0,0,0,0.25);
-            transition: background-color 0.25s ease, color 0.25s ease;
-        }
-        .key.heatmap .key-count {
-            color: rgba(255,255,255,0.92);
-            font-weight: 600;
+            /* Heat only changes the bottom border color (see JS: el.style.borderBottomColor).
+               Nothing else (background, text, count color) is touched. */
+            transition: border-bottom-color 0.25s ease;
         }
 
         /* ── Trend chart ── */
@@ -919,17 +896,6 @@
             font-size: 16px;
             color: #e0e0e0;
         }
-        .trend-controls {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin: 8px 0 14px;
-            flex-wrap: wrap;
-        }
-        .trend-controls select {
-            background: #2a2a2a; color: #e0e0e0;
-            border: 1px solid #444; border-radius: 6px; padding: 6px 10px;
-        }
         .trend-svg-wrap { width: 100%; overflow-x: auto; }
         .trend-svg { display: block; width: 100%; min-width: 640px; }
         .trend-svg .axis { stroke: #444; stroke-width: 1; }
@@ -942,11 +908,68 @@
         .trend-empty { color: #888; font-size: 13px; padding: 20px 0; }
         .trend-error { color: #ff8a80; font-size: 13px; padding: 20px 0; }
 
-        /* ── Page switch slider (实时 / 统计) ── */
+        /* ── Header controls: page switch + settings (right of title) ── */
+        .header-controls {
+            position: absolute;
+            left: calc(100% + 200px);
+            top: 50%;
+            transform: translateY(-50%);
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            white-space: nowrap;
+        }
         .page-switch {
             display: flex;
             justify-content: center;
             margin: 0;
+            white-space: nowrap;
+        }
+        .settings-btn {
+            width: 40px;
+            height: 40px;
+            flex-shrink: 0;
+            border-radius: 50%;
+            border: 1px solid var(--key-border, #444);
+            background: #2e2e2e;
+            color: #bb86fc;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            padding: 0;
+            transition: background 0.15s ease, transform 0.15s ease;
+        }
+        .settings-btn:hover {
+            background: #3a3a3a;
+            transform: rotate(30deg);
+        }
+        .settings-btn:active {
+            transform: rotate(60deg) scale(0.95);
+        }
+        /* ── Settings modal ── */
+        .settings-box .settings-row {
+            padding: 12px 0;
+            border-bottom: 1px solid #2c2c2c;
+        }
+        .settings-box .switch-wrap {
+            display: flex;
+            margin: 0;
+        }
+        .settings-box .settings-actions {
+            display: flex;
+            gap: 12px;
+            margin-top: 18px;
+        }
+        .settings-box .settings-actions button {
+            flex: 1;
+            padding: 10px 0;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            color: #121212;
+            font-weight: 600;
         }
         .page-switch .track {
             position: relative;
@@ -997,34 +1020,11 @@
         .page { display: none; width: 100%; max-width: 1320px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
         .page.active { display: block; }
 
+        /* Live page: size to the keyboard's natural full width (rows stay naturally unequal); scroll horizontally only when the viewport is narrower. */
+        #page-live { width: max-content; max-width: 100%; overflow-x: auto; }
+
+
         /* Stats page: keep history controls + status together */
-        .stats-controls {
-            background-color: var(--keyboard-bg);
-            padding: 15px;
-            border-radius: 12px;
-            margin-bottom: 20px;
-            display: flex;
-            align-items: center;
-            gap: 15px;
-            flex-wrap: wrap;
-            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.5);
-        }
-        .stats-controls input[type="date"] {
-            background-color: var(--key-bg);
-            color: var(--key-text);
-            border: 1px solid var(--key-border);
-            border-radius: 5px;
-            padding: 8px;
-        }
-        .stats-controls button {
-            background-color: #bb86fc;
-            color: #121212;
-            border: none;
-            padding: 10px 15px;
-            border-radius: 5px;
-            cursor: pointer;
-            font-weight: bold;
-        }
         .peak-cards {
             display: flex;
             gap: 16px;
@@ -1098,43 +1098,37 @@
         <h1 data-i18n="app.title">键盘 & 鼠标点击监控</h1>
         <p class="subtitle">Key &amp; Mouse Click Monitor <span id="version-badge"></span></p>
     </div>
-</div>
-
-<div class="page-switch" id="page-switch" data-page="live">
-    <div class="track">
-        <div class="thumb" id="page-thumb"></div>
-        <button type="button" id="page-live-btn" class="active" data-i18n="page.live">实时<span class="label-en">Live</span></button>
-        <button type="button" id="page-stats-btn" data-i18n="page.stats">统计<span class="label-en">Stats</span></button>
+    <div class="header-controls">
+        <div class="page-switch" id="page-switch" data-page="live">
+            <div class="track">
+                <div class="thumb" id="page-thumb"></div>
+                <button type="button" id="page-live-btn" class="active" data-i18n="page.live">仪表盘<span class="label-en">Dashboard</span></button>
+                <button type="button" id="page-stats-btn" data-i18n="page.stats">统计<span class="label-en">Stats</span></button>
+            </div>
+        </div>
+        <button type="button" id="settings-btn" class="settings-btn" title="设置 / Settings" aria-label="设置">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+        </button>
     </div>
 </div>
+</div>
+
+<!-- ===================== 共享时间控件区域（统计 / 仪表盘共用） ===================== -->
+<div class="controls-panel" id="controls-panel">
+    <label for="start-date" data-i18n="ctl.start">开始日期:</label>
+    <input type="date" id="start-date">
+    <label for="end-date" data-i18n="ctl.end">结束日期:</label>
+    <input type="date" id="end-date">
+    <button type="button" id="live-query-btn" data-i18n="ctl.query">查询历史</button>
+    <button type="button" id="live-live-btn" style="background-color:#03dac6;" data-i18n="ctl.liveData">实时数据</button>
+    <div class="status-display" id="status-display" data-i18n="status.live">当前模式: 实时数据</div>
 </div>
 
 <!-- ===================== 实时页面 ===================== -->
 <div class="page active" id="page-live">
-<div class="controls-panel">
-    <button type="button" id="import-btn" style="background-color:#03dac6;" data-i18n="ctl.import">导入数据</button>
-    <button type="button" id="export-btn" style="background-color:#03dac6;" data-i18n="ctl.export">导出数据</button>
-    <div class="status-display" id="status-display" data-i18n="status.live">当前模式: 实时数据</div>
-    <div class="switch-group">
-        <label class="switch-wrap" title="热力图 / Heatmap">
-            <span class="switch-label" data-i18n="ctl.heatmap">热力图</span>
-            <span class="switch">
-                <input type="checkbox" id="heatmap-toggle">
-                <span class="switch-slider"></span>
-            </span>
-            <span class="switch-state" id="heatmap-state">OFF</span>
-        </label>
-        <label class="switch-wrap" title="切换语言 / Switch language">
-            <span class="switch-label">中文</span>
-            <span class="switch">
-                <input type="checkbox" id="lang-toggle">
-                <span class="switch-slider"></span>
-            </span>
-            <span class="switch-label">EN</span>
-        </label>
-    </div>
-</div>
-
 <div class="keyboard-and-mouse">
 <div class="keyboard-container">
 
@@ -1291,47 +1285,39 @@
 <div class="mouse-section">
     <div class="mouse-visual">
         <div class="mouse-body">
-            <div class="mouse-zone mz-left" data-key="mouse_left">
+            <div class="mouse-zone mz-left" data-key="m_left">
                 <span class="key-name">左键</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-right" data-key="mouse_right">
+            <div class="mouse-zone mz-right" data-key="m_right">
                 <span class="key-name">右键</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-scroll-up" data-key="mouse_scroll_up">
+            <div class="mouse-zone mz-scroll-up" data-key="m_scroll_up">
                 <span class="key-name">滚轮↑</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-scroll-down" data-key="mouse_scroll_down">
+            <div class="mouse-zone mz-scroll-down" data-key="m_scroll_down">
                 <span class="key-name">滚轮↓</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-middle" data-key="mouse_middle">
+            <div class="mouse-zone mz-middle" data-key="m_middle">
                 <span class="key-name">中键</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-x1" data-key="mouse_x1">
+            <div class="mouse-zone mz-x1" data-key="m_x1">
                 <span class="key-name">左后侧键</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-x2" data-key="mouse_x2">
+            <div class="mouse-zone mz-x2" data-key="m_x2">
                 <span class="key-name">左前侧键</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-scroll-left" data-key="mouse_scroll_left">
-                <span class="key-name">右后侧键</span>
-                <span class="key-count">0</span>
-            </div>
-            <div class="mouse-zone mz-scroll-right" data-key="mouse_scroll_right">
-                <span class="key-name">右前侧键</span>
-                <span class="key-count">0</span>
-            </div>
-            <div class="mouse-zone mz-scroll-left-dir" data-key="scroll_left_dir">
+            <div class="mouse-zone mz-scroll-left" data-key="m_scroll_left">
                 <span class="key-name">滚轮←</span>
                 <span class="key-count">0</span>
             </div>
-            <div class="mouse-zone mz-scroll-right-dir" data-key="scroll_right_dir">
+            <div class="mouse-zone mz-scroll-right" data-key="m_scroll_right">
                 <span class="key-name">滚轮→</span>
                 <span class="key-count">0</span>
             </div>
@@ -1374,32 +1360,6 @@
 
 <!-- ===================== 统计页面 ===================== -->
 <div class="page" id="page-stats">
-<div class="stats-controls">
-    <label for="start-date" data-i18n="ctl.start">开始日期:</label>
-    <input type="date" id="start-date">
-    <label for="end-date" data-i18n="ctl.end">结束日期:</label>
-    <input type="date" id="end-date">
-    <button type="button" id="query-history-btn" data-i18n="ctl.query">查询历史</button>
-    <div class="status-display" id="status-display-stats" data-i18n="status.live">当前模式: 实时数据</div>
-    <div class="switch-group">
-        <label class="switch-wrap" title="热力图 / Heatmap">
-            <span class="switch-label" data-i18n="ctl.heatmap">热力图</span>
-            <span class="switch">
-                <input type="checkbox" id="heatmap-toggle-stats">
-                <span class="switch-slider"></span>
-            </span>
-            <span class="switch-state" id="heatmap-state-stats">OFF</span>
-        </label>
-        <label class="switch-wrap" title="切换语言 / Switch language">
-            <span class="switch-label">中文</span>
-            <span class="switch">
-                <input type="checkbox" id="lang-toggle-stats">
-                <span class="switch-slider"></span>
-            </span>
-            <span class="switch-label">EN</span>
-        </label>
-    </div>
-</div>
 
 <div class="peak-cards">
     <div class="peak-card kps">
@@ -1421,18 +1381,8 @@
 
 <div class="trend-panel" id="trend-panel">
     <h2 data-i18n="trend.title">每日击键量趋势</h2>
-    <div class="trend-controls">
-        <label data-i18n="trend.range">时间范围:</label>
-        <select id="trend-range">
-            <option value="7" data-i18n="trend.d7">近 7 天</option>
-            <option value="14" data-i18n="trend.d14">近 14 天</option>
-            <option value="30" selected data-i18n="trend.d30">近 30 天</option>
-            <option value="90" data-i18n="trend.d90">近 90 天</option>
-        </select>
-        <button type="button" id="trend-refresh" data-i18n="trend.refresh">刷新</button>
-    </div>
     <div class="trend-svg-wrap" id="trend-svg-wrap">
-        <div class="trend-empty" id="trend-empty" data-i18n="trend.loading">加载中...</div>
+        <div class="trend-empty" data-i18n="trend.loading">加载中...</div>
     </div>
 </div>
 </div>
@@ -1478,6 +1428,40 @@
   </div>
 </div>
 
+<div class="modal-overlay" id="settings-modal">
+  <div class="modal-box settings-box">
+    <h2 data-i18n="settings.title">设置</h2>
+    <p class="subtitle" data-i18n="settings.subtitle">偏好设置与数据管理</p>
+    <div class="settings-row">
+        <label class="switch-wrap" title="热力图 / Heatmap">
+            <span class="switch-label" data-i18n="ctl.heatmap">热力图</span>
+            <span class="switch">
+                <input type="checkbox" id="heatmap-toggle">
+                <span class="switch-slider"></span>
+            </span>
+            <span class="switch-state" id="heatmap-state">OFF</span>
+        </label>
+    </div>
+    <div class="settings-row">
+        <label class="switch-wrap" title="切换语言 / Switch language">
+            <span class="switch-label">中文</span>
+            <span class="switch">
+                <input type="checkbox" id="lang-toggle">
+                <span class="switch-slider"></span>
+            </span>
+            <span class="switch-label">EN</span>
+        </label>
+    </div>
+    <div class="settings-actions">
+        <button type="button" id="import-btn" style="background-color:#03dac6;" data-i18n="ctl.import">导入数据</button>
+        <button type="button" id="export-btn" style="background-color:#03dac6;" data-i18n="ctl.export">导出数据</button>
+    </div>
+    <div class="modal-actions">
+        <button class="btn-cancel" id="settings-close" data-i18n="settings.close">关闭</button>
+    </div>
+  </div>
+</div>
+
 <div id="loading-overlay">
   <div id="loading-box">
     <p data-i18n="loading.history">查询历史数据中…</p>
@@ -1503,8 +1487,6 @@
   const statusDisplay = document.getElementById('status-display');
   const startDateInput = document.getElementById('start-date');
   const endDateInput = document.getElementById('end-date');
-  const queryBtn = document.getElementById('query-history-btn');
-  const liveBtn = document.getElementById('refresh-live-btn');
 
   const topNContainer = document.getElementById('top-n-keys');
   const TOP_N_COUNT = 25;
@@ -1512,8 +1494,8 @@
   const keyElementMap = {};
   const topKeyElements = [];
   const DISPLAY_NAME_FALLBACK = {
-    'mouse_unknown_3': '右后侧键',
-    'mouse_unknown_4': '右前侧键'
+    'm_unknown_3': '右后侧键',
+    'm_unknown_4': '右前侧键'
   };
 
   function buildKeyMap() {
@@ -1543,7 +1525,7 @@
     document.querySelectorAll('.key-count').forEach(el => el.textContent = '0');
     document.querySelectorAll('.key.heatmap').forEach(el => {
       el.classList.remove('heatmap');
-      el.style.backgroundColor = '';
+      el.style.borderBottomColor = '';
     });
   }
 
@@ -1632,19 +1614,21 @@
   /**
    * Fetches historical data for the selected date range and displays it statically.
    */
-  async function fetchHistory() {
-    const startDate = startDateInput.value;
-    const endDate = endDateInput.value;
-    if (!startDate || !endDate) {
+  /**
+   * Fetches historical data for the selected date range and displays it statically.
+   * `statusEl` is the status line to update (kept separate per page so the live
+   * page and stats page don't clobber each other's state). `loadApp` controls
+   * whether the per-app ranking is refreshed (stats page only).
+   */
+  async function runHistory(start, end, statusEl, loadApp) {
+    if (!start || !end) {
       alert('请选择开始和结束日期');
       return;
     }
 
     stopLiveUpdates();
-    const statusStats = document.getElementById('status-display-stats');
-    const msg = `${t('status.history')} ${startDate} ${t('status.to')} ${endDate}`;
-    statusDisplay.textContent = msg;
-    if (statusStats) statusStats.textContent = msg;
+    const msg = `${t('status.history')} ${start} ${t('status.to')} ${end}`;
+    if (statusEl) statusEl.textContent = msg;
 
     const overlay = document.getElementById('loading-overlay');
     const fill = document.getElementById('loading-bar-fill');
@@ -1654,7 +1638,7 @@
     requestAnimationFrame(() => { fill.style.width = '60%'; });
 
     try {
-      const response = await fetch(`${API_URL}/history?start=${startDate}&end=${endDate}`);
+      const response = await fetch(`${API_URL}/history?start=${start}&end=${end}`);
       fill.style.width = '85%';
       if (!response.ok) throw new Error('Network response was not ok.');
 
@@ -1664,8 +1648,7 @@
       clearUI(); // Clear the board before showing static history data
 
       if (Object.keys(historyData).length === 0) {
-        statusDisplay.textContent += ` (${t('status.noRecord')})`;
-        if (statusStats) statusStats.textContent += ` (${t('status.noRecord')})`;
+        if (statusEl) statusEl.textContent += ` (${t('status.noRecord')})`;
         updateTopN({});
       } else {
         // Update UI with static data, no animation
@@ -1679,12 +1662,11 @@
       applyHeatmap();
     } catch (error) {
       console.error('获取历史数据失败:', error);
-      statusDisplay.textContent = `${t('status.error')} ${t('status.history')} ${t('status.failed')}`;
-      if (statusStats) statusStats.textContent = statusDisplay.textContent;
+      if (statusEl) statusEl.textContent = `${t('status.error')} ${t('status.history')} ${t('status.failed')}`;
     } finally {
       fill.style.width = '100%';
       setTimeout(() => { overlay.classList.remove('show'); }, 350);
-      loadAppStats(startDate, endDate);
+      if (loadApp) loadAppStats(start, end);
     }
   }
 
@@ -1753,16 +1735,38 @@
    * Initializes the application, sets default dates, and attaches event listeners.
    */
   function initialize() {
-    const today = new Date().toISOString().split('T')[0];
-    startDateInput.value = today;
-    endDateInput.value = today;
+    // Single global time filter, shared by the dashboard (history query) and
+    // every stats panel (peak cards, app ranking, trend chart). Default to the
+    // last 30 days so the stats page shows data on first open.
+    const toISO = d => d.toISOString().split('T')[0];
+    const today = new Date();
+    const startDef = new Date(today);
+    startDef.setDate(today.getDate() - 29);
+    startDateInput.value = toISO(startDef);
+    endDateInput.value = toISO(today);
 
+    // 统计页与仪表盘共享同一组 start-date / end-date（见顶部 #controls-panel）
     buildKeyMap();
 
     applyI18n((function() { try { return localStorage.getItem('km_lang'); } catch (_) { return null; } })() || 'zh');
 
-    queryBtn.addEventListener('click', fetchHistory);
-    liveBtn.addEventListener('click', startLiveUpdates);
+    // 统计页：修改日期后立即刷新，无需查询按钮
+    const sdEl = document.getElementById('start-date');
+    const edEl = document.getElementById('end-date');
+    if (sdEl) sdEl.addEventListener('change', refreshStats);
+    if (edEl) edEl.addEventListener('change', refreshStats);
+
+    // 实时页：使用共享的 start-date / end-date，查询后显示静态历史
+    const liveQueryBtn = document.getElementById('live-query-btn');
+    if (liveQueryBtn) liveQueryBtn.addEventListener('click', () => {
+      runHistory(startDateInput.value, endDateInput.value, statusDisplay, false);
+    });
+
+    // 实时页：从历史快照切回实时 SSE 流
+    const liveLiveBtn = document.getElementById('live-live-btn');
+    if (liveLiveBtn) liveLiveBtn.addEventListener('click', () => {
+      startLiveUpdates();
+    });
 
     fetch(`${API_URL}/api/version`).then(r => r.json()).then(d => {
       document.getElementById('version-badge').textContent = 'v' + d.version;
@@ -1781,6 +1785,7 @@
   const fileArea = document.getElementById('file-area');
 
   document.getElementById('import-btn').addEventListener('click', () => {
+    const so = document.getElementById('settings-modal'); if (so) so.classList.remove('active');
     modalFile.value = '';
     modalResult.style.display = 'none';
     modalImport.disabled = true;
@@ -1851,6 +1856,7 @@
   const exportLoadingText = document.querySelector('#loading-box p');
 
   document.getElementById('export-btn').addEventListener('click', () => {
+    const so = document.getElementById('settings-modal'); if (so) so.classList.remove('active');
     const today = new Date().toISOString().split('T')[0];
     exportStart.value = startDateInput.value || today;
     exportEnd.value = endDateInput.value || today;
@@ -1933,6 +1939,7 @@
       'ctl.end': '结束日期:',
       'ctl.query': '查询历史',
       'ctl.refresh': '刷新实时数据',
+      'ctl.liveData': '实时数据',
       'ctl.import': '导入数据',
       'ctl.export': '导出数据',
       'ctl.heatmap': '热力图',
@@ -1956,19 +1963,13 @@
       'modal.flat': '扁平',
       'modal.exportBtn': '导出',
       'trend.title': '每日击键量趋势',
-      'trend.range': '时间范围:',
-      'trend.d7': '近 7 天',
-      'trend.d14': '近 14 天',
-      'trend.d30': '近 30 天',
-      'trend.d90': '近 90 天',
-      'trend.refresh': '刷新',
       'trend.loading': '加载中...',
       'trend.error': '加载趋势失败',
       'trend.empty': '该时间段暂无数据',
       'loading.history': '查询历史数据中…',
       'heatmap.on': '热力图: 开',
       'heatmap.off': '热力图: 关',
-      'page.live': '实时',
+      'page.live': '仪表盘',
       'page.stats': '统计',
       'stats.query': '查询历史',
       'stats.trendTitle': '每日击键量趋势',
@@ -1982,7 +1983,11 @@
       'stats.appClicks': '点击',
       'stats.appShare': '占比',
       'stats.appTotal': '合计',
-      'stats.appEmpty': '该时间段暂无数据'
+      'stats.appEmpty': '该时间段暂无数据',
+      'stats.rangeLabel': '统计区间:',
+      'settings.title': '设置',
+      'settings.subtitle': '偏好设置与数据管理',
+      'settings.close': '关闭'
     },
     en: {
       'app.title': 'Keyboard & Mouse Click Monitor',
@@ -1990,6 +1995,7 @@
       'ctl.end': 'End date:',
       'ctl.query': 'Query history',
       'ctl.refresh': 'Refresh live data',
+      'ctl.liveData': 'Live data',
       'ctl.import': 'Import data',
       'ctl.export': 'Export data',
       'ctl.heatmap': 'Heatmap',
@@ -2013,19 +2019,13 @@
       'modal.flat': 'Flat',
       'modal.exportBtn': 'Export',
       'trend.title': 'Daily keystroke trend',
-      'trend.range': 'Range:',
-      'trend.d7': 'Last 7 days',
-      'trend.d14': 'Last 14 days',
-      'trend.d30': 'Last 30 days',
-      'trend.d90': 'Last 90 days',
-      'trend.refresh': 'Refresh',
       'trend.loading': 'Loading...',
       'trend.error': 'Failed to load trend',
       'trend.empty': 'No data in this period',
       'loading.history': 'Querying history...',
       'heatmap.on': 'Heatmap: ON',
       'heatmap.off': 'Heatmap: OFF',
-      'page.live': 'Live',
+      'page.live': 'Dashboard',
       'page.stats': 'Stats',
       'stats.query': 'Query history',
       'stats.trendTitle': 'Daily keystroke trend',
@@ -2039,7 +2039,11 @@
       'stats.appClicks': 'Clicks',
       'stats.appShare': 'Share',
       'stats.appTotal': 'Total',
-      'stats.appEmpty': 'No data in this period'
+      'stats.appEmpty': 'No data in this period',
+      'stats.rangeLabel': 'Range:',
+      'settings.title': 'Settings',
+      'settings.subtitle': 'Preferences & Data',
+      'settings.close': 'Close'
     }
   };
 
@@ -2101,7 +2105,7 @@
     if (!heatmapEnabled) {
       document.querySelectorAll('.key.heatmap').forEach(el => {
         el.classList.remove('heatmap');
-        el.style.backgroundColor = '';
+        el.style.borderBottomColor = '';
       });
       return;
     }
@@ -2114,23 +2118,29 @@
       if (!els) continue;
       const color = heatColor(lastLiveData[k], max);
       for (let i = 0; i < els.length; i++) {
-        els[i].classList.add('heatmap');
-        els[i].style.backgroundColor = color;
+        const el = els[i];
+        if (el.closest('.mouse-section')) continue;   // mouse area: no heatmap
+        el.classList.add('heatmap');
+        el.style.borderBottomColor = color;           // heat shown only on bottom border
       }
     }
   }
 
-  /* ── Trend chart ── */
+  /* ── Trend chart ──
+     Driven entirely by the single global time filter (#start-date / #end-date),
+     exactly like every other stats panel. No private range selector. */
   async function loadTrend() {
-    const rangeSel = document.getElementById('trend-range');
-    const days = parseInt(rangeSel ? rangeSel.value : '30', 10) || 30;
-    const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - (days - 1));
-    const fmt = d => d.toISOString().split('T')[0];
-    const startStr = fmt(start), endStr = fmt(end);
+    const sd = document.getElementById('start-date');
+    const ed = document.getElementById('end-date');
+    const startStr = sd ? sd.value : '';
+    const endStr = ed ? ed.value : '';
     const wrap = document.getElementById('trend-svg-wrap');
-    if (wrap) wrap.innerHTML = `<div class="trend-empty">${t('trend.loading')}</div>`;
+    if (!wrap) return;
+    if (!startStr || !endStr) {
+      wrap.innerHTML = `<div class="trend-empty">${t('trend.empty')}</div>`;
+      return;
+    }
+    wrap.innerHTML = `<div class="trend-empty">${t('trend.loading')}</div>`;
     try {
       const resp = await fetch(`${API_URL}/api/daily-totals?start=${startStr}&end=${endStr}`);
       if (!resp.ok) throw new Error('http ' + resp.status);
@@ -2201,15 +2211,6 @@
     heatmapToggle.addEventListener('change', () => setHeatmap(heatmapToggle.checked));
   }
 
-  const trendRefresh = document.getElementById('trend-refresh');
-  if (trendRefresh) trendRefresh.addEventListener('click', loadTrend);
-  const trendRange = document.getElementById('trend-range');
-  if (trendRange) {
-    trendRange.addEventListener('change', () => {
-      loadTrend();
-    });
-  }
-
   const langToggle = document.getElementById('lang-toggle');
   if (langToggle) {
     langToggle.addEventListener('change', () => applyI18n(langToggle.checked ? 'en' : 'zh'));
@@ -2225,6 +2226,22 @@
     langToggleStats.addEventListener('change', () => applyI18n(langToggleStats.checked ? 'en' : 'zh'));
   }
 
+  /* ── Settings modal ── */
+  const settingsBtn = document.getElementById('settings-btn');
+  const settingsOverlay = document.getElementById('settings-modal');
+  const settingsClose = document.getElementById('settings-close');
+  if (settingsBtn && settingsOverlay) {
+    settingsBtn.addEventListener('click', () => settingsOverlay.classList.add('active'));
+  }
+  if (settingsClose && settingsOverlay) {
+    settingsClose.addEventListener('click', () => settingsOverlay.classList.remove('active'));
+  }
+  if (settingsOverlay) {
+    settingsOverlay.addEventListener('click', (e) => {
+      if (e.target === settingsOverlay) settingsOverlay.classList.remove('active');
+    });
+  }
+
   /* ── Page switch slider (实时 / 统计) ── */
   const pageSwitch = document.getElementById('page-switch');
   const pageLiveBtn = document.getElementById('page-live-btn');
@@ -2235,24 +2252,46 @@
   function setPage(page) {
     if (!pageSwitch) return;
     pageSwitch.setAttribute('data-page', page);
+    document.body.setAttribute('data-page', page);
     const isLive = page === 'live';
     if (pageLive) pageLive.classList.toggle('active', isLive);
     if (pageStats) pageStats.classList.toggle('active', !isLive);
     if (pageLiveBtn) pageLiveBtn.classList.toggle('active', isLive);
     if (pageStatsBtn) pageStatsBtn.classList.toggle('active', !isLive);
     if (!isLive) {
-      loadTrend();
-      loadPeakSummary();
-      const sEl = document.getElementById('start-date');
-      const eEl = document.getElementById('end-date');
-      if (sEl && eEl && sEl.value && eEl.value) {
-        loadAppStats(sEl.value, eEl.value);
-      }
+      refreshStats();
+    } else {
+      // 回到仪表盘时，把共享状态条恢复为仪表盘模式
+      if (eventSource) statusDisplay.textContent = t('status.live');
     }
+    syncTopNWidth();
+  }
+
+  /* Keep the Top-K bar (top-n-area) the same width as the keyboard+mouse
+     group so its left edge lines up with the mouse and its right edge with
+     the numpad. */
+  function syncTopNWidth() {
+    const km = document.querySelector('.keyboard-and-mouse');
+    const tn = document.querySelector('.top-n-area');
+    if (!km || !tn) return;
+    if (getComputedStyle(km).display === 'none') return;
+    let minLeft = Infinity, maxRight = -Infinity;
+    for (const c of km.children) {
+      const r = c.getBoundingClientRect();
+      if (r.width === 0) continue;
+      minLeft = Math.min(minLeft, r.left);
+      maxRight = Math.max(maxRight, r.right);
+    }
+    if (minLeft === Infinity || maxRight <= minLeft) return;
+    tn.style.width = Math.round(maxRight - minLeft) + 'px';
   }
 
   if (pageLiveBtn) pageLiveBtn.addEventListener('click', () => setPage('live'));
   if (pageStatsBtn) pageStatsBtn.addEventListener('click', () => setPage('stats'));
+  window.addEventListener('resize', syncTopNWidth);
+  window.addEventListener('load', syncTopNWidth);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncTopNWidth);
+  requestAnimationFrame(syncTopNWidth);
 
   /* ── Per-app ranking (stats page) ── */
   async function loadAppStats(start, end) {
@@ -2340,6 +2379,22 @@
     } catch (e) {
       console.error('loadPeakSummary failed:', e);
     }
+  }
+
+  /* ── Stats page: refresh all date-driven panels on range change ── */
+  function updateStatsStatus(start, end) {
+    if (statusDisplay) statusDisplay.textContent = `${t('stats.rangeLabel')} ${start} ${t('status.to')} ${end}`;
+  }
+
+  function refreshStats() {
+    const sd = document.getElementById('start-date');
+    const ed = document.getElementById('end-date');
+    if (!sd || !ed || !sd.value || !ed.value) return;
+    const start = sd.value, end = ed.value;
+    updateStatsStatus(start, end);
+    loadPeakSummary();
+    loadAppStats(start, end);
+    loadTrend();
   }
 
   window.addEventListener('load', initialize);

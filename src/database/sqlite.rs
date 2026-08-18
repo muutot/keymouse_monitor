@@ -314,6 +314,8 @@ impl SqliteBackend {
             let (date, key, count) = r.expect("migrate row");
             if let Some(slot) = label_to_slot(&key) {
                 *by_date.entry(date).or_default().entry(slot).or_insert(0) += count.max(0) as u64;
+            } else {
+                twarn!("sqlite", "Migration (long): skipping unmappable label '{}'", key);
             }
         }
         let tmp = format!("{}_new", self.table_name);
@@ -340,6 +342,8 @@ impl SqliteBackend {
                             .or_default()
                             .entry(slot)
                             .or_insert(0) += count;
+                    } else {
+                        twarn!("sqlite", "Migration (nested): skipping unmappable label '{}'", key);
                     }
                 }
             }
@@ -1185,13 +1189,13 @@ mod tests {
         data.insert("a".to_string(), 10);
         data.insert("enter".to_string(), 5);
         data.insert("unknown_42".to_string(), 3);
-        data.insert("mouse_unknown_7".to_string(), 2);
+        data.insert("m_unknown_7".to_string(), 2);
         backend.upsert_day_stats("2024-01-01", &data).unwrap();
         let got = backend.get_stats_for_day("2024-01-01").unwrap();
         assert_eq!(got.get("a"), Some(&10));
         assert_eq!(got.get("enter"), Some(&5));
         assert_eq!(got.get("unknown_42"), Some(&3));
-        assert_eq!(got.get("mouse_unknown_7"), Some(&2));
+        assert_eq!(got.get("m_unknown_7"), Some(&2));
     }
 
     #[test]

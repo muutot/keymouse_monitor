@@ -130,7 +130,7 @@ On non-Windows only `"rdev"` is available and selected automatically. Unknown va
 ### SSE format (`/events`)
 
 ```
-data: {"a": 42, "enter": 7, "mouse_left": 3, ...}\n\n
+data: {"a": 42, "enter": 7, "m_left": 3, ...}\n\n
 ```
 
 The first event after a (re)connect is a full snapshot of all keys; subsequent
@@ -148,7 +148,7 @@ Two output formats available via the UI export modal:
   "exported_at": "2026-06-23T12:34:56",
   "records": {
     "2026-06-22": {"a": 100, "enter": 7},
-    "2026-06-23": {"a": 42, "mouse_left": 3}
+    "2026-06-23": {"a": 42, "m_left": 3}
   }
 }
 ```

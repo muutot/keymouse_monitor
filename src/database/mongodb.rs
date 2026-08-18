@@ -49,15 +49,35 @@ struct FlatSummary {
     peak_cps: u64,
 }
 
-/// Per-day, per-app cumulative (keys, clicks). Stored in plaintext like the
-/// per-key `FlatStat` / `FlatSummary` aggregates (low-sensitivity, and the
-/// app granularity matches keyStats' process-level attribution).
+/// Per-day, per-app cumulative (keys, clicks). Stored in plaintext in the
+/// non-secure (legacy) mode, like the per-key `FlatStat` / `FlatSummary`
+/// aggregates (low-sensitivity, and the app granularity matches keyStats'
+/// process-level attribution).  In E2E secure mode this data is NOT written
+/// here — see `SecureAppStat` (an encrypted blob) instead, so app usage never
+/// lands on the server in clear text.
 #[derive(Debug, Serialize, Deserialize)]
 struct AppStatDoc {
     date: String,
     app: String,
     keys: u64,
     clicks: u64,
+}
+
+/// Encrypted, per-device per-day per-app snapshot used by the E2E sync mode.
+/// Mirrors `SecureStat` but carries the per-app `(keys, clicks)` map instead
+/// of the per-key map, so app-usage data is encrypted on the server exactly
+/// like the per-key data.  The plaintext `AppStatDoc` collection is only used
+/// in non-secure mode.
+#[derive(Debug, Serialize, Deserialize)]
+struct SecureAppStat {
+    #[serde(rename = "_id", skip_serializing_if = "Option::is_none")]
+    id: Option<mongodb::bson::oid::ObjectId>,
+    device_id: String,
+    date: String,
+    blob: String,
+    updated_at: i64,
+    #[serde(default)]
+    revision: i64,
 }
 
 /// A single encrypted, per-device daily snapshot used by the E2E sync mode.
@@ -331,11 +351,18 @@ impl MongoBackend {
             .collection(&format!("{}_summary", self.collection_name))
     }
 
-    /// Per-day, per-app companion collection (always plaintext).
+    /// Per-day, per-app companion collection (plaintext, non-secure mode only).
     fn app_stats_collection(&self) -> mongodb::Collection<AppStatDoc> {
         self.client
             .database(&self.db_name)
             .collection(&format!("{}_app", self.collection_name))
+    }
+
+    /// Per-day, per-app encrypted companion collection (secure mode only).
+    fn secure_app_collection(&self) -> mongodb::Collection<SecureAppStat> {
+        self.client
+            .database(&self.db_name)
+            .collection(&format!("{}_app_secure", self.collection_name))
     }
 
     fn encrypt_map(&self, data: &HashMap<String, u64>) -> Result<String, String> {
@@ -349,6 +376,18 @@ impl MongoBackend {
         let key = &self.sync.as_ref().unwrap().key;
         let bytes = crypto::decrypt_v2_public(blob, key)?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted day: {e}"))
+    }
+
+    fn encrypt_app_map(&self, data: &HashMap<String, (u64, u64)>) -> Result<String, String> {
+        let json = serde_json::to_string(data).map_err(|e| format!("serialize app day: {e}"))?;
+        let key = &self.sync.as_ref().unwrap().key;
+        crypto::encrypt_v2_public(json.as_bytes(), key)
+    }
+
+    fn decrypt_app_blob(&self, blob: &str) -> Result<HashMap<String, (u64, u64)>, String> {
+        let key = &self.sync.as_ref().unwrap().key;
+        let bytes = crypto::decrypt_v2_public(blob, key)?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted app day: {e}"))
     }
 
     /// One-time migration: rewrite legacy v1 (random-salt, per-record PBKDF2)
@@ -728,6 +767,9 @@ impl DatabaseBackend for MongoBackend {
         date_str: &str,
         app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
+        if self.sync.is_some() {
+            return self.upsert_daily_app_stats_secure(date_str, app_stats);
+        }
         // The map is the full-day cumulative; replace (not add) it.
         let col = self.app_stats_collection();
         let ns = col.namespace();
@@ -774,6 +816,9 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
+        if self.sync.is_some() {
+            return self.get_daily_app_stats_range_secure(start_date, end_date);
+        }
         let col = self.app_stats_collection();
         let pipeline = vec![
             doc! { "$match": { "date": { "$gte": start_date, "$lte": end_date } } },
@@ -1279,6 +1324,70 @@ impl MongoBackend {
             Ok::<(), String>(())
         })?;
         Ok(())
+    }
+
+    fn upsert_daily_app_stats_secure(
+        &self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let blob = self.encrypt_app_map(app_stats)?;
+        let col = self.secure_app_collection();
+        self.rt.block_on(async {
+            // Same monotonic-revision guard as the per-key secure upsert, so
+            // concurrent multi-device edits cannot silently clobber each other.
+            let filter = doc! {
+                "device_id": &device_id,
+                "date": date_str,
+                "$or": [
+                    { "revision": { "$exists": false } },
+                    { "revision": { "$lt": i64::MAX } },
+                ],
+            };
+            let update = doc! {
+                "$set": {
+                    "device_id": &device_id,
+                    "date": date_str,
+                    "blob": blob,
+                    "updated_at": Self::now_secs(),
+                },
+                "$inc": { "revision": 1i64 },
+            };
+            col.update_one(filter, update)
+                .upsert(true)
+                .await
+                .map_err(|e| format!("upsert secure app stats: {e}"))?;
+            Ok::<(), String>(())
+        })?;
+        Ok(())
+    }
+
+    fn get_daily_app_stats_range_secure(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        let col = self.secure_app_collection();
+        let docs: Vec<SecureAppStat> = self.rt.block_on(async {
+            col.find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query secure app range: {e}"))?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(|e| format!("collect secure app range: {e}"))
+        })?;
+        // Sum per-app (keys, clicks) across all device-day snapshots in range.
+        let mut out = HashMap::new();
+        for d in docs {
+            let map = self.decrypt_app_blob(&d.blob)?;
+            for (app, (keys, clicks)) in map {
+                let entry = out.entry(app).or_insert((0u64, 0u64));
+                entry.0 += keys;
+                entry.1 += clicks;
+            }
+        }
+        Ok(out)
     }
 
     fn export_to_json_secure(

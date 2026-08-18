@@ -130,12 +130,12 @@ pub fn key_to_string(key: &Key) -> Option<Cow<'static, str>> {
 
 pub fn button_to_string(button: &Button) -> Option<Cow<'static, str>> {
     match button {
-        Button::Left => borrowed!("mouse_left"),
-        Button::Right => borrowed!("mouse_right"),
-        Button::Middle => borrowed!("mouse_middle"),
-        Button::Unknown(1) => borrowed!("mouse_x1"),
-        Button::Unknown(2) => borrowed!("mouse_x2"),
-        Button::Unknown(vk) => Some(Cow::Owned(format!("mouse_unknown_{}", vk))),
+        Button::Left => borrowed!("m_left"),
+        Button::Right => borrowed!("m_right"),
+        Button::Middle => borrowed!("m_middle"),
+        Button::Unknown(1) => borrowed!("m_x1"),
+        Button::Unknown(2) => borrowed!("m_x2"),
+        Button::Unknown(vk) => Some(Cow::Owned(format!("m_unknown_{}", vk))),
     }
 }
 
@@ -297,20 +297,20 @@ mod tests {
 
     #[test]
     fn test_standard_mouse_buttons() {
-        assert_eq!(button_to_string(&Button::Left), Some("mouse_left".into()));
-        assert_eq!(button_to_string(&Button::Right), Some("mouse_right".into()));
-        assert_eq!(button_to_string(&Button::Middle), Some("mouse_middle".into()));
+        assert_eq!(button_to_string(&Button::Left), Some("m_left".into()));
+        assert_eq!(button_to_string(&Button::Right), Some("m_right".into()));
+        assert_eq!(button_to_string(&Button::Middle), Some("m_middle".into()));
     }
 
     #[test]
     fn test_side_buttons_x1_x2() {
-        assert_eq!(button_to_string(&Button::Unknown(1)), Some("mouse_x1".into()));
-        assert_eq!(button_to_string(&Button::Unknown(2)), Some("mouse_x2".into()));
+        assert_eq!(button_to_string(&Button::Unknown(1)), Some("m_x1".into()));
+        assert_eq!(button_to_string(&Button::Unknown(2)), Some("m_x2".into()));
     }
 
     #[test]
     fn test_unknown_mouse_buttons() {
-        assert_eq!(button_to_string(&Button::Unknown(3)), Some("mouse_unknown_3".into()));
-        assert_eq!(button_to_string(&Button::Unknown(99)), Some("mouse_unknown_99".into()));
+        assert_eq!(button_to_string(&Button::Unknown(3)), Some("m_unknown_3".into()));
+        assert_eq!(button_to_string(&Button::Unknown(99)), Some("m_unknown_99".into()));
     }
 }
