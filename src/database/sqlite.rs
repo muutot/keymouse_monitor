@@ -131,11 +131,42 @@ impl SqliteBackend {
         }
         // Existing databases are only ever read in the wide format; older
         // storage layouts are handled exclusively through the JSON import path.
+        // Migrate away the legacy long-format `data` blob column so wide-table
+        // INSERTs (which omit it) don't trip its NOT NULL constraint.
+        self.drop_legacy_data_column();
 
         self.load_known_columns();
         self.init_summary_table();
         self.init_app_stats_table();
         tinfo!("sqlite", "Database initialization complete.");
+    }
+
+    /// Drop the legacy long-format `data` blob column if present. The wide
+    /// layout represents every day purely through `c{N}`/`m{N}` columns, so the
+    /// old column is redundant; leaving it `NOT NULL` would make every
+    /// wide-table INSERT (live stats and JSON import) fail.
+    fn drop_legacy_data_column(&self) {
+        let has_data = self
+            .table_columns()
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case("data"));
+        if !has_data {
+            return;
+        }
+        let sql = format!("ALTER TABLE {} DROP COLUMN data", self.table_name);
+        match self.conn.execute_batch(&sql) {
+            Ok(()) => tinfo!(
+                "sqlite",
+                "Dropped legacy 'data' column from '{}'.",
+                self.table_name
+            ),
+            Err(e) => twarn!(
+                "sqlite",
+                "Failed to drop legacy 'data' column from '{}' ({}); wide-table writes may fail.",
+                self.table_name,
+                e
+            ),
+        }
     }
 
     /// Populate `known_columns` from the physical table schema.
@@ -152,12 +183,19 @@ impl SqliteBackend {
     /// Ensure a `cN`/`mN` column exists for every name in `cols`. New columns
     /// are appended with `INTEGER NOT NULL DEFAULT 0` so a missing column
     /// reads as 0.
+    ///
+    /// `cols` may contain duplicate names (callers such as JSON import push a
+    /// column once per date), and the in-memory `known_columns` cache can lag
+    /// the physical schema (e.g. columns created by a previously aborted run).
+    /// Both are handled here so `ALTER TABLE` is never issued for a column
+    /// that already exists.
     fn ensure_columns(&self, cols: &[String]) {
         let mut to_add: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         {
             let set = self.known_columns.borrow();
             for c in cols {
-                if !set.contains(c) {
+                if !set.contains(c) && seen.insert(c.clone()) {
                     to_add.push(c.clone());
                 }
             }
@@ -165,16 +203,29 @@ impl SqliteBackend {
         if to_add.is_empty() {
             return;
         }
-        let mut set = self.known_columns.borrow_mut();
         for col in to_add {
+            {
+                let set = self.known_columns.borrow();
+                if set.contains(&col) {
+                    continue;
+                }
+            }
             let sql = format!(
                 "ALTER TABLE {} ADD COLUMN {} INTEGER NOT NULL DEFAULT 0",
                 self.table_name, col
             );
-            self.conn
-                .execute_batch(&sql)
-                .unwrap_or_else(|e| panic!("Failed to add column {}: {}", col, e));
-            set.insert(col);
+            match self.conn.execute_batch(&sql) {
+                Ok(()) => {
+                    self.known_columns.borrow_mut().insert(col);
+                }
+                Err(e) if e.to_string().contains("duplicate column") => {
+                    // Another process (e.g. a crashed prior run) already added
+                    // this column; the cache is simply stale. Re-sync instead
+                    // of panicking.
+                    self.load_known_columns();
+                }
+                Err(e) => panic!("Failed to add column {}: {}", col, e),
+            }
         }
     }
 

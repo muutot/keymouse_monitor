@@ -28,7 +28,12 @@
   served from a static file server — remove protocol/host check so the default
   `http://127.0.0.1:5000` is used instead
 - :wrench: [build]: aggressive release profile; `start.bat` locates the backend
-  exe under `target\` instead of `dist\` and waits for the Mongo connect
+  exe under `target\` instead of `dist\` and waits for the Mongo connect;
+  add `build-dist.bat` + `npm run dist` scripts to assemble a self-contained
+  `dist\` folder from the release build
+- :bug: [database]: harden wide-table init — drop the legacy NOT NULL `data`
+  column so wide-table INSERTs (live stats / JSON import) never fail, and
+  guard `ensure_columns` against duplicate names and a stale column cache
 - :recycle: [log]: replace `tracing-appender` with custom rolling writer so
   rotated logs follow `{stem}.{date}.{ext}` instead of `{name}.{date}`
 

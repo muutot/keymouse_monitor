@@ -1,0 +1,11 @@
+{
+  "name": "keymouse-monitor",
+  "version": "2.3.0",
+  "private": true,
+  "scripts": {
+    "build": "cargo build --release",
+    "build:debug": "cargo build",
+    "dist": "build-dist.bat",
+    "build:dist": "build-dist.bat"
+  }
+}

@@ -1834,12 +1834,6 @@
 
     applyI18n((function() { try { return localStorage.getItem('km_lang'); } catch (_) { return null; } })() || 'zh');
 
-    // 统计页：修改日期后立即刷新，无需查询按钮
-    const sdEl = document.getElementById('start-date');
-    const edEl = document.getElementById('end-date');
-    if (sdEl) sdEl.addEventListener('change', refreshStats);
-    if (edEl) edEl.addEventListener('change', refreshStats);
-
     // 实时页：使用共享的 start-date / end-date，查询后显示静态历史
     // 注意：选完日期后 <input type="date"> 仍保有焦点/打开原生选择器，会“吞掉”
     // 按钮的第一次点击（首次点击只是让日期框失焦/关闭选择器，第二次才真正触发
@@ -1854,7 +1848,13 @@
         }
       });
       liveQueryBtn.addEventListener('click', () => {
-        runHistory(startDateInput.value, endDateInput.value, statusDisplay, false);
+        // 只在点击“查询历史”按钮时发起查询：统计页刷新统计面板，实时页显示静态历史
+        const page = document.body.getAttribute('data-page');
+        if (page === 'stats') {
+          refreshStats();
+        } else {
+          runHistory(startDateInput.value, endDateInput.value, statusDisplay, false);
+        }
       });
     }
 
