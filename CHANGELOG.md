@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- :bug: [crypto]: propagate CNG SHA256 failures as errors instead of silently
+  continuing with an all-zero integrity hash
+
+- :lock: [release]: pin all GitHub Actions to commit SHAs and attach a
+  sha256sums.txt manifest to release artifacts
+
 - :bug: [listener]: replace \static mut\ hook/callback state in the native
   backend with OnceLock + AtomicPtr, eliminating undefined behavior and
   aligning with the rawinput backend

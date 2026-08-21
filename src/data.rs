@@ -395,7 +395,7 @@ mod tests {
         // Pre-populate DB with base data
         let mut base = HashMap::new();
         base.insert("a".to_string(), 10);
-        db.upsert_day_stats(&today, &base);
+        let _ = db.upsert_day_stats(&today, &base);
 
         // Load from DB and add incremental
         let mut data = MonitorData {
@@ -477,7 +477,7 @@ mod tests {
         stats.insert("a".to_string(), 5);
         stats.insert("unknown_65".to_string(), 7);
         stats.insert("totally_made_up".to_string(), 99);
-        db.upsert_day_stats(&today, &stats);
+        let _ = db.upsert_day_stats(&today, &stats);
 
         let saved = db.get_stats_for_day(&today);
         assert_eq!(saved.get("a"), Some(&5));
@@ -529,7 +529,7 @@ mod tests {
         // Pre-populate DB with base data (simulates previous session)
         let mut base = HashMap::new();
         base.insert("a".to_string(), 10);
-        db.upsert_day_stats(&today, &base);
+        let _ = db.upsert_day_stats(&today, &base);
 
         // Load from DB (simulates MonitorData::new)
         let mut data = MonitorData {

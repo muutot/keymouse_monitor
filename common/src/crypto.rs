@@ -153,11 +153,11 @@ mod imp {
         }
     }
 
-    fn sha256(input: &[u8]) -> [u8; 32] {
+    fn sha256(input: &[u8]) -> Result<[u8; 32], String> {
         unsafe {
             let mut h: BCRYPT_ALG_HANDLE = null_mut();
             if BCryptOpenAlgorithmProvider(&mut h, BCRYPT_SHA256_ALGORITHM, null_mut(), 0) != 0 {
-                return [0u8; 32]; // callers treat a zero hash as a soft failure
+                return Err("open SHA256 provider failed".into());
             }
             let mut out = [0u8; 32];
             let st = BCryptHash(
@@ -171,9 +171,9 @@ mod imp {
             );
             BCryptCloseAlgorithmProvider(h, 0);
             if st != 0 {
-                return [0u8; 32];
+                return Err(format!("SHA256 hash failed: {st}"));
             }
-            out
+            Ok(out)
         }
     }
 
@@ -192,7 +192,7 @@ mod imp {
         let mut nonce = [0u8; NONCE_LEN];
         gen_random(&mut nonce)?;
         let (ct, tag) = aes_gcm_encrypt(key, &nonce, plaintext)?;
-        let hash = sha256(&concat_nonce_tag_ct(&nonce, &tag, &ct));
+        let hash = sha256(&concat_nonce_tag_ct(&nonce, &tag, &ct))?;
         let mut buf = Vec::with_capacity(1 + NONCE_LEN + TAG_LEN + 4 + ct.len());
         buf.push(VERSION_V2);
         buf.extend_from_slice(&nonce);
@@ -222,7 +222,7 @@ mod imp {
         let mut tag_arr = [0u8; TAG_LEN];
         tag_arr.copy_from_slice(tag);
 
-        let expected = sha256(&concat_nonce_tag_ct(&nonce_arr, &tag_arr, ct));
+        let expected = sha256(&concat_nonce_tag_ct(&nonce_arr, &tag_arr, ct))?;
         if !constant_time_eq(&expected[..4], hash_prefix) {
             return Err("ciphertext hash mismatch (tampered or wrong data)".into());
         }
