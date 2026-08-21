@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- :bug: [listener]: replace \static mut\ hook/callback state in the native
+  backend with OnceLock + AtomicPtr, eliminating undefined behavior and
+  aligning with the rawinput backend
+
 - :bug: [mongodb]: propagate cursor errors in daily-summary range queries
   instead of silently returning truncated results
 

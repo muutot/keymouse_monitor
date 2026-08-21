@@ -1,6 +1,7 @@
 use std::mem;
 use std::ptr::null_mut;
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Arc, atomic::AtomicUsize, OnceLock};
 use std::thread;
 
 use parking_lot::RwLock;
@@ -20,15 +21,18 @@ extern "system" {
     fn GetMessageA(msg: *mut MSG, hwnd: *mut std::ffi::c_void, msgfiltermin: u32, msgfiltermax: u32) -> i32;
 }
 
-static mut KEYBOARD_HOOK: HHOOK = null_mut();
-static mut MOUSE_HOOK: HHOOK = null_mut();
+// Hook handles are swapped only from the listener thread that installed them
+// (the same thread the LL hooks invoke callbacks on); AtomicPtr keeps the
+// Rust side free of `static mut` UB.
+static KEYBOARD_HOOK: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
+static MOUSE_HOOK: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 
-static mut CB: Option<common::CallbackData> = None;
+static CB: OnceLock<common::CallbackData> = OnceLock::new();
 
 unsafe extern "system" fn hook_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         if let Some(et) = msg_to_event(wparam, lparam) {
-            if let Some(ref cb) = CB {
+            if let Some(cb) = CB.get() {
                 common::process_event(&et, cb);
             }
         }
@@ -104,16 +108,18 @@ unsafe extern "system" fn wnd_proc(
 /// Re-install the keyboard and mouse hooks. Called once at startup and again
 /// on every system resume, where low-level input hooks stop firing.
 unsafe fn rearm_hooks() {
-    if !KEYBOARD_HOOK.is_null() {
-        UnhookWindowsHookEx(KEYBOARD_HOOK);
-        KEYBOARD_HOOK = null_mut();
+    let old_kb = KEYBOARD_HOOK.swap(null_mut(), Ordering::AcqRel);
+    if !old_kb.is_null() {
+        UnhookWindowsHookEx(old_kb);
     }
-    if !MOUSE_HOOK.is_null() {
-        UnhookWindowsHookEx(MOUSE_HOOK);
-        MOUSE_HOOK = null_mut();
+    let old_mouse = MOUSE_HOOK.swap(null_mut(), Ordering::AcqRel);
+    if !old_mouse.is_null() {
+        UnhookWindowsHookEx(old_mouse);
     }
-    KEYBOARD_HOOK = SetWindowsHookExA(WH_KEYBOARD_LL, Some(hook_callback), null_mut(), 0);
-    MOUSE_HOOK = SetWindowsHookExA(WH_MOUSE_LL, Some(hook_callback), null_mut(), 0);
+    let kb = SetWindowsHookExA(WH_KEYBOARD_LL, Some(hook_callback), null_mut(), 0);
+    KEYBOARD_HOOK.store(kb, Ordering::Release);
+    let mouse = SetWindowsHookExA(WH_MOUSE_LL, Some(hook_callback), null_mut(), 0);
+    MOUSE_HOOK.store(mouse, Ordering::Release);
     tinfo!("native", "Input hooks armed.");
 }
 
@@ -125,7 +131,7 @@ pub fn start(
 ) {
     thread::spawn(move || {
         unsafe {
-            CB = Some(common::CallbackData { data, change_tx, client_count, app_monitor });
+            let _ = CB.set(common::CallbackData { data, change_tx, client_count, app_monitor });
 
             // Build an invisible message window so we can receive
             // WM_POWERBROADCAST and re-arm hooks after system resume.
