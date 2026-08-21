@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- :memo: [docs]: document the three /api/daily-* endpoints, the
+  backup/fallback/sync (E2E) config sections, the host bind option and the
+  current project structure; correct the export description
+
 - :bug: [crypto]: propagate CNG SHA256 failures as errors instead of silently
   continuing with an all-zero integrity hash
 

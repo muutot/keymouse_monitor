@@ -89,11 +89,44 @@ Create a `config.json` next to the executable (optional — all fields have defa
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `host` | string | `"127.0.0.1"` | HTTP bind address (use `"0.0.0.0"` only with care — the API is unauthenticated) |
 | `port` | number | `5000` | HTTP server port |
 | `listener` | string | `"rawinput"` (Windows)<br>`"rdev"` (other) | Input event backend |
 | `update_mode` | string | `"diff"` | DB save mode: `"diff"` (only changed keys) or `"full"` (snapshot) |
 | `save_interval_secs` | number | `60` | Periodic DB save interval |
 | `log` | object | (see below) | Logging configuration |
+
+### `database.sqlite.backup` fields
+
+Backs the local SQLite database up to MongoDB on every write.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enable` | bool | `true` | Enable MongoDB backup |
+| `target` | string | `"mongodb"` | Backup backend (only `"mongodb"` supported) |
+| `sync_on_start` | bool | `false` | Full sync of all SQLite data to backup at startup |
+| `sync_mode` | string | `"immediate"` | `"immediate"` (sync dirty dates on reconnect) or `"tick"` |
+
+### `database.mongodb.fallback` fields
+
+Local SQLite fallback used when MongoDB (as primary) is unreachable.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enable` | bool | `true` | Enable SQLite fallback |
+| `path` | string | `"fallback.sqlite"` | Fallback database file |
+| `table` | string | `"daily_stats"` | Fallback table name |
+| `sync_mode` | string | `"immediate"` | Sync fallback data back to primary on reconnect |
+
+### `database.mongodb.sync` fields (E2E encryption)
+
+When `passphrase` is set, data pushed to MongoDB is encrypted with
+AES-256-GCM; the server only ever stores ciphertext.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `passphrase` | string (nullable) | `null` | E2E encryption passphrase (empty = plaintext storage). Windows only. |
+| `device_id` | string (nullable) | auto | Stable per-device id isolating each machine's data in a shared collection |
 
 ### `log` fields
 
@@ -120,12 +153,18 @@ On non-Windows only `"rdev"` is available and selected automatically. Unknown va
 |---|---|---|
 | `GET` | `/keycounts` | Current in-memory counts as JSON `{"key": count, ...}` |
 | `GET` | `/history?start=YYYY-MM-DD&end=YYYY-MM-DD` | Aggregated stats for a date range |
+| `GET` | `/api/daily-totals?start=…&end=…` | Per-day total keystrokes `[{date,total}]` (trend chart) |
+| `GET` | `/api/daily-summary?start=…&end=…` | Per-day peak KPS/CPS `[{date,peak_kps,peak_cps}]` |
+| `GET` | `/api/daily-app-stats?start=…&end=…` | Per-app keys/clicks ranking `[{app,keys,clicks,total}]` |
 | `GET` | `/events` | SSE stream — pushes delta JSON on each key/button press; first event per connection is a full snapshot |
-| `GET` | `/api/export?format=nested\|flat&start=YYYY-MM-DD&end=YYYY-MM-DD&session=<id>` | Full database export as JSON (streams records with reactive SSE progress) |
+| `GET` | `/api/export?format=nested\|flat&start=YYYY-MM-DD&end=YYYY-MM-DD&session=<id>` | Full database export as JSON (SSE progress via session) |
 | `GET` | `/api/export/progress?session=<id>` | Polling endpoint: `{"current":N,"total":M,"done":bool}` |
 | `GET` | `/api/export/progress/stream?session=<id>` | SSE stream of export progress for the given session |
 | `POST` | `/api/import?mode=overwrite\|merge` | Import JSON data from export format |
 | `GET` | `/api/version` | `{"version": "2.3.0", "name": "keymouse-monitor"}` |
+
+The server binds to `127.0.0.1` by default and has **no authentication** — set
+`"host"` in `config.json` only if you intentionally want LAN access.
 
 ### SSE format (`/events`)
 
@@ -200,14 +239,15 @@ CI (GitHub Actions) builds on push to `main` that modifies the `version` file; a
 ```
 ├── src/
 │   ├── main.rs               # Entry point, timer, graceful shutdown
-│   ├── config.rs             # Config loading + all serde structs
+│   ├── config.rs             # Config loading + serde structs
 │   ├── api.rs                # Axum router, SSE, all endpoints
+│   ├── app_monitor.rs        # Foreground-app tracker (per-app attribution)
 │   ├── data.rs               # In-memory MonitorData, save logic
 │   ├── log.rs                # Tracing-based logging (tinfo/terror/twarn/...)
 │   ├── database/
 │   │   ├── mod.rs            # Database enum, DatabaseBackend trait, ImportMode
-│   │   ├── sqlite.rs         # SQLite backend (rusqlite, flat schema)
-│   │   └── mongodb.rs       # MongoDB backend (dedicated tokio runtime)
+│   │   ├── sqlite.rs         # SQLite backend (rusqlite, wide table)
+│   │   └── mongodb.rs       # MongoDB backend (dedicated tokio runtime, optional E2E encryption)
 │   ├── maps.rs               # Key/Button → display string mapping (common/src/maps.rs)
 │   └── listener/
 │       ├── mod.rs            # Dispatch by kind (native/rawinput/rdev)
@@ -216,6 +256,9 @@ CI (GitHub Actions) builds on push to `main` that modifies the `version` file; a
 │       ├── native.rs         # WH_KEYBOARD_LL + WH_MOUSE_LL
 │       ├── rawinput.rs       # WH_KEYBOARD_LL + Raw Input (stack buffer)
 │       └── rdev.rs           # Cross-platform rdev backend
+├── common/                   # Shared crate: config structs, key↔column slots,
+│                             # crypto (CNG E2E), Mongo URI building, label maps
+├── rawinput/                 # Windows Raw Input helper crate
 ├── tools/
 │   ├── key_viewer/           # Live VK code inspector (--rawinput, -h)
 │   ├── mouse_bench/          # CPU benchmark of 3 mouse backends (--auto, -j, -h)
