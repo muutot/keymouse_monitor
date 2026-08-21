@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- :lock: [config]: exit with an error when \config.json\ exists but cannot be
+  read or parsed — silently falling back to defaults could point persistence at
+  a different backend than the user configured; add \host\ bind option
+  (default W.0.0.1\)
+
 - :sparkles: [database]: wide-table storage for SQLite and MongoDB plaintext —
   one row/doc per day, one `c{n}`/`m{n}` column per key; keyboard and mouse
   live in separate column spaces and never collide, with a single global

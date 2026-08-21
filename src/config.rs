@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::{tinfo, twarn};
+use crate::tinfo;
 pub use keymouse_common::config::{
     DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig,
 };
@@ -18,6 +18,11 @@ pub enum UpdateMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub database: DatabaseConfig,
+    /// Bind address. Defaults to loopback: the API exposes sensitive
+    /// keystroke statistics and has no authentication, so it must not be
+    /// reachable from other machines unless explicitly opted in.
+    #[serde(default = "default_host")]
+    pub host: String,
     pub port: u16,
     pub listener: String,
     #[serde(default = "default_save_interval")]
@@ -68,10 +73,15 @@ fn default_save_interval() -> u64 {
     60
 }
 
+fn default_host() -> String {
+    "127.0.0.1".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             database: DatabaseConfig::default(),
+            host: default_host(),
             port: 5000,
             #[cfg(windows)]
             listener: "rawinput".to_string(),
@@ -98,22 +108,28 @@ impl Config {
             let content = match std::fs::read_to_string(&path) {
                 Ok(s) => s,
                 Err(e) => {
-                    twarn!(
-                        "config",
-                        "Failed to read config.json ({}), using defaults",
+                    // Fail fast: silently falling back to defaults would point
+                    // persistence at a different backend than the user
+                    // configured (e.g. MongoDB -> local SQLite).
+                    eprintln!(
+                        "Failed to read config.json ({}). \
+                         Fix or remove the file, then restart.",
                         e
                     );
-                    return Self::default();
+                    std::process::exit(2);
                 }
             };
-            serde_json::from_str(&content).unwrap_or_else(|e| {
-                twarn!(
-                    "config",
-                    "Failed to parse config.json ({}), using defaults",
-                    e
-                );
-                Self::default()
-            })
+            match serde_json::from_str(&content) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!(
+                        "Failed to parse config.json ({}). \
+                         Fix or remove the file, then restart.",
+                        e
+                    );
+                    std::process::exit(2);
+                }
+            }
         } else {
             let cfg = Self::default();
             tinfo!(
