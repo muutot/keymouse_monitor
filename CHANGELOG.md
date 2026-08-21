@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- :bug: [mongodb]: propagate cursor errors in daily-summary range queries
+  instead of silently returning truncated results
+
 - :bug: [sqlite]: log and degrade on ALTER TABLE failure instead of panicking;
   keep unwinding panics so a failed save can never skip the graceful final
   save

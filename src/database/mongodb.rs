@@ -672,7 +672,11 @@ impl DatabaseBackend for MongoBackend {
                 .await
                 .map_err(|e| format!("summary range find: {e}"))?;
             let mut out = Vec::new();
-            while let Ok(Some(doc)) = cursor.try_next().await {
+            while let Some(doc) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("summary range cursor: {e}"))?
+            {
                 out.push((doc.date, doc.peak_kps, doc.peak_cps));
             }
             Ok(out)
