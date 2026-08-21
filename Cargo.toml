@@ -21,7 +21,10 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "abort"
+# Keep unwinding panics: spawn_blocking catches them, so a failed save or
+# DDL statement logs an error and the process survives to run the graceful
+# final save instead of dying silently (panic = "abort" would skip it).
+panic = "unwind"
 
 [target.'cfg(windows)'.dependencies]
 keymouse-rawinput = { path = "rawinput" }

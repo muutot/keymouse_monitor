@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
-use crate::{config::SqliteConfig, tdebug, tinfo, twarn};
+use crate::{config::SqliteConfig, tdebug, terror, tinfo, twarn};
 use keymouse_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
@@ -224,7 +224,12 @@ impl SqliteBackend {
                     // of panicking.
                     self.load_known_columns();
                 }
-                Err(e) => panic!("Failed to add column {}: {}", col, e),
+                Err(e) => {
+                    // Degrade instead of panicking: the follow-up INSERT will
+                    // fail with a clear error, which callers log. Panicking
+                    // here would kill the process and skip the final save.
+                    terror!("sqlite", "Failed to add column {}: {}", col, e);
+                }
             }
         }
     }

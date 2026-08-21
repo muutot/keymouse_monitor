@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- :bug: [sqlite]: log and degrade on ALTER TABLE failure instead of panicking;
+  keep unwinding panics so a failed save can never skip the graceful final
+  save
+
 - :lock: [server]: bind 127.0.0.1 by default and remove the permissive CORS
   layer — the API is unauthenticated and serves sensitive keystroke stats
 
