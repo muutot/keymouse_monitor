@@ -15,6 +15,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// every key/click can be attributed to the app it happened in.  This mirrors
 /// keyStats' process-PID based attribution: we only record the exe name
 /// (e.g. `code.exe`, `chrome.exe`), never the window title or key content.
+/// For windows whose owning process cannot be opened (UWP hosts, shell UI)
+/// a coarse, fixed label (`uwp`, `taskbar`, `desktop`) or the window class
+/// name is used — still no free-form title text is ever recorded.
 ///
 /// On Windows the foreground window is tracked **in real time** via a
 /// `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` hook: the cache updates the
@@ -142,14 +145,13 @@ impl AppMonitor {
     }
 
     /// Best-effort label for a foreground window whose owning process could not
-    /// be opened.  Uses the window class — a constrained, non-sensitive set —
-    /// and only falls back to the (usually app-naming) title for generic UWP
-    /// host windows whose class carries no useful identity.
+    /// be opened.  Uses the window class — a constrained, non-sensitive set.
+    /// UWP hosts get a fixed coarse label: reading the window title would
+    /// record free-form user content (mail subjects, document names) in the
+    /// stats database, which this tool deliberately never does.
     #[cfg(windows)]
     fn fallback_window_label(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, GetWindowTextW,
-        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
         unsafe {
             let mut class = [0u16; 256];
@@ -167,22 +169,16 @@ impl AppMonitor {
                 _ => {}
             }
 
-            // UWP / modern-app hosts don't expose a useful class; the window
-            // title usually carries the real app name (e.g. "Mail", "Photos").
+            // UWP / modern-app hosts and anything else without a useful
+            // class collapse to a fixed label instead of the window title
+            // (privacy: titles can contain sensitive user content).
             if matches!(
                 class_name.as_str(),
                 "ApplicationFrameWindow"
                     | "Windows.UI.Core.CoreWindow"
                     | "Windows.UI.Xaml.Window"
             ) {
-                let mut title = [0u16; 256];
-                let title_len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
-                if title_len > 0 {
-                    let t = String::from_utf16_lossy(&title[..title_len as usize]).trim().to_string();
-                    if !t.is_empty() {
-                        return t;
-                    }
-                }
+                return "uwp".to_string();
             }
 
             if class_name.is_empty() {
