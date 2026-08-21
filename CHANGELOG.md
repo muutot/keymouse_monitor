@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- :bug: [database]: propagate DB write errors to callers (logged instead of
+  silently dropped), mirror JSON imports into the fallback/backup backend so
+  failover cannot lose imported history, and reject unknown \mode\ values on
+  import instead of silently overwriting
+
 - :lock: [config]: exit with an error when \config.json\ exists but cannot be
   read or parsed — silently falling back to defaults could point persistence at
   a different backend than the user configured; add \host\ bind option

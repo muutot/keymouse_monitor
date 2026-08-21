@@ -7,7 +7,7 @@ use chrono::Local;
 use crate::{
     config::UpdateMode,
     database::{Database, ImportMode},
-    tinfo,
+    tinfo, twarn,
 };
 
 /// Which input class an event belongs to — drives the peak-rate accounting.
@@ -252,29 +252,43 @@ impl MonitorData {
     pub fn save_to_db(&mut self, db: &mut Database, update_mode: &UpdateMode) {
         if let Some(result) = self.prepare_save() {
             if result.is_rollover {
-                db.upsert_day_stats(&result.date, &result.yesterday_snapshot);
+                if let Err(e) = db.upsert_day_stats(&result.date, &result.yesterday_snapshot) {
+                    twarn!("data", "Rollover save failed for {}: {}", result.date, e);
+                }
                 // Persist yesterday's peak KPS/CPS to its own summary row.
-                db.upsert_daily_summary(
+                let _ = db.upsert_daily_summary(
                     &result.date,
                     result.yesterday_peak_kps,
                     result.yesterday_peak_cps,
                 );
-                db.upsert_daily_app_stats(&result.date, &result.app_yesterday);
+                let _ = db.upsert_daily_app_stats(&result.date, &result.app_yesterday);
                 if !self.base_counts.is_empty() {
-                    db.upsert_day_stats(&self.today, &self.base_counts);
+                    let _ = db.upsert_day_stats(&self.today, &self.base_counts);
                 }
                 if !self.app_base.is_empty() {
-                    db.upsert_daily_app_stats(&self.today, &self.app_base);
+                    let _ = db.upsert_daily_app_stats(&self.today, &self.app_base);
                 }
             } else {
                 match update_mode {
-                    UpdateMode::Diff => db.merge_incremental_stats(&result.date, &result.delta),
-                    UpdateMode::Full => db.upsert_day_stats(&result.date, &self.get_key_counts()),
+                    UpdateMode::Diff => {
+                        if let Err(e) = db.merge_incremental_stats(&result.date, &result.delta) {
+                            twarn!("data", "Save (diff) failed for {}: {}", result.date, e);
+                        }
+                    }
+                    UpdateMode::Full => {
+                        if let Err(e) = db.upsert_day_stats(&result.date, &self.get_key_counts()) {
+                            twarn!("data", "Save (full) failed for {}: {}", result.date, e);
+                        }
+                    }
                 }
                 // Keep the running daily peak updated.
-                db.upsert_daily_summary(&result.date, result.peak_kps, result.peak_cps);
+                if let Err(e) = db.upsert_daily_summary(&result.date, result.peak_kps, result.peak_cps) {
+                    twarn!("data", "Save summary failed for {}: {}", result.date, e);
+                }
                 // Flush per-app cumulative (keys, clicks).
-                db.upsert_daily_app_stats(&result.date, &self.app_base);
+                if let Err(e) = db.upsert_daily_app_stats(&result.date, &self.app_base) {
+                    twarn!("data", "Save app stats failed for {}: {}", result.date, e);
+                }
             }
         }
     }

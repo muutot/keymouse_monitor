@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::config::{
     DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig,
 };
-use crate::{tinfo, twarn};
+use crate::{tinfo, terror, twarn};
 
 mod mongodb;
 mod sqlite;
@@ -80,10 +80,16 @@ pub enum ImportMode {
 }
 
 impl ImportMode {
-    pub fn from_str(s: &str) -> Self {
+    /// Parse the `mode` query parameter. Unknown values are rejected instead
+    /// of silently defaulting to Overwrite (the destructive mode).
+    pub fn from_str(s: &str) -> Result<Self, String> {
         match s.to_lowercase().as_str() {
-            "merge" | "叠加" => ImportMode::Merge,
-            _ => ImportMode::Overwrite,
+            "overwrite" => Ok(ImportMode::Overwrite),
+            "merge" | "\u{53e0}\u{52a0}" => Ok(ImportMode::Merge),
+            other => Err(format!(
+                "Invalid import mode '{}', use 'overwrite' or 'merge'.",
+                other
+            )),
         }
     }
 }
@@ -295,7 +301,8 @@ impl Database {
     /// Try primary; on failure write to fallback and mark disconnected.
     /// When SQLite is primary and MongoDB is backup, always writes to both.
     /// `date` records which day was modified so reconnect sync is incremental.
-    fn write_with_fallback<F>(&mut self, op_name: &str, date: Option<&str>, primary: F)
+    /// Returns `Err` only when the data did NOT reach any backend.
+    fn write_with_fallback<F>(&mut self, op_name: &str, date: Option<&str>, primary: F) -> Result<(), String>
     where
         F: Fn(&dyn DatabaseBackend) -> Result<(), String>,
     {
@@ -304,7 +311,11 @@ impl Database {
 
         if is_backup_mode {
             // Backup mode: SQLite primary (always works) + MongoDB backup (best-effort)
-            let _ = primary(self.inner.as_ref());
+            let mut first_err: Option<String> = None;
+            if let Err(e) = primary(self.inner.as_ref()) {
+                twarn!("database", "Primary {} failed: {}", op_name, e);
+                first_err = Some(e);
+            }
             if let Some(ref fb) = self.fallback {
                 if let Err(e) = primary(fb.as_ref()) {
                     if !self.disconnected {
@@ -314,9 +325,14 @@ impl Database {
                     if let Some(d) = date {
                         self.dirty_dates.insert(d.to_string());
                     }
+                    first_err.get_or_insert(e);
                 } else if self.disconnected {
                     self.on_reconnect();
                 }
+            }
+            match first_err {
+                Some(e) => Err(e),
+                None => Ok(()),
             }
         } else {
             // Fallback mode: try primary (MongoDB), fallback to secondary (SQLite) on failure
@@ -325,6 +341,7 @@ impl Database {
                     if self.disconnected {
                         self.on_reconnect();
                     }
+                    Ok(())
                 }
                 Err(e) => {
                     if !self.disconnected {
@@ -333,7 +350,15 @@ impl Database {
                     }
                     if let Some(ref fb) = self.fallback {
                         twarn!("database", "Falling back to local SQLite for {}", op_name);
-                        let _ = primary(fb.as_ref());
+                        match primary(fb.as_ref()) {
+                            Ok(()) => Ok(()),
+                            Err(e2) => {
+                                terror!("database", "Fallback {} also failed: {}", op_name, e2);
+                                Err(e2)
+                            }
+                        }
+                    } else {
+                        Err(e)
                     }
                 }
             }
@@ -474,19 +499,19 @@ impl Database {
         })
     }
 
-    pub fn upsert_day_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) {
+    pub fn upsert_day_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
         self.write_with_fallback("upsert_day_stats", Some(date_str), |b| {
             b.upsert_day_stats(date_str, data)
         })
     }
 
-    pub fn merge_incremental_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) {
+    pub fn merge_incremental_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
         self.write_with_fallback("merge_incremental_stats", Some(date_str), |b| {
             b.merge_incremental_stats(date_str, data)
         })
     }
 
-    pub fn upsert_daily_summary(&mut self, date_str: &str, peak_kps: u64, peak_cps: u64) {
+    pub fn upsert_daily_summary(&mut self, date_str: &str, peak_kps: u64, peak_cps: u64) -> Result<(), String> {
         self.write_with_fallback("upsert_daily_summary", Some(date_str), |b| {
             b.upsert_daily_summary(date_str, peak_kps, peak_cps)
         })
@@ -510,7 +535,7 @@ impl Database {
         &mut self,
         date_str: &str,
         app_stats: &HashMap<String, (u64, u64)>,
-    ) {
+    ) -> Result<(), String> {
         self.write_with_fallback("upsert_daily_app_stats", Some(date_str), |b| {
             b.upsert_daily_app_stats(date_str, app_stats)
         })
@@ -539,7 +564,58 @@ impl Database {
     }
 
     pub fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
-        self.inner.import_from_json(json_str, mode)
+        self.inner.import_from_json(json_str, mode)?;
+
+        // Mirror the import into the fallback/backup so a later failover does
+        // not silently lose the imported history, and mark the affected dates
+        // dirty so reconnect sync covers them.
+        let dates: Vec<String> = serde_json::from_str::<serde_json::Value>(json_str)
+            .ok()
+            .and_then(|v| {
+                v.get("records").and_then(|r| match r {
+                    serde_json::Value::Object(obj) => Some(obj.keys().cloned().collect()),
+                    serde_json::Value::Array(arr) => Some(
+                        arr.iter()
+                            .filter_map(|it| {
+                                it.get("date").and_then(|d| d.as_str().map(String::from))
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+            })
+            .unwrap_or_default();
+        if let Some(ref mut fb) = self.fallback {
+            if let Err(e) = fb.import_from_json(json_str, mode) {
+                twarn!("database", "Backup import failed: {}", e);
+                self.disconnected = true;
+            }
+        }
+        self.dirty_dates.extend(dates);
+        Ok(())
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_mode_rejects_unknown_values() {
+        assert_eq!(ImportMode::from_str("overwrite"), Ok(ImportMode::Overwrite));
+        assert_eq!(ImportMode::from_str("\u{53e0}\u{52a0}"), Ok(ImportMode::Merge));
+        assert_eq!(ImportMode::from_str("\u{53e0}\u{52a0}"), Ok(ImportMode::Merge));
+        // A typo must NOT silently become the destructive Overwrite mode.
+        assert!(ImportMode::from_str("mergr").is_err());
+        assert!(ImportMode::from_str("").is_err());
+    }
+
+    #[test]
+    fn import_without_fallback_still_succeeds() {
+        let mut db = Database::new(":memory:");
+        let json = r#"{"records":{"2024-01-01":{"a":5}}}"#;
+        db.import_from_json(json, ImportMode::Overwrite).unwrap();
+        assert_eq!(db.get_stats_for_day("2024-01-01").get("a"), Some(&5));
+    }
 }
