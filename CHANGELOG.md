@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- :lock: [server]: bind 127.0.0.1 by default and remove the permissive CORS
+  layer — the API is unauthenticated and serves sensitive keystroke stats
+
 - :bug: [database]: propagate DB write errors to callers (logged instead of
   silently dropped), mirror JSON imports into the fallback/backup backend so
   failover cannot lose imported history, and reject unknown \mode\ values on

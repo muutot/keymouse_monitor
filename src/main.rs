@@ -225,13 +225,20 @@ async fn main() {
                     }
                 };
                 let mut db_guard = db.lock();
+                let log_write_err = |op: &str, date: &str, e: &String| {
+                    terror!("main", "Periodic save {} failed for {}: {}", op, date, e);
+                };
                 match action {
                     Action::Nothing => {}
                     Action::Diff { date, delta } => {
-                        db_guard.merge_incremental_stats(&date, &delta);
+                        if let Err(e) = db_guard.merge_incremental_stats(&date, &delta) {
+                            log_write_err("merge_incremental_stats", &date, &e);
+                        }
                     }
                     Action::Full { date, snapshot } => {
-                        db_guard.upsert_day_stats(&date, &snapshot);
+                        if let Err(e) = db_guard.upsert_day_stats(&date, &snapshot) {
+                            log_write_err("upsert_day_stats", &date, &e);
+                        }
                     }
                     Action::Rollover {
                         old_date,
@@ -239,9 +246,13 @@ async fn main() {
                         today,
                         today_base,
                     } => {
-                        db_guard.upsert_day_stats(&old_date, &yesterday);
+                        if let Err(e) = db_guard.upsert_day_stats(&old_date, &yesterday) {
+                            log_write_err("upsert_day_stats(rollover)", &old_date, &e);
+                        }
                         if !today_base.is_empty() {
-                            db_guard.upsert_day_stats(&today, &today_base);
+                            if let Err(e) = db_guard.upsert_day_stats(&today, &today_base) {
+                                log_write_err("upsert_day_stats(new day)", &today, &e);
+                            }
                         }
                     }
                 }
@@ -251,7 +262,7 @@ async fn main() {
     });
 
     let app = api::create_router(state);
-    let addr = format!("0.0.0.0:{}", config.port);
+    let addr = format!("{}:{}", config.host, config.port);
     tinfo!("main", "Listening on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(&addr)

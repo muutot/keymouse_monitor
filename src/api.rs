@@ -22,7 +22,6 @@ use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::watch;
-use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 
 use crate::{
@@ -94,11 +93,10 @@ pub struct HistoryParams {
 }
 
 pub fn create_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
+    // No CORS layer: the SPA is served by this same server, so requests are
+    // same-origin. A permissive CORS policy would let any website read the
+    // (sensitive, unauthenticated) keystroke statistics from a visitor's
+    // browser.
     Router::new()
         .route("/keycounts", get(get_keycounts))
         .route("/history", get(get_history))
@@ -116,7 +114,6 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/version", get(version_handler))
         .nest_service("/static", ServeDir::new("static"))
         .fallback_service(ServeDir::new(".").append_index_html_on_directories(true))
-        .layer(cors)
         .with_state(state)
 }
 
@@ -538,7 +535,14 @@ async fn import_handler(
     Query(params): Query<ImportParams>,
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mode = ImportMode::from_str(params.mode.as_deref().unwrap_or("overwrite"));
+    let mode = ImportMode::from_str(params.mode.as_deref().unwrap_or("overwrite")).map_err(
+        |e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e })),
+            )
+        },
+    )?;
     let json_str = serde_json::to_string(&payload).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
