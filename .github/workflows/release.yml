@@ -62,7 +62,7 @@ jobs:
       - name: Build Tauri desktop and installer
         run: npm run dist
 
-      - name: Guard: disallow AVX-512 in binary
+      - name: "Guard: disallow AVX-512 in binary"
         shell: pwsh
         run: |
           # Portable baseline (SSE2) must never emit zmm/k instructions. The
