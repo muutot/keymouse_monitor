@@ -26,7 +26,15 @@ export function createKeyAnimator(root: Pick<HTMLElement, "querySelectorAll">) {
                 "inset 0 0 0 2px rgba(125,211,252,0), 0 0 14px rgba(125,211,252,0)",
             },
           ],
-          { duration: 240, easing: "cubic-bezier(.2,.7,.3,1)" },
+          {
+            duration: 240,
+            easing: "cubic-bezier(.2,.7,.3,1)",
+            // Additive: several hot zones center themselves with a CSS
+            // transform (mouse wheel/middle use translateX(-50%)); a
+            // replacing animation would drop that offset and visibly shift
+            // the zone sideways for the duration of the pulse.
+            composite: "add",
+          },
         );
         active.set(element, animation);
         animation.onfinish = () => {

@@ -32,6 +32,16 @@ describe("按键反馈热路径", () => {
     expect(element.animate).toHaveBeenCalledTimes(2);
     expect(element.animate.mock.calls[0]).toBeDefined();
   });
+  it("脉冲动画是叠加合成，不抹掉热区自身的居中 transform", () => {
+    const { animator, element } = fixture();
+    animator.play("a");
+    const call = element.animate.mock.calls[0] as unknown as
+      | [Keyframe[], KeyframeAnimationOptions]
+      | undefined;
+    // 滚轮/中键热区靠 translateX(-50%) 居中；replace 合成会在动画期间
+    // 丢掉这个偏移，肉眼看就是"按钮向右跳一下"。
+    expect(call?.[1].composite).toBe("add");
+  });
   it("长按不会堆积动画，卸载/隐藏时取消", () => {
     const { animator, animations } = fixture();
     animator.play("a");

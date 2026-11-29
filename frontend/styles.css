@@ -793,12 +793,12 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
   overflow:hidden;
 }
 .mouse-device::before { content:""; position:absolute; left:50%; top:7px; width:1px; height:105px; background:rgba(63,68,75,.14); transform:translateX(-50%); }
-.mouse-zone { position:absolute; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; z-index:2; overflow:hidden; border:1px solid rgba(63,68,75,.12); color:var(--muted); background:linear-gradient(145deg,rgba(255,255,255,calc(.32 + var(--heat) * .4)),rgba(255,255,255,.15)); }
+.mouse-zone { position:absolute; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; padding-top:2px; z-index:2; overflow:hidden; border:1px solid rgba(63,68,75,.12); color:var(--muted); background:linear-gradient(145deg,rgba(255,255,255,calc(.32 + var(--heat) * .4)),rgba(255,255,255,.15)); }
 .mouse-zone span { font-size: var(--font-caption); line-height:1.1; white-space:nowrap; }
-.mouse-zone b { font-size: var(--font-caption); font-weight:500; font-variant-numeric:tabular-nums; }
+.mouse-zone b { font-size: var(--font-caption); font-weight:500; font-variant-numeric:tabular-nums; line-height:1.1; }
 .mouse-left { top:7px; left:7px; width:72px; height:105px; border-radius:68px 8px 7px 7px; }
 .mouse-right { top:7px; right:7px; width:72px; height:105px; border-radius:8px 68px 7px 7px; }
-.mouse-middle { top:70px; left:50%; width:30px; height:24px; border-radius:7px; transform:translateX(-50%); z-index:4; }
+.mouse-middle { top:70px; left:50%; width:34px; height:25px; border-radius:7px; transform:translateX(-50%); z-index:4; }
 .mouse-wheel { position:absolute; top:43px; left:50%; width:10px; height:18px; border-radius:7px; border:1px solid rgba(63,68,75,.18); background:linear-gradient(90deg,#aeb3b9,#eef0f2,#a4a9af); transform:translateX(-50%); z-index:5; }
 .mouse-side-one { top:124px; left:7px; width:52px; height:34px; border-radius:8px; }
 .mouse-side-two { top:163px; left:7px; width:52px; height:34px; border-radius:8px; }
@@ -1046,7 +1046,7 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
 .mouse-device { width:220px; height:270px; border-radius:94px 94px 66px 66px; }
 .mouse-left { width:84px; height:104px; }
 .mouse-right { width:84px; height:104px; }
-.mouse-middle { width:32px; height:24px; }
+.mouse-middle { width:34px; height:25px; }
 .mouse-side-one { width:50px; }
 .mouse-side-two { width:50px; }
 .mouse-scroll-up { width:64px; }
@@ -1150,7 +1150,7 @@ main > .page-heading { margin-bottom: 14px; }
 }
 .mouse-panel .mouse-left { top: 6px; left: 6px; width: 64px; height: 104px; border-radius: 61px 7px 7px 7px; }
 .mouse-panel .mouse-right { top: 6px; right: 6px; width: 64px; height: 104px; border-radius: 7px 61px 7px 7px; }
-.mouse-panel .mouse-middle { top: 68px; width: 27px; height: 22px; }
+.mouse-panel .mouse-middle { top: 68px; width: 34px; height: 25px; }
 .mouse-panel .mouse-wheel { top: 42px; width: 9px; height: 17px; }
 .mouse-panel .mouse-side-one { top: 122px; left: 6px; width: 43px; height: 35px; }
 .mouse-panel .mouse-side-two { top: 162px; left: 6px; width: 43px; height: 35px; }
@@ -1333,7 +1333,7 @@ main > .page-heading { margin-bottom: 14px; }
 .mouse-panel .mouse-device::before { top: 6px; height: 106px; }
 .mouse-panel .mouse-left { top: 6px; left: 6px; width: 66px; height: 106px; border-radius: 60px 8px 8px 8px; }
 .mouse-panel .mouse-right { top: 6px; right: 6px; width: 66px; height: 106px; border-radius: 8px 60px 8px 8px; }
-.mouse-panel .mouse-middle { top: 68px; left: 50%; width: 28px; height: 22px; border-radius: 6px; }
+.mouse-panel .mouse-middle { top: 68px; left: 50%; width: 34px; height: 25px; border-radius: 6px; }
 .mouse-panel .mouse-wheel { top: 27px; width: 9px; height: 27px; border-radius: 6px; }
 .mouse-panel .mouse-side-one { top: 117px; left: 6px; width: 58px; height: 38px; }
 .mouse-panel .mouse-side-two { top: 160px; left: 6px; width: 58px; height: 38px; }
@@ -1412,14 +1412,14 @@ main > .page-heading { margin-bottom: 14px; }
 .mouse-panel .mouse-device::before { top: 6px; height: 116px; }
 .mouse-panel .mouse-left { top: 6px; left: 6px; width: 70px; height: 116px; border-radius: 64px 8px 8px 8px; }
 .mouse-panel .mouse-right { top: 6px; right: 6px; width: 70px; height: 116px; border-radius: 8px 64px 8px 8px; }
-.mouse-panel .mouse-middle { top: 74px; width: 30px; height: 23px; }
+.mouse-panel .mouse-middle { top: 74px; width: 34px; height: 25px; }
 .mouse-panel .mouse-wheel { top: 29px; width: 9px; height: 31px; }
 .mouse-panel .mouse-side-one { top: 126px; left: 6px; width: 62px; height: 38px; }
-.mouse-panel .mouse-side-two { top: 169px; left: 6px; width: 62px; height: 38px; }
+.mouse-panel .mouse-side-two { top: 168px; left: 6px; width: 62px; height: 38px; }
 .mouse-panel .mouse-right-side-one { top: 126px; right: 6px; width: 62px; height: 38px; }
-.mouse-panel .mouse-right-side-two { top: 169px; right: 6px; width: 62px; height: 38px; }
-.mouse-panel .mouse-scroll-up { top: 212px; width: 52px; height: 23px; }
-.mouse-panel .mouse-scroll-down { top: 240px; width: 52px; height: 23px; }
+.mouse-panel .mouse-right-side-two { top: 168px; right: 6px; width: 62px; height: 38px; }
+.mouse-panel .mouse-scroll-up { top: 211px; width: 52px; height: 23px; }
+.mouse-panel .mouse-scroll-down { top: 239px; width: 52px; height: 23px; }
 .mouse-panel .mouse-scroll-left { left: 42px; bottom: 6px; width: 52px; height: 22px; }
 .mouse-panel .mouse-scroll-right { right: 42px; bottom: 6px; width: 52px; height: 22px; }
 
@@ -1427,14 +1427,14 @@ main > .page-heading { margin-bottom: 14px; }
 .mouse-panel .mouse-side-one,
 .mouse-panel .mouse-right-side-one { top: 126px; height: 38px; }
 .mouse-panel .mouse-side-two,
-.mouse-panel .mouse-right-side-two { top: 169px; height: 38px; }
+.mouse-panel .mouse-right-side-two { top: 168px; height: 38px; }
 .mouse-panel .mouse-scroll-up {
   top: 126px; left: 50%; right: auto;
   width: 52px; height: 38px;
   transform: translateX(-50%);
 }
 .mouse-panel .mouse-scroll-down {
-  top: 169px; left: 50%; right: auto;
+  top: 168px; left: 50%; right: auto;
   width: 52px; height: 38px;
   transform: translateX(-50%);
 }
