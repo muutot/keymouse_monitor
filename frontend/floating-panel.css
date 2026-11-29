@@ -1,0 +1,324 @@
+/* Floating-only overrides: no rectangular host surface outside the rounded panel. */
+html.panel-window,
+html.panel-window[data-panel-runtime],
+:root[data-theme="light"].panel-window[data-panel-runtime],
+html.panel-window body,
+html.panel-window #root {
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+  background: transparent !important;
+  overflow: hidden;
+}
+.panel-window .floating-panel-stage,
+.panel-window[data-panel-runtime] .floating-panel-stage {
+  height: 100vh;
+  min-height: 0;
+  padding: 0;
+  align-items: stretch;
+}
+.panel-window .floating-panel,
+.panel-window[data-panel-runtime] .floating-panel {
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  border: 0 !important;
+  border-radius: 20px;
+  box-shadow: none !important;
+  /* Transparent corners, but an opaque-enough interior for readable text. */
+  background:
+    radial-gradient(circle at 92% 0, rgba(88, 152, 200, 0.17), transparent 40%),
+    radial-gradient(
+      circle at 8% 100%,
+      rgba(148, 104, 201, 0.15),
+      transparent 38%
+    ),
+    linear-gradient(145deg, rgba(22, 29, 38, 0.97), rgba(23, 24, 32, 0.97));
+  /* Use the same installed monospace and Chinese fallback fonts as the main view. */
+  --panel-mono: var(--font-mono);
+  --text: #edf3f9;
+  --muted: #c5d0dd;
+  --faint: #aab9cc;
+  font-family: var(--panel-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.panel-window .floating-panel * {
+  font-family: var(--panel-mono);
+}
+:root[data-theme="light"].panel-window .floating-panel {
+  background:
+    radial-gradient(circle at 92% 0, rgba(88, 152, 200, 0.14), transparent 40%),
+    radial-gradient(
+      circle at 8% 100%,
+      rgba(148, 104, 201, 0.11),
+      transparent 38%
+    ),
+    linear-gradient(
+      145deg,
+      rgba(241, 246, 251, 0.98),
+      rgba(230, 237, 243, 0.98)
+    );
+  --text: #182b3b;
+  --muted: #344e63;
+  --faint: #52677d;
+}
+.floating-panel .floating-panel-scroll {
+  padding: 14px 12px;
+}
+.floating-panel .floating-top-row {
+  /* Keep window controls outside the independently scrolling statistics. */
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  padding: 14px 12px 0;
+  display: grid;
+  grid-template-columns: auto minmax(18px, 1fr) auto;
+  min-width: 0;
+  /* The empty middle cell is a blank drag area, not a handle. */
+  grid-template-areas: "brand . tools" "range range period";
+  align-items: center;
+  gap: 10px 8px;
+  margin-bottom: 0;
+  cursor: default;
+}
+.floating-panel .floating-top-title {
+  grid-area: brand;
+  gap: 7px;
+}
+.floating-panel .floating-top-title h1 {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.floating-panel .floating-panel-tools {
+  grid-area: tools;
+  min-width: 0;
+  gap: 6px;
+  margin-left: 0;
+}
+.floating-panel .floating-range-switch {
+  grid-area: range;
+  justify-self: start;
+}
+.floating-panel .floating-range-switch button {
+  min-width: 45px;
+  min-height: 27px;
+  padding: 4px 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.floating-panel .floating-period {
+  grid-area: period;
+  display: block;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.floating-panel .floating-workbench-button {
+  width: auto;
+  height: 28px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+.floating-panel .floating-workbench-button span {
+  display: inline;
+}
+.floating-panel .floating-icon-button {
+  width: 28px;
+  height: 28px;
+}
+.floating-panel .floating-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+}
+.floating-panel .floating-metric {
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 4px;
+  min-height: 56px;
+  padding: 7px 4px;
+}
+.floating-panel .floating-metric-icon {
+  width: 14px;
+  height: 18px;
+  grid-row: 1;
+}
+.floating-panel .floating-metric > span:nth-child(2) {
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.floating-panel .floating-metric strong {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.floating-panel .floating-metric strong small {
+  margin-left: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.floating-panel .floating-section-title {
+  margin-bottom: 7px;
+}
+.floating-panel .floating-section-title span {
+  font-size: 12px;
+  letter-spacing: 0.05em;
+}
+.floating-panel .floating-section-title h2 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.floating-panel .floating-section-title > b {
+  font-size: 14px;
+}
+.floating-panel .floating-trend .chart {
+  height: 118px;
+  min-height: 118px;
+}
+.floating-panel .chart-legend {
+  padding-top: 5px;
+  font-size: 12px;
+}
+.floating-panel .recharts-cartesian-axis-tick-value {
+  font-size: 12px;
+  font-family: var(--panel-mono);
+}
+.floating-panel .recharts-tooltip-wrapper {
+  font-size: 12px;
+}
+.floating-panel .floating-keymap-top > span:nth-child(n) {
+  font-size: 12px;
+  color: var(--muted);
+}
+.floating-panel .floating-keymap-top b {
+  font-size: inherit;
+  color: var(--text);
+}
+/* Blend the keyboard into the panel; keep heat-colored key faces intact.
+   Scope these overrides to the floating view, including its light theme. */
+.floating-panel .floating-keymap-section .heatmap-top-zone {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.floating-panel .floating-keymap-section .keyboard-mouse-panel {
+  margin: 3px 0 7px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+/* The keyboard is rendered at 826px then scaled down: compensate its text
+   so the final on-screen label stays 12px rather than shrinking to 5-7px. */
+.floating-panel .floating-keymap-section .keyboard-main-area .key span {
+  font-size: calc(12px / var(--keyboard-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.1;
+}
+.floating-panel .floating-keymap-section .keyboard-main-area .key small {
+  font-size: calc(12px / var(--keyboard-scale, 1));
+  line-height: 1.1;
+  color: var(--muted);
+}
+/* Match the cell height and spacing to the compensated text size as well:
+   a fixed design-space height clips both lines when the keyboard shrinks. */
+.floating-panel .keyboard-mouse-key {
+  height: calc(38px / var(--keyboard-scale, 1));
+  justify-content: center;
+  gap: calc(2px / var(--keyboard-scale, 1));
+  padding-block: calc(5px / var(--keyboard-scale, 1)) calc(3px / var(--keyboard-scale, 1));
+}
+.floating-panel .keyboard-mouse-key span {
+  flex: 0 0 auto;
+  font-size: calc(11px / var(--keyboard-scale, 1));
+  line-height: 1.2;
+}
+.floating-panel .keyboard-mouse-key b {
+  flex: 0 0 auto;
+  font-size: calc(11px / var(--keyboard-scale, 1));
+  font-weight: 500;
+  line-height: 1.1;
+}
+.floating-panel .heat-legend {
+  font-size: 12px;
+  color: var(--muted);
+}
+.floating-panel .floating-app-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.floating-panel .floating-app-chip {
+  padding: 6px 4px;
+  gap: 7px;
+}
+.floating-panel .floating-app-chip b {
+  font-size: 12px;
+  font-weight: 500;
+}
+.floating-panel .floating-app-chip small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.floating-panel .floating-app-chip .floating-app-avatar {
+  width: 25px;
+  height: 25px;
+  font-size: 12px;
+}
+.floating-panel .floating-loading,
+.floating-panel .floating-error {
+  font-size: 12px;
+}
+.capture-mode-notice {
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border: 1px solid rgba(233, 161, 132, 0.28);
+  border-radius: 10px;
+  background: rgba(233, 161, 132, 0.08);
+  color: var(--accent-peach);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* Keep long unit strings readable without enlarging the metric digits. */
+.floating-panel .floating-metric strong {
+  overflow: visible;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 1px 3px;
+}
+.floating-panel .floating-metric strong small {
+  margin-left: 0;
+  white-space: nowrap;
+}
+.floating-panel .floating-metric > span:nth-child(2) {
+  min-width: 0;
+}
+/* Six-digit top-key totals must not crowd the section heading. */
+.floating-panel .floating-keymap-top {
+  min-width: 0;
+  max-width: 65%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.floating-panel .floating-keymap-top > span:nth-child(n) {
+  white-space: nowrap;
+}
+
+.floating-panel .floating-keymap-section .keyboard-main-area .key span {
+  white-space: nowrap;
+}
+.floating-panel .floating-metric:nth-child(n + 2) {
+  border-left: 1px solid rgba(255, 255, 255, 0.055) !important;
+}

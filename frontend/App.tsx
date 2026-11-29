@@ -1,0 +1,1899 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import {
+  LayoutDashboard,
+  ChartNoAxesCombined,
+  Keyboard,
+  Mouse,
+  Layers,
+  Clock3,
+  Settings2,
+  ShieldCheck,
+  ArrowUpRight,
+  Download,
+  Pause,
+  Play,
+  ChevronDown,
+  CalendarDays,
+  RefreshCw,
+  ArrowRight,
+  HardDrive,
+  Upload,
+  Info,
+  X,
+  Power,
+  Check,
+  Search,
+  Activity,
+  Sun,
+  Moon,
+  PictureInPicture2,
+  Minus,
+  Maximize2,
+} from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { Page, Report, Status } from "./types";
+import {
+  appName,
+  dateKey,
+  duration,
+  number,
+  shiftDate,
+  appInsights,
+  topShare,
+  sessionBuckets,
+  sessionHours,
+} from "./lib";
+import * as service from "./service";
+import GlassOptics from "./glass";
+import {
+  blurOptics,
+  frostedOptics,
+  readBlurStrength,
+  readFrostedStrength,
+} from "./appearance";
+import FloatingOverview from "./FloatingOverview";
+import WindowDragRegion from "./WindowDragRegion";
+import { createStatsRefresh } from "./statsRefresh";
+import {
+  Panel,
+  Metrics,
+  TrendChart,
+  KeyboardMap,
+  KeyRanking,
+  AppList,
+  Empty,
+  Note,
+  ViewLink,
+  AppComposition,
+  AppIntensity,
+  SessionDuration,
+  SessionHours,
+} from "./components";
+const navigation = [
+  { id: "overview", label: "总览", en: "Overview", icon: LayoutDashboard },
+  {
+    id: "analytics",
+    label: "趋势分析",
+    en: "Analytics",
+    icon: ChartNoAxesCombined,
+  },
+  { id: "keyboard", label: "键鼠热力", en: "Input map", icon: Keyboard },
+  { id: "apps", label: "应用洞察", en: "Applications", icon: Layers },
+  { id: "sessions", label: "活动会话", en: "Sessions", icon: Clock3 },
+] as const;
+function Dialog({
+  title,
+  children,
+  onClose,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = ref.current;
+    d?.showModal();
+    return () => d?.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className="dialog"
+      onCancel={(e) => {
+        // Prevent the browser from closing the <dialog> behind React's back:
+        // otherwise `modal` state stays set and the same dialog can't be
+        // reopened later (setModal with an unchanged value is a no-op).
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      aria-label={title}
+    >
+      <div className="dialog-heading">
+        <h2>{title}</h2>
+        <button
+          aria-label="关闭对话框"
+          className="icon-button"
+          onClick={onClose}
+        >
+          <X size={18} />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+export default function App() {
+  const panelMode =
+    window.location.hash === "#panel" ||
+    new URLSearchParams(window.location.search).get("panel") === "1";
+  const glassRef = useRef<HTMLDivElement>(null);
+  const [today, setToday] = useState(() => dateKey(new Date()));
+  // Roll the date over at local midnight even while the window is idle, so a
+  // long-running session doesn't keep querying/saving under yesterday's date.
+  useEffect(() => {
+    let timer = 0;
+    const schedule = () => {
+      const now = new Date();
+      const next = new Date(now);
+      next.setHours(24, 0, 0, 0);
+      timer = window.setTimeout(
+        () => {
+          setToday(dateKey(new Date()));
+          schedule();
+        },
+        next.getTime() - now.getTime() + 1000,
+      );
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, []);
+  const [demo, setDemo] = useState(service.initialDemo);
+  const [page, setPage] = useState<Page>("overview");
+  const [range, setRange] = useState({
+    start: panelMode ? today : shiftDate(today, -6),
+    end: today,
+    preset: panelMode ? 1 : 7,
+  });
+  const [report, setReport] = useState<Report | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [statusRevision, setStatusRevision] = useState(0);
+  const [toast, setToast] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [modal, setModal] = useState<
+    "date" | "export" | "import" | "quit" | null
+  >(null);
+  const [custom, setCustom] = useState({ start: range.start, end: range.end });
+  const [importText, setImportText] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<
+    "total" | "keys" | "clicks" | "active" | "intensity"
+  >("total");
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("keymouse-theme-v3") ?? "dark",
+  );
+  const [glass, setGlass] = useState(() => {
+    const raw = localStorage.getItem("keymouse-glass");
+    if (raw === null) return 70;
+    const saved = Number(raw);
+    return Number.isFinite(saved) ? Math.min(90, Math.max(0, saved)) : 70;
+  });
+  const [still, setStill] = useState(
+    () => localStorage.getItem("keymouse-still") === "true",
+  );
+  const [keyAnimation, setKeyAnimation] = useState(
+    () => localStorage.getItem("keymouse-key-animation") !== "false",
+  );
+  useEffect(() => {
+    localStorage.setItem("keymouse-key-animation", String(keyAnimation));
+  }, [keyAnimation]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "keymouse-key-animation")
+        setKeyAnimation(event.newValue !== "false");
+      if (event.key === "keymouse-still") setStill(event.newValue === "true");
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  const [blur, setBlur] = useState(() => readBlurStrength(localStorage));
+  const [frosted, setFrosted] = useState(() =>
+    readFrostedStrength(localStorage),
+  );
+  useEffect(() => {
+    if (!service.desktop || panelMode) return;
+    void (async () => {
+      try {
+        if (!(await invoke<boolean>("is_smoke_test"))) return;
+        const status = await service.getStatus(false);
+        const resumed = await service.pause(false, false);
+        const paused = await service.pause(true, false);
+        const report = await service.getReport(today, today, false);
+        await invoke("flush_data");
+        const backup = await invoke<string>("export_data");
+        const archive = JSON.parse(backup);
+        await invoke("import_data", { text: backup });
+        const after = await service.getReport(today, today, false);
+        const interactions = await invoke<{ ok: boolean }>(
+          "smoke_desktop_actions",
+        );
+        await invoke("smoke_complete", {
+          result: {
+            ok:
+              interactions.ok &&
+              status.paused &&
+              !resumed.paused &&
+              paused.paused &&
+              archive.schema === "keymouse-desktop/v1" &&
+              archive.metadata.length > 0 &&
+              archive.activity.length > 0 &&
+              report.current.totals.keys === 7 &&
+              report.current.totals.clicks === 3 &&
+              after.current.totals.total === 10,
+            interactions,
+            desktop: service.desktop,
+            status,
+            resumed,
+            paused,
+            backupSchema: archive.schema,
+            backupDays: archive.metadata.length,
+            report,
+            after,
+          },
+        });
+      } catch (error) {
+        await invoke("smoke_complete", {
+          result: { ok: false, error: String(error) },
+        });
+      }
+    })();
+  }, []);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    setSearch("");
+  }, [page]);
+  useEffect(() => {
+    if (range.preset)
+      setRange({
+        start: shiftDate(today, 1 - range.preset),
+        end: today,
+        preset: range.preset,
+      });
+  }, [today]);
+  useEffect(() => {
+    const root = document.documentElement;
+    const strength = 1 - glass / 100;
+    const transparency = Math.min(1, Math.max(0, glass / 100));
+    const dark = theme === "dark";
+    root.dataset.theme = theme;
+    const fill = dark ? 0.025 + strength * 0.18 : 0.1 + strength * 0.38;
+    const soft = dark ? 0.009 + strength * 0.075 : 0.035 + strength * 0.18;
+    const edge = dark ? 0.1 + strength * 0.18 : 0.34 + strength * 0.38;
+    const optics = { ...blurOptics(blur), ...frostedOptics(frosted) };
+    const saturation = dark ? 118 + transparency * 22 : 124 + transparency * 28;
+    root.style.setProperty("--glass-fill", fill.toFixed(3));
+    root.style.setProperty("--glass-fill-mid", (fill * 0.72).toFixed(3));
+    root.style.setProperty("--glass-fill-soft", soft.toFixed(3));
+    root.style.setProperty("--glass-fill-active", (fill * 1.35).toFixed(3));
+    root.style.setProperty("--glass-fill-icon", (fill * 1.1).toFixed(3));
+    root.style.setProperty("--glass-edge-alpha", edge.toFixed(3));
+    root.style.setProperty("--glass-edge-soft", (edge * 0.72).toFixed(3));
+    root.style.setProperty("--glass-blur", optics.blur);
+    root.style.setProperty("--glass-blur-soft", optics.blurSoft);
+    root.style.setProperty("--glass-blur-heavy", optics.blurHeavy);
+    root.style.setProperty("--glass-sat", saturation.toFixed(0) + "%");
+    root.style.setProperty("--glass-noise", optics.noise);
+    root.style.setProperty("--glass-grain-image", optics.grainImage);
+    root.classList.toggle("still", still);
+    root.classList.toggle("no-blur", blur === 0);
+    root.classList.toggle("no-frost", frosted === 0);
+    localStorage.setItem("keymouse-theme-v3", theme);
+    localStorage.setItem("keymouse-glass", String(glass));
+    localStorage.setItem("keymouse-still", String(still));
+    localStorage.setItem("keymouse-blur-strength", String(blur));
+    localStorage.setItem("keymouse-frosted-strength", String(frosted));
+    // Retain the legacy flag for compatibility with older versions.
+    localStorage.setItem("keymouse-frosted", String(blur > 0 || frosted > 0));
+  }, [theme, glass, still, blur, frosted]);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("panel-window", panelMode);
+    if (panelMode) {
+      root.dataset.panelRuntime = service.desktop ? "tauri" : "browser";
+      document.title = "Keymouse · 悬浮总览";
+    } else {
+      delete root.dataset.panelRuntime;
+      document.title = "Keymouse · 输入洞察";
+    }
+    return () => {
+      root.classList.remove("panel-window");
+      delete root.dataset.panelRuntime;
+    };
+  }, [panelMode]);
+  useEffect(() => {
+    let cancelled = false,
+      running = false;
+    setLoading(true);
+    setError("");
+    async function load() {
+      if (document.hidden) return;
+      if (running) return;
+      running = true;
+      try {
+        const r = await service.getReport(range.start, range.end, demo);
+        if (!cancelled) {
+          setReport(r);
+          setError("");
+        }
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      } finally {
+        running = false;
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [range.start, range.end, demo, revision]);
+  useEffect(() => {
+    let cancelled = false,
+      running = false;
+    async function load() {
+      if (document.hidden) return;
+      if (running) return;
+      running = true;
+      try {
+        const s = await service.getStatus(demo);
+        if (!cancelled) setStatus(s);
+      } catch {
+        if (!cancelled) setStatus(null);
+      } finally {
+        running = false;
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+    // `revision` only changes report data; status has its own revision so a
+    // report refresh never triggers a redundant status fetch.
+  }, [demo, statusRevision]);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let disposed = false;
+    const reportRefresh = createStatsRefresh(() => {
+      if (!disposed) setRevision((value) => value + 1);
+    }, 0);
+    const offs: (() => void)[] = [];
+    const bumpStatus = () => {
+      if (!disposed && !document.hidden)
+        setStatusRevision((value) => value + 1);
+    };
+    const scheduleReportRefresh = () => {
+      if (!document.hidden) reportRefresh.schedule();
+    };
+    const register = (promise: Promise<() => void>) => {
+      void promise.then((off) => {
+        // A listen() promise can resolve after this effect has been cleaned
+        // up (unmount or StrictMode's double invoke). Unsubscribe immediately
+        // instead of leaking a listener that will never be removed.
+        if (disposed) off();
+        else offs.push(off);
+      });
+    };
+    register(
+      listen<string>("desktop-error", (event) => {
+        if (!disposed) setToast("窗口操作失败：" + event.payload);
+      }),
+    );
+    register(
+      listen<string>("save-error", (event) => {
+        if (!disposed) setToast("保存失败，未退出：" + event.payload);
+      }),
+    );
+    register(
+      listen("stats-changed", () => {
+        bumpStatus();
+        scheduleReportRefresh();
+      }),
+    );
+    // NOTE: there is no `collector-changed` event on the Rust side; status
+    // updates arrive via `stats-changed`, focus/visibility changes, and the
+    // explicit refresh action. Do not re-add a listener for a phantom event.
+    const onFocus = () => {
+      void invoke("sync_ui_events").catch(() => {});
+      bumpStatus();
+      scheduleReportRefresh();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) onFocus();
+      else {
+        reportRefresh.cancel();
+        void invoke("sync_ui_events").catch(() => {});
+      }
+    };
+    void invoke("sync_ui_events").catch(() => {});
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      reportRefresh.cancel();
+      offs.forEach((off) => off());
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 6000);
+    return () => clearTimeout(t);
+  }, [toast]);
+  const act = async (fn: () => Promise<unknown>, success?: string) => {
+    setBusy(true);
+    try {
+      const result = await fn();
+      if (success && result !== false) setToast(success);
+      setRevision((r) => r + 1);
+      setStatusRevision((r) => r + 1);
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const selectRange = (n: number) =>
+    setRange({ start: shiftDate(today, 1 - n), end: today, preset: n });
+  const refresh = () => {
+    setRevision((r) => r + 1);
+    setStatusRevision((r) => r + 1);
+  };
+  const openFloatingOverview = () => {
+    if (service.desktop) {
+      void invoke("open_overview_panel").catch((e) =>
+        setToast("无法打开悬浮总览：" + String(e)),
+      );
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.hash = "panel";
+    // We're in the browser branch (no Tauri collector), so without demo data
+    // the panel would render nothing but a connection error.
+    url.searchParams.set("demo", "1");
+    window.open(
+      url.toString(),
+      "keymouse-overview-panel",
+      "popup=yes,width=420,height=680",
+    );
+  };
+  const closeFloatingOverview = () => {
+    if (service.desktop) {
+      void invoke("hide_overview_panel");
+      return;
+    }
+    if (window.opener && !window.opener.closed) {
+      window.close();
+      return;
+    }
+    window.location.hash = "";
+  };
+  const showMainWindow = () => {
+    if (service.desktop) {
+      void invoke("show_main_window");
+      return;
+    }
+    if (window.opener && !window.opener.closed) {
+      window.opener.focus();
+      return;
+    }
+    window.location.hash = "";
+  };
+  const minimizeMainWindow = () => {
+    if (service.desktop) void invoke("minimize_main_window");
+  };
+  const toggleMainWindow = () => {
+    if (service.desktop) void invoke("toggle_maximize_main_window");
+  };
+  const hideMainWindow = () => {
+    if (service.desktop) void invoke("hide_main_window");
+  };
+  const chooseImport = () =>
+    void act(async () => {
+      const text = await service.selectImport();
+      if (text) {
+        JSON.parse(text);
+        setImportText(text);
+        setModal("import");
+      }
+    });
+  const current = report?.current;
+  // Memoize derived analytics: these scans run on every render otherwise, and
+  // this component re-renders on every status tick even when the report is the
+  // same object. All depend only on `current`, so they are cheap to cache.
+  const {
+    peakHourIndex,
+    peakHour,
+    hasActivity,
+    insightApps,
+    appConcentration,
+    appActiveSeconds,
+    overallAppIntensity,
+    durationBuckets,
+    sessionHourBins,
+    loadedSessionSeconds,
+  } = useMemo(() => {
+    // Single pass over the hourly buckets: the previous code reduced twice and
+    // used indexOf(), which reports the first match when hours tie for peak.
+    const peakHourIndex = current
+      ? current.activity.hourly.reduce(
+          (bestIndex, h, i, all) =>
+            h.keys + h.clicks > all[bestIndex].keys + all[bestIndex].clicks
+              ? i
+              : bestIndex,
+          0,
+        )
+      : 0;
+    const peakHour = current?.activity.hourly[peakHourIndex];
+    const hasActivity = !!current?.activity.hourly.some(
+      (h) => h.keys + h.clicks > 0,
+    );
+    const insightApps = current ? appInsights(current) : [];
+    const appConcentration = topShare(
+      insightApps.map((app) => app.total),
+      3,
+    );
+    const appActiveSeconds = insightApps.reduce(
+      (sum, app) => sum + app.active_seconds,
+      0,
+    );
+    const appInputEvents = insightApps.reduce(
+      (sum, app) => sum + app.keys + app.clicks + app.scrolls,
+      0,
+    );
+    const overallAppIntensity = appActiveSeconds
+      ? (appInputEvents / appActiveSeconds) * 60
+      : 0;
+    const durationBuckets = current
+      ? sessionBuckets(current.activity.sessions)
+      : [];
+    const sessionHourBins = current
+      ? sessionHours(current.activity.sessions)
+      : [];
+    const loadedSessionSeconds =
+      current?.activity.sessions.reduce(
+        (sum, session) => sum + session.active_seconds,
+        0,
+      ) ?? 0;
+    return {
+      peakHourIndex,
+      peakHour,
+      hasActivity,
+      insightApps,
+      appConcentration,
+      appActiveSeconds,
+      overallAppIntensity,
+      durationBuckets,
+      sessionHourBins,
+      loadedSessionSeconds,
+    };
+  }, [current]);
+  if (panelMode)
+    return (
+      <FloatingOverview
+        report={report}
+        status={status}
+        loading={loading}
+        error={error}
+        demo={demo}
+        animateInput={keyAnimation && !still}
+        rangePreset={range.preset}
+        onRangeChange={selectRange}
+        onClose={closeFloatingOverview}
+        onOpenMain={showMainWindow}
+      />
+    );
+  const averageSessionSeconds = current?.activity.sessions.length
+    ? loadedSessionSeconds / current.activity.sessions.length
+    : 0;
+  const navLabel =
+    page === "settings"
+      ? "偏好设置"
+      : navigation.find((n) => n.id === page)?.label;
+  return (
+    <WindowDragRegion className="app-shell">
+      <div className="ambient-scene" aria-hidden="true">
+        <span className="scene-orb scene-orb-a" />
+        <span className="scene-orb scene-orb-b" />
+        <span className="scene-orb scene-orb-c" />
+        <span className="scene-grid" />
+      </div>
+      <aside className="sidebar" data-window-drag-blank>
+        <div className="sidebar-dock" data-window-drag-blank>
+          <a
+            className="brand"
+            href="#"
+            onClick={(e) => {
+              e.preventDefault();
+              setPage("overview");
+            }}
+          >
+            <img
+              className="brand-mark-icon"
+              src="/static/svg/logo_monitor.svg"
+              alt=""
+            />
+            <span className="brand-copy">
+              Keymouse<small>Input, in perspective</small>
+            </span>
+          </a>
+          <div className="workspace">
+            <span className="workspace-icon">
+              <Keyboard size={15} />
+            </span>
+            <div>
+              <b>个人工作台</b>
+              <small>{demo ? "演示预览" : "本机 · 私密统计"}</small>
+            </div>
+            <ShieldCheck size={14} />
+          </div>
+          <div className="nav-caption">工作空间</div>
+          <nav aria-label="主导航">
+            {navigation.map((n) => (
+              <button
+                key={n.id}
+                aria-label={n.label}
+                className={page === n.id ? "active" : ""}
+                onClick={() => setPage(n.id)}
+                aria-current={page === n.id ? "page" : undefined}
+              >
+                <n.icon size={17} />
+                <span>{n.label}</span>
+                {page === n.id && <i />}
+              </button>
+            ))}
+          </nav>
+        </div>
+        <div className="sidebar-bottom" data-window-drag-blank>
+          <div className="privacy-mini">
+            <div className="privacy-icon">
+              <ShieldCheck size={17} />
+            </div>
+            <div>
+              <b>只记录频次</b>
+              <p>不记录输入内容。所有洞察仅属于你。</p>
+            </div>
+          </div>
+          <button
+            className={"settings-nav " + (page === "settings" ? "active" : "")}
+            onClick={() => setPage("settings")}
+          >
+            <Settings2 size={17} />
+            <span>偏好设置</span>
+            <i />
+          </button>
+          <div className="version">
+            <span>KEYMOUSE DESKTOP</span>
+            <b>v3.0</b>
+          </div>
+        </div>
+      </aside>
+      <div className="main-shell" data-window-drag-blank>
+        <main data-window-drag-blank>
+          <div className="main-corner-tools" data-window-drag-blank>
+            <span
+              className={
+                "live-status " +
+                (!status || status.paused || status.capture_enabled === false
+                  ? "idle"
+                  : "")
+              }
+            >
+              <i />
+              {demo
+                ? "演示模式"
+                : !status
+                  ? "未连接"
+                  : status.capture_enabled === false
+                    ? "验证模式 · 不采集"
+                    : status.paused
+                      ? "采集已暂停"
+                      : "采集运行中"}
+            </span>
+            <div className="main-window-controls" aria-label="窗口控制">
+              <button
+                className="main-window-control"
+                aria-label="最小化"
+                title="最小化"
+                onClick={minimizeMainWindow}
+              >
+                <Minus size={13} />
+              </button>
+              <button
+                className="main-window-control"
+                aria-label="最大化或还原"
+                title="最大化或还原"
+                onClick={toggleMainWindow}
+              >
+                <Maximize2 size={12} />
+              </button>
+              <button
+                className="main-window-control close"
+                aria-label="关闭到托盘"
+                title="关闭到托盘"
+                onClick={hideMainWindow}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+          {status?.capture_enabled === false && (
+            <div className="capture-mode-notice" role="status">
+              当前为隔离验证模式，未启动键鼠监听器。示例数字不会随真实输入增加；请正常启动应用以采集。
+            </div>
+          )}
+          <div className="page-heading" data-window-drag-blank>
+            <div>
+              <span className="eyebrow">
+                {page === "overview"
+                  ? "YOUR INPUT, IN PERSPECTIVE"
+                  : (navigation.find((n) => n.id === page)?.en.toUpperCase() ??
+                    "PREFERENCES")}
+              </span>
+              <h1>
+                {page === "overview" ? "输入之间，看见你的节奏。" : navLabel}
+              </h1>
+              <p>
+                {page === "overview"
+                  ? "从每一次敲击与点击，发现更清晰的工作习惯。"
+                  : page === "analytics"
+                    ? "不止是计数，让时间、趋势与输入结构一起说话。"
+                    : page === "keyboard"
+                      ? "查看完整键位、数字小键盘、功能区和鼠标热力分布。"
+                      : page === "apps"
+                        ? "哪些应用承载了你的输入？用真实活动看清工作分布。"
+                        : page === "sessions"
+                          ? "以输入活动划分会话，回看一天中的连续工作片段。"
+                          : "把工作台调整成你喜欢的样子。"}
+              </p>
+            </div>
+            <div className="heading-actions">
+              <button
+                className="secondary-button floating-launch-button"
+                title="在新窗口中打开悬浮总览"
+                aria-label="打开悬浮总览"
+                onClick={openFloatingOverview}
+              >
+                <PictureInPicture2 size={15} />
+                <span>悬浮总览</span>
+              </button>
+              <button
+                className="icon-button"
+                title="刷新统计"
+                aria-label="刷新统计"
+                onClick={refresh}
+              >
+                <RefreshCw size={17} className={loading ? "spinning" : ""} />
+              </button>
+              <button
+                className="secondary-button"
+                aria-label={status?.paused ? "继续采集" : "暂停采集"}
+                disabled={!status || busy || status.capture_enabled === false}
+                onClick={() =>
+                  void act(
+                    async () =>
+                      setStatus(await service.pause(!status!.paused, demo)),
+                    status?.paused ? "采集已继续" : "采集已暂停",
+                  )
+                }
+              >
+                {status?.paused ? <Play size={15} /> : <Pause size={15} />}
+                <span>{status?.paused ? "继续采集" : "暂停采集"}</span>
+              </button>
+              <button
+                className="primary-button"
+                disabled={!report || busy}
+                onClick={() => setModal("export")}
+              >
+                <Download size={15} />
+                导出数据
+              </button>
+            </div>
+          </div>
+          {demo && (
+            <div className="demo-banner">
+              <Info size={15} />
+              <span>
+                <b>演示预览</b> ·
+                以下为示例数据，浏览器不会采集全局键鼠，也不会访问你的数据库。
+              </span>
+              <button onClick={() => setDemo(false)}>
+                退出演示 <X size={14} />
+              </button>
+            </div>
+          )}
+          {status?.save_error && (
+            <div className="error-banner">
+              <Info size={16} />
+              <span>
+                数据保存失败：{status.save_error}
+                。未保存的活动仍保留在内存，请勿强制退出。
+              </span>
+              <button
+                onClick={() =>
+                  void act(() => invoke("flush_data"), "已重新保存")
+                }
+              >
+                重试保存
+              </button>
+            </div>
+          )}
+          {page !== "settings" && (
+            <div className="range-bar">
+              <div ref={glassRef} className="range-control liquid">
+                {[1, 7, 30].map((n) => (
+                  <button
+                    key={n}
+                    className={range.preset === n ? "selected" : ""}
+                    aria-pressed={range.preset === n}
+                    onClick={() => selectRange(n)}
+                  >
+                    {n === 1 ? "今天" : "最近 " + n + " 天"}
+                  </button>
+                ))}
+                <button
+                  className={range.preset === 0 ? "selected" : ""}
+                  onClick={() => {
+                    setCustom({ start: range.start, end: range.end });
+                    setModal("date");
+                  }}
+                >
+                  自定义
+                  <ChevronDown size={12} />
+                </button>
+              </div>
+              <div className="range-label">
+                <CalendarDays size={14} />
+                {range.start.replaceAll("-", ".")} <span>—</span>{" "}
+                {range.end.replaceAll("-", ".")}
+                <small>本机时间</small>
+              </div>
+            </div>
+          )}
+          {page === "settings" ? (
+            <div className="settings-grid">
+              <Panel title="外观与体验" eyebrow="MAKE IT YOURS">
+                <div className="setting-row">
+                  <div>
+                    <b>界面主题</b>
+                    <p>黑灰或白灰浅色玻璃，保持一致的信息层级。</p>
+                  </div>
+                  <div className="theme-toggle">
+                    <button
+                      className={theme === "dark" ? "selected" : ""}
+                      onClick={() => setTheme("dark")}
+                    >
+                      <Moon size={14} />
+                      黑灰
+                    </button>
+                    <button
+                      className={theme === "light" ? "selected" : ""}
+                      onClick={() => setTheme("light")}
+                    >
+                      <Sun size={14} />
+                      白灰
+                    </button>
+                  </div>
+                </div>
+                <div className="setting-row glass-setting">
+                  <div>
+                    <b>玻璃透明度</b>
+                    <p>只调节玻璃表面的通透程度，不影响背景模糊与磨砂颗粒。</p>
+                  </div>
+                  <div className="glass-control">
+                    <output>{glass}%</output>
+                    <input
+                      className="glass-range"
+                      aria-label="玻璃透明度"
+                      type="range"
+                      min="0"
+                      max="90"
+                      step="5"
+                      value={glass}
+                      onChange={(e) => setGlass(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+                <div className="setting-row glass-setting">
+                  <div>
+                    <b>背景模糊</b>
+                    <p id="blur-hint">
+                      只调节玻璃背后内容的模糊程度；0% 完全关闭，不影响颗粒。
+                    </p>
+                  </div>
+                  <div className="glass-control">
+                    <output htmlFor="blur-strength">{blur}%</output>
+                    <input
+                      id="blur-strength"
+                      className="glass-range effect-range"
+                      aria-label="背景模糊"
+                      aria-describedby="blur-hint"
+                      aria-valuetext={blur === 0 ? "已关闭（0%）" : `${blur}%`}
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={blur}
+                      style={
+                        { "--range-progress": `${blur}%` } as CSSProperties
+                      }
+                      onChange={(e) => setBlur(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+                <div className="setting-row glass-setting">
+                  <div>
+                    <b>磨砂颗粒</b>
+                    <p id="frosted-hint">
+                      只调节表面颗粒纹理；0% 完全移除颗粒，不影响背景模糊。
+                    </p>
+                  </div>
+                  <div className="glass-control">
+                    <output htmlFor="frosted-strength">{frosted}%</output>
+                    <input
+                      id="frosted-strength"
+                      className="glass-range effect-range"
+                      aria-label="磨砂颗粒"
+                      aria-describedby="frosted-hint"
+                      aria-valuetext={
+                        frosted === 0 ? "已关闭（0%）" : `${frosted}%`
+                      }
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={frosted}
+                      style={
+                        { "--range-progress": `${frosted}%` } as CSSProperties
+                      }
+                      onChange={(e) => setFrosted(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <b>按键反馈动画</b>
+                    <p>
+                      按下键盘或鼠标时点亮对应键位；仅热力图可见时启用，托盘模式零动画开销。
+                    </p>
+                  </div>
+                  <button
+                    className={"switch " + (keyAnimation ? "on" : "")}
+                    role="switch"
+                    aria-label="按键反馈动画"
+                    aria-checked={keyAnimation}
+                    onClick={() => setKeyAnimation(!keyAnimation)}
+                  >
+                    <i />
+                  </button>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <b>减少动态效果</b>
+                    <p>关闭过渡动效，同时尊重系统辅助偏好。</p>
+                  </div>
+                  <button
+                    className={"switch " + (still ? "on" : "")}
+                    role="switch"
+                    aria-label="减少动态效果"
+                    aria-checked={still}
+                    onClick={() => setStill(!still)}
+                  >
+                    <i />
+                  </button>
+                </div>
+              </Panel>
+              <Panel title="采集与存储" eyebrow="LOCAL FIRST">
+                <dl className="storage-info">
+                  <div>
+                    <dt>采集状态</dt>
+                    <dd>
+                      {!status
+                        ? "未连接"
+                        : status.paused
+                          ? "已暂停"
+                          : demo
+                            ? "演示模式"
+                            : "正在采集"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>监听方式</dt>
+                    <dd>{status?.listener ?? "Tauri 原生采集器未连接"}</dd>
+                  </div>
+                  <div>
+                    <dt>进程权限</dt>
+                    <dd>{status?.integrity?.label ?? "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>日统计数据库</dt>
+                    <dd>{status?.backend ?? "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>活动明细</dt>
+                    <dd>本地 SQLite · 分钟粒度</dd>
+                  </div>
+                  <div>
+                    <dt>保存周期</dt>
+                    <dd>{status?.save_interval_secs ?? 60} 秒</dd>
+                  </div>
+                  <div>
+                    <dt>最近保存</dt>
+                    <dd>
+                      {status?.last_saved
+                        ? new Date(status.last_saved).toLocaleTimeString(
+                            "zh-CN",
+                          )
+                        : "暂无保存记录"}
+                    </dd>
+                  </div>
+                </dl>
+                <div className="path-box">
+                  {status?.data_dir ?? "桌面端使用系统应用数据目录"}
+                </div>
+                <button
+                  className="secondary-button"
+                  disabled={!service.desktop || busy}
+                  onClick={() =>
+                    void act(() => invoke("flush_data"), "已保存到本地数据库")
+                  }
+                >
+                  <HardDrive size={15} />
+                  立即保存
+                </button>
+              </Panel>
+              <Panel title="数据备份" eyebrow="YOUR DATA, YOUR CONTROL">
+                <p className="body-copy">
+                  JSON
+                  完整备份包含历史记录与尚未保存的内存数据，数据库保存失败时仍可导出；CSV
+                  导出当前所选时段的日总量与键位计数。
+                </p>
+                <div className="button-row">
+                  <button
+                    className="secondary-button"
+                    disabled={!report || busy}
+                    onClick={() => setModal("export")}
+                  >
+                    <Download size={15} />
+                    导出备份
+                  </button>
+                  <button
+                    className="secondary-button"
+                    disabled={!service.desktop || busy}
+                    onClick={chooseImport}
+                  >
+                    <Upload size={15} />
+                    导入 JSON
+                  </button>
+                </div>
+                <Note>
+                  分钟活动明细保存在 activity.sqlite，仅本机存储，暂不参与原有
+                  MongoDB 同步。恢复前会再次确认覆盖范围。
+                </Note>
+              </Panel>
+              <Panel
+                title="隐私边界"
+                eyebrow="BUILT TO BE PRIVATE"
+                className="privacy-panel"
+              >
+                <div className="privacy-summary">
+                  <span className="privacy-summary-icon" aria-hidden="true">
+                    <ShieldCheck size={24} />
+                  </span>
+                  <div>
+                    <h3>统计行为，不记录内容</h3>
+                    <p>只保留输入活动的统计，不读取你的私人内容。</p>
+                  </div>
+                </div>
+                <dl className="privacy-boundaries">
+                  <div className="privacy-allowed">
+                    <dt>
+                      <Check size={16} aria-hidden="true" />
+                      仅记录统计
+                    </dt>
+                    <dd>键名计数、点击次数</dd>
+                    <dd>滚动方向、应用名称</dd>
+                  </div>
+                  <div>
+                    <dt>
+                      <ShieldCheck size={16} aria-hidden="true" />
+                      不记录内容
+                    </dt>
+                    <dd>输入文本、密码</dd>
+                    <dd>窗口标题、剪贴板</dd>
+                  </div>
+                </dl>
+                <Note>
+                  活动明细仅保存在本机。若手动启用
+                  MongoDB，日统计会按你的配置同步。
+                </Note>
+                <div className="privacy-footer">
+                  <p>
+                    关闭窗口仅收起至托盘，继续采集。
+                    <br />
+                    保存并退出才会停止程序。
+                  </p>
+                  <button
+                    className="danger-button"
+                    disabled={!service.desktop}
+                    onClick={() => setModal("quit")}
+                  >
+                    <Power size={15} />
+                    保存并退出
+                  </button>
+                </div>
+              </Panel>
+            </div>
+          ) : loading && !report ? (
+            <div className="loading-state">
+              <RefreshCw size={24} className="spinning" />
+              <p>正在整理你的输入记录…</p>
+            </div>
+          ) : error ? (
+            <div className="connection-state">
+              <span className="connection-icon">
+                <Keyboard size={34} />
+              </span>
+              <span className="eyebrow">DESKTOP COLLECTOR</span>
+              <h2>
+                {service.desktop
+                  ? "无法读取统计数据"
+                  : "为桌面而生的输入工作台"}
+              </h2>
+              <p>{error}</p>
+              <div className="button-row">
+                <button
+                  className="primary-button"
+                  onClick={() => (service.desktop ? refresh() : setDemo(true))}
+                >
+                  {service.desktop ? "重试连接" : "打开演示预览"}
+                  <ArrowRight size={16} />
+                </button>
+                {!service.desktop && <code>npm start</code>}
+              </div>
+              <small>
+                真实统计仅由 Tauri 原生采集器提供，预览不会监听你的输入。
+              </small>
+            </div>
+          ) : report && current ? (
+            <>
+              {page === "overview" && (
+                <>
+                  <Metrics report={report} />
+                  <div className="overview-grid">
+                    <Panel
+                      className="trend-panel"
+                      title={
+                        range.preset === 1 ? "一天中的输入节奏" : "输入趋势"
+                      }
+                      eyebrow="ACTIVITY OVER TIME"
+                      action={
+                        <span className="panel-tag">
+                          {range.preset === 1
+                            ? "24 小时分布"
+                            : "与上一时段比较"}
+                        </span>
+                      }
+                    >
+                      <div className="trend-summary">
+                        <strong>{number(current.totals.total)}</strong>
+                        <span>次输入事件</span>
+                        <small>键盘 · 点击 · 滚动</small>
+                      </div>
+                      <TrendChart report={report} daily={range.preset !== 1} />
+                    </Panel>
+                    <Panel
+                      className="insight-panel"
+                      title="节奏洞察"
+                      eyebrow="A LITTLE MORE CONTEXT"
+                    >
+                      <div className="insight-main">
+                        <span className="insight-orbit">
+                          <Activity size={28} />
+                        </span>
+                        <h3>
+                          {hasActivity ? "你的活跃时段" : "等待第一份活动记录"}
+                        </h3>
+                        <strong>
+                          {hasActivity && peakHour
+                            ? `${peakHour.label} — ${String((peakHourIndex + 1) % 24).padStart(2, "0")}:00`
+                            : "—"}
+                        </strong>
+                        <p>
+                          所选时段内，输入事件最多的小时。
+                          <br />
+                          不是生产力评分，只是你的节奏。
+                        </p>
+                      </div>
+                      <div className="insight-stats">
+                        <div>
+                          <b>{number(current.active_days)}</b>
+                          <span>有记录天数</span>
+                        </div>
+                        <div>
+                          <b>
+                            {current.activity.keys_per_active_minute.toFixed(1)}
+                          </b>
+                          <span>键 / 活跃分钟</span>
+                        </div>
+                      </div>
+                      <ViewLink onClick={() => setPage("analytics")}>
+                        探索更多趋势
+                      </ViewLink>
+                    </Panel>
+                    <Panel
+                      className="keyboard-panel wide-panel"
+                      title="键位热力"
+                      eyebrow="KEYBOARD HEATMAP"
+                      action={
+                        <ViewLink onClick={() => setPage("keyboard")}>
+                          完整热力图
+                        </ViewLink>
+                      }
+                    >
+                      <KeyboardMap
+                        counts={current.counts}
+                        liveCounts={current.live_counts}
+                        liveStart={report.start}
+                        liveEnd={report.end}
+                        animateInput={keyAnimation && !still}
+                        mainOnly
+                        hideFunctionRow
+                        showMouseButtons
+                      />
+                    </Panel>
+                    <Panel
+                      className="apps-panel wide-panel"
+                      title="输入发生在哪里"
+                      eyebrow="TOP APPLICATIONS"
+                      action={
+                        <ViewLink onClick={() => setPage("apps")}>
+                          全部
+                        </ViewLink>
+                      }
+                    >
+                      <AppList period={current} />
+                      <div className="panel-footnote">
+                        按键与点击总量排行 · 不含滚动
+                      </div>
+                    </Panel>
+                  </div>
+                  <div className="footer-note">
+                    <ShieldCheck size={13} />
+                    <span>数据保留在你的设备 · 无文本内容采集</span>
+                    <span>
+                      统计截至{" "}
+                      {new Date().toLocaleTimeString("zh-CN", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+                </>
+              )}
+              {page === "analytics" && (
+                <>
+                  <Metrics report={report} />
+                  <div className="analytics-grid">
+                    <Panel
+                      className="wide-panel"
+                      title="每日趋势与时段对比"
+                      eyebrow="THE BIGGER PICTURE"
+                    >
+                      <TrendChart report={report} daily />
+                      <Note>
+                        前一时段：{report.previous_start} 至{" "}
+                        {report.previous_end}
+                        。按相对日序比较，零基期不显示增长百分比。
+                      </Note>
+                    </Panel>
+                    <Panel title="输入结构" eyebrow="INPUT COMPOSITION">
+                      <div className="composition">
+                        <div
+                          className="donut"
+                          style={{
+                            background: current.totals.total
+                              ? "conic-gradient(var(--gold) 0 " +
+                                (current.totals.keys / current.totals.total) *
+                                  100 +
+                                "%,var(--mint) " +
+                                (current.totals.keys / current.totals.total) *
+                                  100 +
+                                "% " +
+                                ((current.totals.keys + current.totals.clicks) /
+                                  current.totals.total) *
+                                  100 +
+                                "%,var(--blue) 0)"
+                              : "var(--grid)",
+                          }}
+                        >
+                          <div>
+                            <strong>{number(current.totals.total)}</strong>
+                            <small>总输入事件</small>
+                          </div>
+                        </div>
+                        <div>
+                          {[
+                            ["键盘输入", current.totals.keys, "gold"],
+                            ["鼠标点击", current.totals.clicks, "mint"],
+                            ["滚动事件", current.totals.scrolls, "blue"],
+                          ].map(([label, value, color]) => (
+                            <div
+                              className="composition-row"
+                              key={String(label)}
+                            >
+                              <i className={color + "-dot"} />
+                              <span>{label}</span>
+                              <b>
+                                {current.totals.total
+                                  ? (
+                                      (Number(value) / current.totals.total) *
+                                      100
+                                    ).toFixed(1)
+                                  : "0"}
+                                %
+                              </b>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </Panel>
+                    <Panel title="24 小时活动分布" eyebrow="FIND YOUR RHYTHM">
+                      <TrendChart report={report} />
+                    </Panel>
+                    <Panel
+                      className="method-panel wide-panel"
+                      title="统计方法与覆盖"
+                      eyebrow="NO MAGIC NUMBERS"
+                    >
+                      <dl className="storage-info">
+                        <div>
+                          <dt>分钟明细开始记录</dt>
+                          <dd>
+                            {current.activity.coverage_start ?? "尚未产生输入"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>有输入的分钟数</dt>
+                          <dd>{number(current.activity.active_minutes)}</dd>
+                        </div>
+                        <div>
+                          <dt>输入会话数</dt>
+                          <dd>{number(current.activity.session_count)}</dd>
+                        </div>
+                        <div>
+                          <dt>峰值点击速率</dt>
+                          <dd>{number(current.peak_cps)} 次 / 秒</dd>
+                        </div>
+                        <div>
+                          <dt>会话内最长活跃时间</dt>
+                          <dd>
+                            {duration(current.activity.longest_session_seconds)}
+                          </dd>
+                        </div>
+                      </dl>
+                      <Note>
+                        旧数据库没有分钟明细，不能回填历史活跃时长。活跃秒数跨应用去重；速率是输入计数，不能等同于
+                        WPM 或专注时长。
+                      </Note>
+                    </Panel>
+                  </div>
+                </>
+              )}
+              {page === "keyboard" && (
+                <>
+                  <div className="input-summary">
+                    <div>
+                      <Keyboard size={20} />
+                      <b>{number(current.totals.keys)}</b>
+                      <span>键盘输入</span>
+                    </div>
+                    <div>
+                      <Mouse size={20} />
+                      <b>{number(current.totals.clicks)}</b>
+                      <span>鼠标点击</span>
+                    </div>
+                    <div>
+                      <Activity size={20} />
+                      <b>{number(current.totals.scrolls)}</b>
+                      <span>滚动事件</span>
+                    </div>
+                  </div>
+                  <Panel
+                    title="完整键鼠热力分布"
+                    eyebrow="FULL INPUT MAP"
+                    action={
+                      <span className="panel-tag">
+                        全键盘 · 小键盘 · 鼠标全量
+                      </span>
+                    }
+                  >
+                    <KeyboardMap
+                      counts={current.counts}
+                      liveCounts={current.live_counts}
+                      liveStart={report.start}
+                      liveEnd={report.end}
+                      animateInput={keyAnimation && !still}
+                    />
+                  </Panel>
+                  <div className="analytics-grid">
+                    <Panel
+                      title="键位排行"
+                      eyebrow="KEY FREQUENCY"
+                      className="wide-panel"
+                      action={
+                        <div className="ranking-tools">
+                          <span className="panel-tag">前 12 个 · 两行排列</span>
+                          <label className="search-box">
+                            <Search size={13} aria-hidden="true" />
+                            <input
+                              aria-label="搜索键名"
+                              placeholder="搜索键名"
+                              value={search}
+                              onChange={(e) => setSearch(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                      }
+                    >
+                      <KeyRanking
+                        counts={current.counts}
+                        limit={12}
+                        search={search}
+                      />
+                      <Note>
+                        完整热力页包含 F
+                        区、导航/方向键、数字小键盘和鼠标全部热区；总览只保留主键盘与鼠标输入摘要。
+                      </Note>
+                    </Panel>
+                  </div>
+                </>
+              )}
+              {page === "apps" && (
+                <>
+                  <div className="app-overview">
+                    <div>
+                      <span>使用应用</span>
+                      <strong>
+                        {number(insightApps.length)}
+                        <small>个</small>
+                      </strong>
+                    </div>
+                    <div>
+                      <span>前三应用集中度</span>
+                      <strong>
+                        {appConcentration.toFixed(1)}
+                        <small>%</small>
+                      </strong>
+                    </div>
+                    <div>
+                      <span>平均输入强度</span>
+                      <strong>
+                        {overallAppIntensity.toFixed(1)}
+                        <small>次/活跃分钟</small>
+                      </strong>
+                    </div>
+                    <div>
+                      <span>主力应用</span>
+                      <strong className="text-value">
+                        {insightApps[0] ? appName(insightApps[0].app) : "暂无"}
+                      </strong>
+                    </div>
+                  </div>
+                  <Panel
+                    className="wide-panel"
+                    title="应用输入排行"
+                    eyebrow="WHERE YOUR INPUT GOES"
+                    action={
+                      <div className="app-panel-tools">
+                        <span className="panel-tag">
+                          {insightApps.length} 个应用
+                        </span>
+                        <label className="search-box app-search">
+                          <Search size={13} aria-hidden="true" />
+                          <input
+                            aria-label="搜索应用"
+                            placeholder="搜索应用"
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                          />
+                        </label>
+                        <label className="app-sort-box">
+                          <select
+                            aria-label="应用排序"
+                            value={sort}
+                            onChange={(e) =>
+                              setSort(e.target.value as typeof sort)
+                            }
+                          >
+                            <option value="total">总输入</option>
+                            <option value="keys">键盘输入</option>
+                            <option value="clicks">鼠标点击</option>
+                            <option value="active">活跃时长</option>
+                            <option value="intensity">输入强度</option>
+                          </select>
+                        </label>
+                      </div>
+                    }
+                  >
+                    <div className="app-ranking">
+                      {insightApps
+                        .filter(
+                          (app) =>
+                            appName(app.app)
+                              .toLowerCase()
+                              .includes(search.toLowerCase()) ||
+                            app.app
+                              .toLowerCase()
+                              .includes(search.toLowerCase()),
+                        )
+                        .sort((a, b) => {
+                          if (sort === "active")
+                            return b.active_seconds - a.active_seconds;
+                          if (sort === "intensity")
+                            return b.inputs_per_minute - a.inputs_per_minute;
+                          return b[sort] - a[sort];
+                        })
+                        .map((app, i) => (
+                          <article className="app-ranking-row" key={app.app}>
+                            <span className="app-rank-index">{i + 1}</span>
+                            <div className="app-rank-app">
+                              <span className={"app-avatar app-" + (i % 5)}>
+                                {appName(app.app).slice(0, 1).toUpperCase()}
+                              </span>
+                              <div>
+                                <b>{appName(app.app)}</b>
+                                <small>{app.app}</small>
+                              </div>
+                            </div>
+                            <div className="app-rank-stat">
+                              <span>键盘输入</span>
+                              <b>{number(app.keys)}</b>
+                            </div>
+                            <div className="app-rank-stat">
+                              <span>鼠标点击</span>
+                              <b>{number(app.clicks)}</b>
+                            </div>
+                            <div className="app-rank-share">
+                              <div>
+                                <span>输入占比</span>
+                                <b>{app.share.toFixed(1)}%</b>
+                              </div>
+                              <div className="app-bar">
+                                <i style={{ width: app.share + "%" }} />
+                              </div>
+                            </div>
+                            <div className="app-rank-stat app-rank-time">
+                              <span>输入活跃</span>
+                              <b>{duration(app.active_seconds)}</b>
+                              <small>
+                                {app.inputs_per_minute.toFixed(1)} 次/分
+                              </small>
+                            </div>
+                          </article>
+                        ))}
+                    </div>
+                    {!insightApps.filter(
+                      (app) =>
+                        appName(app.app)
+                          .toLowerCase()
+                          .includes(search.toLowerCase()) ||
+                        app.app.toLowerCase().includes(search.toLowerCase()),
+                    ).length && <Empty text="没有匹配的应用记录" />}
+                    <Note>
+                      应用名称取自前台进程，不记录窗口标题。输入强度按应用内输入的活跃秒计算；活跃时长不等于应用运行时长。
+                    </Note>
+                  </Panel>
+                  <div className="analytics-grid app-analysis-grid">
+                    <Panel title="应用输入构成" eyebrow="INPUT FINGERPRINTS">
+                      <AppComposition
+                        apps={insightApps.filter(
+                          (app) =>
+                            appName(app.app)
+                              .toLowerCase()
+                              .includes(search.toLowerCase()) ||
+                            app.app
+                              .toLowerCase()
+                              .includes(search.toLowerCase()),
+                        )}
+                      />
+                    </Panel>
+                    <Panel title="活跃投入与输入强度" eyebrow="TIME VS. VOLUME">
+                      <AppIntensity
+                        apps={insightApps.filter(
+                          (app) =>
+                            appName(app.app)
+                              .toLowerCase()
+                              .includes(search.toLowerCase()) ||
+                            app.app
+                              .toLowerCase()
+                              .includes(search.toLowerCase()),
+                        )}
+                      />
+                    </Panel>
+                  </div>
+                </>
+              )}
+              {page === "sessions" && (
+                <>
+                  <div className="session-overview">
+                    <div>
+                      <span>输入会话</span>
+                      <strong>
+                        {number(current.activity.session_count)}
+                        <small>段</small>
+                      </strong>
+                    </div>
+                    <div>
+                      <span>累计输入活跃</span>
+                      <strong>
+                        {duration(current.activity.active_seconds)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span>平均每段活跃</span>
+                      <strong>{duration(averageSessionSeconds)}</strong>
+                    </div>
+                    <div>
+                      <span>单会话最长活跃</span>
+                      <strong>
+                        {duration(current.activity.longest_session_seconds)}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="analytics-grid session-analysis-grid">
+                    <Panel title="会话时长分布" eyebrow="SESSION SHAPE">
+                      <SessionDuration buckets={durationBuckets} />
+                      <Note>
+                        按每段会话的输入活跃时长分组；会话跨度包含停顿，不作为专注时间。
+                      </Note>
+                    </Panel>
+                    <Panel title="会话开始时段" eyebrow="WHEN YOU BEGIN">
+                      <SessionHours bins={sessionHourBins} />
+                      <Note>
+                        按本机时间统计最近返回的会话，用于观察开始工作的高频时段。
+                      </Note>
+                    </Panel>
+                  </div>
+                  <Panel
+                    className="wide-panel"
+                    title="活动时间线"
+                    eyebrow="MOMENTS OF INPUT"
+                    action={
+                      <span className="panel-tag">
+                        最近 {current.activity.sessions.length} 段
+                      </span>
+                    }
+                  >
+                    {current.activity.sessions.length ? (
+                      <div className="session-timeline-list">
+                        {current.activity.sessions.map((s, i) => (
+                          <article className="session-row" key={s.start + i}>
+                            <div className="timeline-dot" />
+                            <div className="session-time">
+                              <b>
+                                {new Date(s.start).toLocaleTimeString("zh-CN", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}{" "}
+                                —{" "}
+                                {new Date(s.end).toLocaleTimeString("zh-CN", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </b>
+                              <small>
+                                {new Date(s.start).toLocaleDateString("zh-CN")}
+                              </small>
+                            </div>
+                            <div className="session-stat">
+                              <Keyboard size={15} />
+                              {number(s.keys)}
+                              <small>次按键</small>
+                            </div>
+                            <div className="session-stat">
+                              <Mouse size={15} />
+                              {number(s.clicks)}
+                              <small>次点击</small>
+                            </div>
+                            <span className="session-duration">
+                              <Clock3 size={14} />
+                              {duration(s.active_seconds)} 活跃
+                            </span>
+                          </article>
+                        ))}
+                      </div>
+                    ) : (
+                      <Empty
+                        text="还没有活动会话"
+                        detail="采集器收到输入后，会自动生成分钟级活动记录。"
+                      />
+                    )}
+                    <Note>
+                      连续 5
+                      分钟无输入则划分为新会话。时间边界精确到分钟，活跃时长只累加有输入的秒；不将会话跨度当成专注时间。
+                    </Note>
+                  </Panel>
+                </>
+              )}
+            </>
+          ) : null}
+        </main>
+      </div>
+      {toast && (
+        <div role="status" className="toast">
+          <Info size={16} />
+          <span>{toast}</span>
+          <button aria-label="关闭提示" onClick={() => setToast("")}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+      {modal === "date" && (
+        <Dialog title="选择统计时段" onClose={() => setModal(null)}>
+          <p>最多查询 366 天，与前一等长时段自动比较。</p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              const start = String(data.get("start")),
+                end = String(data.get("end"));
+              if (
+                !start ||
+                !end ||
+                start > end ||
+                end > today ||
+                (new Date(end).getTime() - new Date(start).getTime()) /
+                  86400000 >
+                  365
+              ) {
+                setToast("请选择有效日期范围，且不要超过 366 天。");
+                return;
+              }
+              setRange({ start, end, preset: 0 });
+              setModal(null);
+            }}
+          >
+            <div className="date-fields">
+              <label>
+                开始日期
+                <input
+                  aria-label="开始日期"
+                  name="start"
+                  required
+                  type="date"
+                  defaultValue={custom.start}
+                  max={today}
+                />
+              </label>
+              <label>
+                结束日期
+                <input
+                  aria-label="结束日期"
+                  name="end"
+                  required
+                  type="date"
+                  defaultValue={custom.end}
+                  max={today}
+                />
+              </label>
+            </div>
+            <button type="submit" className="primary-button">
+              应用时段 <Check size={15} />
+            </button>
+          </form>
+        </Dialog>
+      )}
+      {modal === "export" && (
+        <Dialog title="导出你的数据" onClose={() => setModal(null)}>
+          <p>选择适合你的格式。导出文件可能包含应用活动统计，请妥善保存。</p>
+          <button
+            className="export-option"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                const ok = await service.exportFile(report!, demo, "json");
+                if (ok) setModal(null);
+                return ok;
+              }, "JSON 备份已导出")
+            }
+          >
+            <span className="file-icon">JSON</span>
+            <div>
+              <b>{demo ? "演示数据快照" : "完整数据备份"}</b>
+              <small>
+                {demo
+                  ? "仅示例数据，不可导入真实数据库"
+                  : "历史日统计 + 未保存数据 + 分钟活动明细，可恢复"}
+              </small>
+            </div>
+            <ArrowUpRight size={18} />
+          </button>
+          <button
+            className="export-option"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                const ok = await service.exportFile(report!, demo, "csv");
+                if (ok) setModal(null);
+                return ok;
+              }, "CSV 统计报表已导出")
+            }
+          >
+            <span className="file-icon">CSV</span>
+            <div>
+              <b>当前时段统计报表</b>
+              <small>
+                {range.start} — {range.end} · 日总量与键位计数
+              </small>
+            </div>
+            <ArrowUpRight size={18} />
+          </button>
+        </Dialog>
+      )}
+      {modal === "import" && (
+        <Dialog title="确认恢复备份" onClose={() => setModal(null)}>
+          <Note>
+            导入将替换文件中所含日期的日统计，以及相同分钟、相同应用的活动记录。文件以外的记录不会删除。请先导出一份当前完整备份。
+          </Note>
+          <p>
+            重复恢复同一备份不会叠加计数。旧格式备份没有分钟活动记录，不会凭空补齐活跃时长。
+          </p>
+          <div className="button-row">
+            <button className="secondary-button" onClick={() => setModal(null)}>
+              取消
+            </button>
+            <button
+              className="primary-button"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  await invoke("import_data", { text: importText });
+                  setModal(null);
+                }, "备份已恢复")
+              }
+            >
+              确认恢复
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {modal === "quit" && (
+        <Dialog title="保存并退出 Keymouse？" onClose={() => setModal(null)}>
+          <p>
+            退出将停止键鼠采集，并将尚未保存的数据写入数据库。只关闭窗口则会收起到托盘，继续在后台统计。
+          </p>
+          <div className="button-row">
+            <button className="secondary-button" onClick={() => setModal(null)}>
+              留在工作台
+            </button>
+            <button
+              className="primary-button"
+              onClick={() => void invoke("quit_app")}
+            >
+              保存并退出
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </WindowDragRegion>
+  );
+}

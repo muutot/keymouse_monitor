@@ -1,0 +1,64 @@
+import { describe, it, expect } from "vitest";
+import {
+  shiftDate,
+  delta,
+  classify,
+  demoReport,
+  reportCSV,
+  appInsights,
+  topShare,
+  sessionBuckets,
+  sessionHours,
+  heatRgb,
+} from "./lib";
+describe("统计口径", () => {
+  it("滚动不会混进鼠标点击", () =>
+    expect(classify({ a: 10, m_left: 2, m_scroll_up: 8 })).toEqual({
+      keys: 10,
+      clicks: 2,
+      scrolls: 8,
+      total: 20,
+    }));
+  it("零基期不编造增长百分比", () => expect(delta(100, 0)).toBeNull());
+  it("日期跨月跨年正确", () => {
+    expect(shiftDate("2026-01-01", -1)).toBe("2025-12-31");
+    expect(shiftDate("2024-03-01", -1)).toBe("2024-02-29");
+  });
+  it("比较等长且日总量一致", () => {
+    const r = demoReport("2026-11-22", "2026-11-28");
+    expect(r.previous_start).toBe("2026-11-15");
+    expect(r.current.daily.length).toBe(7);
+    expect(r.current.daily.reduce((s, d) => s + d.total, 0)).toBe(
+      r.current.totals.total,
+    );
+  });
+  it("导出保留 CSV BOM 与键位", () => {
+    const csv = reportCSV(demoReport("2026-11-28", "2026-11-28"));
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toContain('"space"');
+  });
+  it("应用洞察保留输入占比、活跃占比与强度", () => {
+    const period = demoReport("2026-11-22", "2026-11-28").current;
+    const insights = appInsights(period);
+    expect(insights[0].app).toBe("code.exe");
+    expect(insights.reduce((sum, app) => sum + app.share, 0)).toBeCloseTo(100);
+    expect(insights.every((app) => app.inputs_per_minute >= 0)).toBe(true);
+    expect(topShare(insights.map((app) => app.total), 3)).toBeCloseTo(88, 1);
+  });
+  it("会话按活跃时长分桶并按开始小时聚合", () => {
+    const sessions = [
+      { start: "2026-11-28T09:00:00", end: "2026-11-28T09:03:00", keys: 10, clicks: 2, active_seconds: 180 },
+      { start: "2026-11-28T16:00:00", end: "2026-11-28T16:10:00", keys: 20, clicks: 4, active_seconds: 600 },
+      { start: "2026-11-28T16:30:00", end: "2026-11-28T17:00:00", keys: 30, clicks: 6, active_seconds: 1500 },
+    ];
+    expect(sessionBuckets(sessions).map((bucket) => bucket.count)).toEqual([1, 0, 1, 1]);
+    const hours = sessionHours(sessions);
+    expect(hours[9].count).toBe(1);
+    expect(hours[16]).toMatchObject({ count: 2, inputs: 60 });
+  });
+  it("键位热力使用多段彩色映射", () => {
+    expect(heatRgb(0, 100)).toBe("88 152 200");
+    expect(heatRgb(100, 100)).toBe("148 104 201");
+    expect(heatRgb(50, 100)).not.toBe(heatRgb(100, 100));
+  });
+});

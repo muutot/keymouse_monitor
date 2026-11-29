@@ -1,0 +1,353 @@
+import type {
+  Report,
+  Period,
+  Totals,
+  Point,
+  AppStat,
+  Session,
+} from "./types";
+// Constructing Intl.NumberFormat is expensive and `number` is called hundreds
+// of times per render; a single cached formatter is safe (it is immutable).
+const numberFormatter = new Intl.NumberFormat("zh-CN");
+export const number = (n: number) => numberFormatter.format(Math.round(n));
+export const dateKey = (d: Date) =>
+  [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, "0"),
+    String(d.getDate()).padStart(2, "0"),
+  ].join("-");
+export const shiftDate = (date: string, days: number) => {
+  const d = new Date(date + "T12:00:00");
+  d.setDate(d.getDate() + days);
+  return dateKey(d);
+};
+export const duration = (s: number) =>
+  s >= 3600
+    ? (s / 3600).toFixed(1) + " 小时"
+    : s >= 60
+      ? Math.round(s / 60) + " 分钟"
+      : Math.round(s) + " 秒";
+export const delta = (now: number, prev: number) =>
+  prev === 0 ? null : ((now - prev) / prev) * 100;
+export const appName = (a: string) =>
+  a
+    .replace(/.exe$/i, "")
+    .replace(/^code$/i, "Visual Studio Code")
+    .replace(/^msedge$/i, "Microsoft Edge")
+    .replace(/^chrome$/i, "Google Chrome")
+    .replace(/^keymouse-desktop$/i, "Keymouse");
+export const classify = (counts: Record<string, number>): Totals =>
+  Object.entries(counts).reduce(
+    (t, [k, v]) => {
+      t[
+        k.startsWith("m_scroll_")
+          ? "scrolls"
+          : k.startsWith("m_")
+            ? "clicks"
+            : "keys"
+      ] += v;
+      t.total += v;
+      return t;
+    },
+    { keys: 0, clicks: 0, scrolls: 0, total: 0 },
+  );
+export const keyboardEntries = (counts: Record<string, number>) =>
+  Object.entries(counts)
+    .filter(([k]) => !k.startsWith("m_"))
+    .sort((a, b) => b[1] - a[1]);
+
+const HEAT_STOPS = [
+  { at: 0, rgb: [88, 152, 200] },
+  { at: 0.28, rgb: [76, 174, 146] },
+  { at: 0.55, rgb: [195, 155, 62] },
+  { at: 0.78, rgb: [207, 117, 95] },
+  { at: 1, rgb: [148, 104, 201] },
+] as const;
+
+export function heatRgb(value: number, max: number) {
+  const t = max > 0 ? Math.pow(Math.min(value / max, 1), 0.55) : 0;
+  const upperIndex = Math.max(
+    1,
+    HEAT_STOPS.findIndex((stop) => t <= stop.at),
+  );
+  const lower = HEAT_STOPS[upperIndex - 1];
+  const upper = HEAT_STOPS[upperIndex] ?? HEAT_STOPS.at(-1)!;
+  const span = upper.at - lower.at || 1;
+  const amount = Math.min(1, Math.max(0, (t - lower.at) / span));
+  const rgb = lower.rgb.map((channel, index) =>
+    Math.round(channel + (upper.rgb[index] - channel) * amount),
+  );
+  return rgb.join(" ");
+}
+
+export type AppInsight = AppStat & {
+  scrolls: number;
+  active_seconds: number;
+  share: number;
+  active_share: number;
+  inputs_per_minute: number;
+};
+
+export function appInsights(period: Period): AppInsight[] {
+  const activity = new Map(period.activity.apps.map((app) => [app.app, app]));
+  const inputTotal = period.apps.reduce((sum, app) => sum + app.total, 0);
+  const activeTotal = period.activity.apps.reduce(
+    (sum, app) => sum + app.active_seconds,
+    0,
+  );
+  return period.apps
+    .map((app) => {
+      const detail = activity.get(app.app);
+      const activeSeconds = detail?.active_seconds ?? 0;
+      return {
+        ...app,
+        scrolls: detail?.scrolls ?? 0,
+        active_seconds: activeSeconds,
+        share: inputTotal ? (app.total / inputTotal) * 100 : 0,
+        active_share: activeTotal
+          ? (activeSeconds / activeTotal) * 100
+          : 0,
+        inputs_per_minute: activeSeconds
+          ? ((app.keys + app.clicks + (detail?.scrolls ?? 0)) / activeSeconds) *
+            60
+          : 0,
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+}
+
+export function topShare(values: number[], top = 3) {
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (!total) return 0;
+  const selected = values
+    .slice()
+    .sort((a, b) => b - a)
+    .slice(0, top)
+    .reduce((sum, value) => sum + value, 0);
+  return (selected / total) * 100;
+}
+
+export type SessionBucket = {
+  label: string;
+  count: number;
+  share: number;
+  active_seconds: number;
+  inputs: number;
+};
+
+export function sessionBuckets(sessions: Session[]): SessionBucket[] {
+  const defs = [
+    { label: "< 5 分钟", min: 0, max: 300 },
+    { label: "5–10 分钟", min: 300, max: 600 },
+    { label: "10–20 分钟", min: 600, max: 1200 },
+    { label: "20 分钟以上", min: 1200, max: Infinity },
+  ];
+  return defs.map(({ label, min, max }) => {
+    const selected = sessions.filter(
+      (session) =>
+        session.active_seconds >= min && session.active_seconds < max,
+    );
+    return {
+      label,
+      count: selected.length,
+      share: sessions.length ? (selected.length / sessions.length) * 100 : 0,
+      active_seconds: selected.reduce(
+        (sum, session) => sum + session.active_seconds,
+        0,
+      ),
+      inputs: selected.reduce(
+        (sum, session) => sum + session.keys + session.clicks,
+        0,
+      ),
+    };
+  });
+}
+
+export function sessionHours(sessions: Session[]) {
+  const bins = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: String(hour).padStart(2, "0"),
+    count: 0,
+    inputs: 0,
+  }));
+  sessions.forEach((session) => {
+    const bin = bins[new Date(session.start).getHours()];
+    if (!bin) return;
+    bin.count += 1;
+    bin.inputs += session.keys + session.clicks;
+  });
+  return bins;
+}
+
+export function reportCSV(r: Report) {
+  const lines = [
+    ["date", "total_inputs"],
+    ...r.current.daily.map((d) => [d.date, d.total]),
+    [],
+    ["key", "count"],
+    ...Object.entries(r.current.counts).sort((a, b) => b[1] - a[1]),
+  ];
+  return (
+    "\uFEFF" +
+    lines
+      .map((row) =>
+        row.map((v) => '"' + String(v).replaceAll('"', '""') + '"').join(","),
+      )
+      .join("\r\n")
+  );
+}
+// Explicit opt-in preview fixture. No global input capture happens in a browser.
+function demoPeriod(start: string, end: string): Period {
+  const counts: Record<string, number> = {};
+  const daily: Period["daily"] = [];
+  const hourly: Point[] = Array.from({ length: 24 }, (_, h) => ({
+    label: String(h).padStart(2, "0") + ":00",
+    keys: 0,
+    clicks: 0,
+    scrolls: 0,
+    active_seconds: 0,
+  }));
+  const appDefs = [
+    ["code.exe", 0.43],
+    ["chrome.exe", 0.27],
+    ["WindowsTerminal.exe", 0.18],
+    ["Figma.exe", 0.08],
+    ["explorer.exe", 0.04],
+  ] as const;
+  let total = 0;
+  for (let date = start; date <= end; date = shiftDate(date, 1)) {
+    const seed = new Date(date + "T12:00:00").getDate();
+    const n = Math.round(4800 + Math.sin(seed * 1.8) * 1800 + seed * 31);
+    daily.push({ date, total: n });
+    total += n;
+  }
+  const keyTotal = Math.round(total * 0.79),
+    clicks = Math.round(total * 0.17);
+  const keys = [
+    "space",
+    "e",
+    "a",
+    "s",
+    "enter",
+    "backspace",
+    "t",
+    "ctrl_l",
+    "r",
+    "o",
+    "i",
+    "n",
+    "d",
+    "l",
+    "c",
+    "tab",
+    "shift_l",
+    "h",
+    "u",
+    "m",
+    "p",
+    "f",
+    "g",
+    "w",
+    "b",
+    "y",
+    "v",
+    "k",
+    "x",
+    "j",
+    "q",
+    "z",
+  ];
+  const weights = keys.map((_, i) => Math.pow(0.91, i));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  keys.forEach(
+    (k, i) => (counts[k] = Math.floor((keyTotal * weights[i]) / sum)),
+  );
+  counts.space += keyTotal - Object.values(counts).reduce((a, b) => a + b, 0);
+  counts.m_left = Math.round(clicks * 0.82);
+  counts.m_right = clicks - counts.m_left;
+  counts.m_scroll_down = total - keyTotal - clicks;
+  const curve = [
+    0, 0, 0, 0, 0, 0, 0, 30, 160, 470, 740, 650, 230, 450, 690, 970, 620, 490,
+    280, 140, 80, 20, 0, 0,
+  ];
+  const curveSum = curve.reduce((a, b) => a + b, 0);
+  hourly.forEach((p, h) => {
+    p.keys = Math.round((keyTotal * curve[h]) / curveSum);
+    p.clicks = Math.round((clicks * curve[h]) / curveSum);
+    p.scrolls = Math.round((counts.m_scroll_down * curve[h]) / curveSum);
+    p.active_seconds = Math.round((daily.length * 1800 * curve[h]) / curveSum);
+  });
+  const apps: AppStat[] = appDefs.map(([app, weight]) => ({
+    app,
+    keys: Math.round(keyTotal * weight),
+    clicks: Math.round(clicks * weight),
+    total: Math.round((keyTotal + clicks) * weight),
+  }));
+  const seconds = hourly.reduce((s, h) => s + h.active_seconds, 0);
+  return {
+    totals: classify(counts),
+    counts,
+    daily,
+    apps,
+    peak_kps: 12,
+    peak_cps: 6,
+    active_days: daily.length,
+    activity: {
+      hourly,
+      daily: daily.map((d) => ({
+        label: d.date,
+        keys: Math.round(d.total * 0.79),
+        clicks: Math.round(d.total * 0.17),
+        scrolls: Math.round(d.total * 0.04),
+        active_seconds: 1800,
+      })),
+      apps: apps.map((a) => ({
+        ...a,
+        active_seconds: Math.round((seconds * a.total) / (keyTotal + clicks)),
+        scrolls: 0,
+      })),
+      active_seconds: seconds,
+      active_minutes: daily.length * 126,
+      keys_per_active_minute: keyTotal / (daily.length * 126),
+      sessions: Array.from(
+        { length: Math.min(daily.length * 3, 30) },
+        (_, i) => ({
+          start:
+            end +
+            "T" +
+            String(16 - (i % 3) * 3).padStart(2, "0") +
+            ":05:00+08:00",
+          end:
+            end +
+            "T" +
+            String(17 - (i % 3) * 3).padStart(2, "0") +
+            ":12:00+08:00",
+          keys: Math.round(keyTotal / (daily.length * 3)),
+          clicks: Math.round(clicks / (daily.length * 3)),
+          active_seconds: 600,
+        }),
+      ),
+      session_count: daily.length * 3,
+      longest_session_seconds: 680,
+      coverage_start: shiftDate(end, -90),
+    },
+  };
+}
+export function demoReport(start: string, end: string): Report {
+  const days =
+    Math.round(
+      (new Date(end + "T12:00:00").getTime() -
+        new Date(start + "T12:00:00").getTime()) /
+        86400000,
+    ) + 1;
+  const previous_start = shiftDate(start, -days),
+    previous_end = shiftDate(start, -1);
+  return {
+    start,
+    end,
+    previous_start,
+    previous_end,
+    current: demoPeriod(start, end),
+    previous: demoPeriod(previous_start, previous_end),
+  };
+}

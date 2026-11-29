@@ -1,0 +1,992 @@
+import { useLiveKeyCounts } from "./useLiveKeyCounts";
+import type { LiveCountSnapshot } from "./types";
+import { useKeyFeedback } from "./useKeyFeedback";
+import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  LineChart,
+  Line,
+} from "recharts";
+import {
+  ArrowUpRight,
+  ArrowDownRight,
+  Minus,
+  Keyboard,
+  Mouse,
+  Clock3,
+  Activity,
+  ChevronRight,
+  Info,
+} from "lucide-react";
+import type { Period, Report } from "./types";
+import {
+  number,
+  delta,
+  duration,
+  keyboardEntries,
+  appName,
+  heatRgb,
+} from "./lib";
+import type { AppInsight, SessionBucket } from "./lib";
+export function Panel({
+  title,
+  eyebrow,
+  action,
+  children,
+  className = "",
+}: {
+  title: string;
+  eyebrow?: string;
+  action?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={"panel " + className}>
+      <div className="panel-heading">
+        <div>
+          {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+          <h2>{title}</h2>
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+export function Change({
+  value,
+  previous,
+}: {
+  value: number;
+  previous: number;
+}) {
+  const d = delta(value, previous);
+  return (
+    <span
+      className={
+        "change " + (d === null ? "neutral" : d >= 0 ? "positive" : "negative")
+      }
+    >
+      {d === null ? (
+        <Minus size={12} />
+      ) : d >= 0 ? (
+        <ArrowUpRight size={12} />
+      ) : (
+        <ArrowDownRight size={12} />
+      )}{" "}
+      {d === null ? "无可比数据" : Math.abs(d).toFixed(1) + "%"}
+      <span className="change-caption">较上一时段</span>
+    </span>
+  );
+}
+export function Metrics({ report }: { report: Report }) {
+  const a = report.current,
+    b = report.previous;
+  const items = [
+    {
+      label: "键盘输入",
+      value: number(a.totals.keys),
+      unit: "次",
+      previous: b.totals.keys,
+      raw: a.totals.keys,
+      icon: Keyboard,
+      color: "gold",
+      foot: "按键释放计数 · 不记录文字内容",
+    },
+    {
+      label: "鼠标点击",
+      value: number(a.totals.clicks),
+      unit: "次",
+      previous: b.totals.clicks,
+      raw: a.totals.clicks,
+      icon: Mouse,
+      color: "blue",
+      foot: "独立计算 · 不包含滚轮事件",
+    },
+    {
+      label: "输入活跃时长",
+      value: duration(a.activity.active_seconds).split(" ")[0],
+      unit: duration(a.activity.active_seconds).split(" ")[1],
+      previous: b.activity.active_seconds,
+      raw: a.activity.active_seconds,
+      icon: Clock3,
+      color: "mint",
+      foot: "仅累加有输入的秒 · 非使用时长",
+    },
+    {
+      label: "峰值输入速率",
+      value: number(a.peak_kps),
+      unit: "键/秒",
+      previous: b.peak_kps,
+      raw: a.peak_kps,
+      icon: Activity,
+      color: "silver",
+      foot: "1 秒窗口峰值 · 不是打字 WPM",
+    },
+  ];
+  return (
+    <div className="metrics">
+      {items.map((m) => (
+        <article className={"metric " + m.color} key={m.label}>
+          <div className="metric-top">
+            <span>{m.label}</span>
+            <span className="metric-icon">
+              <m.icon size={17} />
+            </span>
+          </div>
+          <div className="metric-number">
+            {m.value}
+            <small>{m.unit}</small>
+          </div>
+          <Change value={m.raw} previous={m.previous} />
+          <p>{m.foot}</p>
+        </article>
+      ))}
+    </div>
+  );
+}
+function TrendChartImpl({
+  report,
+  daily = false,
+}: {
+  report: Report;
+  daily?: boolean;
+}) {
+  const id = useId().replaceAll(":", "");
+  const data: {
+    label: string;
+    current?: number;
+    previous?: number;
+    keys?: number;
+    clicks?: number;
+  }[] = daily
+    ? report.current.daily.map((d, i) => ({
+        label: d.date.slice(5).replace("-", "/"),
+        current: d.total,
+        previous: report.previous.daily[i]?.total ?? 0,
+      }))
+    : report.current.activity.hourly.map((p) => ({
+        label: p.label,
+        keys: p.keys,
+        clicks: p.clicks,
+      }));
+  return (
+    <>
+      <div
+        className="chart"
+        role="img"
+        aria-label={
+          daily
+            ? "每日输入趋势，与前一等长时段比较"
+            : "24 小时键盘与鼠标活动分布"
+        }
+      >
+        <ResponsiveContainer width="100%" height="100%">
+          {daily ? (
+            <LineChart
+              data={data}
+              margin={{ top: 12, right: 10, bottom: 2, left: -20 }}
+            >
+              <CartesianGrid stroke="var(--grid)" vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: "var(--muted)", fontSize: 12 }}
+                axisLine={false}
+                tickLine={false}
+                minTickGap={30}
+              />
+              <YAxis
+                tick={{ fill: "var(--muted)", fontSize: 12 }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(n) => (n >= 1000 ? n / 1000 + "k" : n)}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: "var(--tooltip)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 14,
+                  color: "var(--text)",
+                }}
+              />
+              <Line
+                name="本时段"
+                type="monotone"
+                dataKey="current"
+                stroke="var(--gold)"
+                strokeWidth={2.5}
+                dot={false}
+                activeDot={{ r: 5 }}
+                isAnimationActive={false}
+              />
+              <Line
+                name="上一时段"
+                type="monotone"
+                dataKey="previous"
+                stroke="var(--accent-lavender)"
+                strokeWidth={1.5}
+                strokeDasharray="5 5"
+                dot={false}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          ) : (
+            <AreaChart
+              data={data}
+              margin={{ top: 12, right: 10, bottom: 2, left: -20 }}
+            >
+              <defs>
+                <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+                  <stop
+                    offset="0%"
+                    stopColor="var(--gold)"
+                    stopOpacity={0.22}
+                  />
+                  <stop offset="100%" stopColor="var(--gold)" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid stroke="var(--grid)" vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fill: "var(--muted)", fontSize: 12 }}
+                axisLine={false}
+                tickLine={false}
+                interval={3}
+              />
+              <YAxis
+                tick={{ fill: "var(--muted)", fontSize: 12 }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(n) => (n >= 1000 ? n / 1000 + "k" : n)}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: "var(--tooltip)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 14,
+                  color: "var(--text)",
+                }}
+              />
+              <Area
+                name="键盘输入"
+                type="monotone"
+                dataKey="keys"
+                stroke="var(--gold)"
+                strokeWidth={2.5}
+                fill={"url(#" + id + ")"}
+                isAnimationActive={false}
+              />
+              <Area
+                name="鼠标点击"
+                type="monotone"
+                dataKey="clicks"
+                stroke="var(--mint)"
+                strokeWidth={1.6}
+                fill="transparent"
+                isAnimationActive={false}
+              />
+            </AreaChart>
+          )}
+        </ResponsiveContainer>
+      </div>
+      <div className="chart-legend">
+        <span>
+          <i className="gold-dot" />
+          {daily ? "本时段" : "键盘输入"}
+        </span>
+        <span>
+          <i className={daily ? "gray-dot" : "mint-dot"} />
+          {daily ? "上一时段" : "鼠标点击"}
+        </span>
+        <small>
+          {daily ? "等长时段 · 按相对日序比较" : "本时段按本机小时汇总"}
+        </small>
+      </div>
+    </>
+  );
+}
+// Recharts recomputes layout and scales on every render; the report object is
+// stable between data changes, so skip all of that on unrelated state ticks.
+export const TrendChart = memo(TrendChartImpl);
+type KeyboardKeyDef = {
+  key: string;
+  label: string;
+  size?: number;
+  area?: string;
+};
+const keyboardRows: KeyboardKeyDef[][] = [
+  [
+    { key: String.fromCharCode(96), label: "~" },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      key: String((i + 1) % 10),
+      label: String((i + 1) % 10),
+    })),
+    { key: "-", label: "−" },
+    { key: "=", label: "=" },
+    { key: "backspace", label: "⌫", size: 1.8 },
+  ],
+  [
+    { key: "tab", label: "Tab", size: 1.5 },
+    ...Array.from("qwertyuiop", (k) => ({
+      key: k,
+      label: k.toUpperCase(),
+    })),
+    { key: "[", label: "[" },
+    { key: "]", label: "]" },
+    { key: "backslash", label: "\\", size: 1.3 },
+  ],
+  [
+    { key: "caps_lock", label: "Caps", size: 1.8 },
+    ...Array.from("asdfghjkl", (k) => ({
+      key: k,
+      label: k.toUpperCase(),
+    })),
+    { key: ";", label: ";" },
+    { key: "'", label: "'" },
+    { key: "enter", label: "Enter", size: 2.1 },
+  ],
+  [
+    { key: "shift_l", label: "Shift", size: 2.2 },
+    ...Array.from("zxcvbnm", (k) => ({
+      key: k,
+      label: k.toUpperCase(),
+    })),
+    { key: ",", label: "," },
+    { key: ".", label: "." },
+    { key: "/", label: "/" },
+    { key: "shift_r", label: "Shift", size: 2.7 },
+  ],
+  [
+    { key: "ctrl_l", label: "Ctrl", size: 1.4 },
+    { key: "meta", label: "Win", size: 1.2 },
+    { key: "alt_l", label: "Alt", size: 1.2 },
+    { key: "space", label: "Space", size: 5.0 },
+    { key: "alt_r", label: "Alt", size: 1.2 },
+    { key: "meta_r", label: "Win", size: 1.2 },
+    { key: "menu", label: "Menu", size: 1.2 },
+    { key: "ctrl_r", label: "Ctrl", size: 1.4 },
+  ],
+];
+const functionKeys: KeyboardKeyDef[] = [
+  { key: "esc", label: "Esc" },
+  ...Array.from({ length: 12 }, (_, i) => ({
+    key: "f" + (i + 1),
+    label: "F" + (i + 1),
+  })),
+];
+const systemKeys: KeyboardKeyDef[] = [
+  { key: "print_screen", label: "PrtSc" },
+  { key: "scroll_lock", label: "Scroll" },
+  { key: "pause", label: "Pause" },
+];
+const navKeys: KeyboardKeyDef[] = [
+  { key: "insert", label: "Ins", area: "1 / 1" },
+  { key: "home", label: "Home", area: "1 / 2" },
+  { key: "page_up", label: "PgUp", area: "1 / 3" },
+  { key: "delete", label: "Del", area: "2 / 1" },
+  { key: "end", label: "End", area: "2 / 2" },
+  { key: "page_down", label: "PgDn", area: "2 / 3" },
+];
+const arrowKeys: KeyboardKeyDef[] = [
+  { key: "up", label: "↑", area: "1 / 2" },
+  { key: "left", label: "←", area: "2 / 1" },
+  { key: "down", label: "↓", area: "2 / 2" },
+  { key: "right", label: "→", area: "2 / 3" },
+];
+const functionZoneKeys: KeyboardKeyDef[] = [
+  ...systemKeys.map((item, i) => ({ ...item, area: `1 / ${i + 1}` })),
+  ...navKeys.map((item, i) => ({
+    ...item,
+    area: `${Math.floor(i / 3) + 2} / ${(i % 3) + 1}`,
+  })),
+  { ...arrowKeys[0], area: "4 / 2" },
+  ...arrowKeys.slice(1).map((item, i) => ({
+    ...item,
+    area: `5 / ${i + 1}`,
+  })),
+];
+const numpadKeys: KeyboardKeyDef[] = [
+  { key: "numpad_lock", label: "Num", area: "1 / 1" },
+  { key: "numpad_divide", label: "/", area: "1 / 2" },
+  { key: "numpad_multiply", label: "×", area: "1 / 3" },
+  { key: "numpad_subtract", label: "−", area: "1 / 4" },
+  { key: "numpad7", label: "7", area: "2 / 1" },
+  { key: "numpad8", label: "8", area: "2 / 2" },
+  { key: "numpad9", label: "9", area: "2 / 3" },
+  { key: "numpad_add", label: "+", area: "2 / 4 / 4 / 5" },
+  { key: "numpad4", label: "4", area: "3 / 1" },
+  { key: "numpad5", label: "5", area: "3 / 2" },
+  { key: "numpad6", label: "6", area: "3 / 3" },
+  { key: "numpad1", label: "1", area: "4 / 1" },
+  { key: "numpad2", label: "2", area: "4 / 2" },
+  { key: "numpad3", label: "3", area: "4 / 3" },
+  { key: "numpad_enter", label: "Enter", area: "4 / 4 / 6 / 5" },
+  { key: "numpad0", label: "0", area: "5 / 1 / 6 / 3" },
+  { key: "numpad_decimal", label: ".", area: "5 / 3" },
+];
+const mouseZones = [
+  { key: "m_left", label: "左键", className: "mouse-left" },
+  { key: "m_right", label: "右键", className: "mouse-right" },
+  { key: "m_middle", label: "中键", className: "mouse-middle" },
+  { key: "m_x1", label: "左前侧键", className: "mouse-side-one" },
+  { key: "m_x2", label: "左后侧键", className: "mouse-side-two" },
+  { key: "m_unknown_3", label: "右前侧键", className: "mouse-right-side-one" },
+  { key: "m_unknown_4", label: "右后侧键", className: "mouse-right-side-two" },
+  { key: "m_scroll_up", label: "滚轮↑", className: "mouse-scroll-up" },
+  { key: "m_scroll_down", label: "滚轮↓", className: "mouse-scroll-down" },
+  { key: "m_scroll_left", label: "滚轮←", className: "mouse-scroll-left" },
+  { key: "m_scroll_right", label: "滚轮→", className: "mouse-scroll-right" },
+];
+const mouseCompactLabels: Record<string, string> = {
+  m_left: "左键",
+  m_right: "右键",
+  m_middle: "中键",
+  m_x1: "侧1",
+  m_x2: "侧2",
+  m_unknown_3: "右前",
+  m_unknown_4: "右后",
+  m_scroll_up: "滚↑",
+  m_scroll_down: "滚↓",
+  m_scroll_left: "滚←",
+  m_scroll_right: "滚→",
+};
+function KeyboardMapImpl({
+  counts,
+  liveCounts,
+  liveStart = "",
+  liveEnd = "",
+  compact = false,
+  mainOnly = false,
+  hideFunctionRow = false,
+  showMouseButtons = false,
+  animateInput = true,
+  formatCount = number,
+}: {
+  counts: Record<string, number>;
+  liveCounts?: LiveCountSnapshot;
+  liveStart?: string;
+  liveEnd?: string;
+  compact?: boolean;
+  mainOnly?: boolean;
+  hideFunctionRow?: boolean;
+  showMouseButtons?: boolean;
+  animateInput?: boolean;
+  formatCount?: (count: number) => string;
+}) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const legendRef = useRef<HTMLDivElement>(null);
+  useLiveKeyCounts(
+    stageRef,
+    legendRef,
+    counts,
+    liveCounts,
+    liveStart,
+    liveEnd,
+    formatCount,
+  );
+  const pulse = useKeyFeedback(stageRef, animateInput);
+  const top = keyboardEntries(counts);
+  const max = top[0]?.[1] ?? 0;
+  const mouseMax = Math.max(
+    ...mouseZones.map((zone) => counts[zone.key] ?? 0),
+    1,
+  );
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const stage = stageRef.current;
+    if (!frame || !stage) return;
+    const designWidth = 826;
+    const resize = () => {
+      const available = frame.clientWidth;
+      if (!available) return;
+      const scale = available / designWidth;
+      stage.style.setProperty("--keyboard-scale", String(scale));
+      stage.style.width = designWidth + "px";
+      stage.style.transform = "scale(" + scale + ")";
+      frame.style.height = stage.offsetHeight * scale + "px";
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(frame);
+    observer.observe(stage);
+    resize();
+    return () => observer.disconnect();
+  }, [compact, mainOnly, hideFunctionRow, showMouseButtons]);
+  const renderKey = (item: KeyboardKeyDef, gridded = false) => {
+    const n = counts[item.key] ?? 0;
+    return (
+      <button
+        key={item.key}
+        data-input-key={item.key}
+        data-input-label={item.label}
+        className={"key " + (selected === item.key ? "selected" : "")}
+        style={
+          {
+            flex: gridded ? undefined : (item.size ?? 1),
+            gridArea: item.area,
+            "--heat": max ? Math.sqrt(n / max) : 0,
+            "--heat-rgb": heatRgb(n, max),
+          } as CSSProperties
+        }
+        title={item.label + " · " + number(n) + " 次"}
+        onClick={() => {
+          setSelected(item.key);
+          pulse(item.key);
+        }}
+        aria-label={item.label + " 键，" + number(n) + " 次"}
+      >
+        <span>{item.label}</span>
+        {!compact && (
+          <small data-live-count={item.key} data-zero-dash="true">
+            {n ? formatCount(n) : "—"}
+          </small>
+        )}
+      </button>
+    );
+  };
+  return (
+    <>
+      <div className="keyboard-scroll">
+        <div className="keyboard-frame" ref={frameRef}>
+          <div
+            className={"heatmap-system" + (compact ? " compact" : "")}
+            ref={stageRef}
+          >
+            <div className="heatmap-zone heatmap-top-zone">
+              <section className="keyboard-section keyboard-main-area">
+                <span className="keyboard-section-label">
+                  {hideFunctionRow ? "主键盘区" : "主键区 · Esc / F 区"}
+                </span>
+                {showMouseButtons && (
+                  <div
+                    className="keyboard-mouse-panel"
+                    aria-label="鼠标输入频次"
+                  >
+                    <div className="keyboard-mouse-row">
+                      {mouseZones.map((zone) => {
+                        const n = counts[zone.key] ?? 0;
+                        return (
+                          <div
+                            className="keyboard-mouse-key"
+                            key={zone.key}
+                            data-input-key={zone.key}
+                            data-input-label={zone.label}
+                            style={
+                              {
+                                "--heat": Math.sqrt(n / mouseMax),
+                                "--heat-rgb": heatRgb(n, mouseMax),
+                              } as CSSProperties
+                            }
+                            title={zone.label + " · " + number(n) + " 次"}
+                          >
+                            <span>
+                              {mouseCompactLabels[zone.key] ?? zone.label}
+                            </span>
+                            <b data-live-count={zone.key}>{formatCount(n)}</b>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="keyboard-map">
+                  {!hideFunctionRow && (
+                    <div className="key-row function-key-row">
+                      {functionKeys.map((item) => renderKey(item))}
+                    </div>
+                  )}
+                  {keyboardRows.map((row, i) => (
+                    <div className="key-row" key={i}>
+                      {row.map((item) => renderKey(item))}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+            {!mainOnly && (
+              <div className="heatmap-zone heatmap-bottom-zone">
+                <div className="control-stack">
+                  <span className="keyboard-section-label function-zone-label">
+                    功能区
+                  </span>
+                  <div className="function-zone-grid">
+                    {functionZoneKeys.map((item) => renderKey(item, true))}
+                  </div>
+                </div>
+                <section className="keyboard-cluster numpad-cluster numpad-panel">
+                  <span className="keyboard-section-label">数字小键盘</span>
+                  <div className="key-grid numpad-grid">
+                    {numpadKeys.map((item) => renderKey(item, true))}
+                  </div>
+                </section>
+                <section className="mouse-cluster mouse-panel">
+                  <span className="keyboard-section-label">鼠标热区</span>
+                  <div className="mouse-device-layout">
+                    <div
+                      className="mouse-device"
+                      aria-label="鼠标按键与滚动热区"
+                    >
+                      {mouseZones.map((zone) => {
+                        const n = counts[zone.key] ?? 0;
+                        return (
+                          <div
+                            key={zone.key}
+                            data-input-key={zone.key}
+                            data-input-label={zone.label}
+                            className={"mouse-zone " + zone.className}
+                            style={
+                              {
+                                "--heat": Math.sqrt(n / mouseMax),
+                                "--heat-rgb": heatRgb(n, mouseMax),
+                              } as CSSProperties
+                            }
+                            title={zone.label + " · " + number(n) + " 次"}
+                          >
+                            <span>{zone.label}</span>
+                            <b data-live-count={zone.key}>{formatCount(n)}</b>
+                          </div>
+                        );
+                      })}
+                      <span className="mouse-wheel" />
+                    </div>
+                  </div>
+                </section>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="heat-legend" ref={legendRef}>
+        <span>
+          {selected ? (
+            <>
+              <b>{selected.replaceAll("_", " ")}</b> ·{" "}
+              <span data-live-count={selected}>
+                {formatCount(counts[selected] ?? 0)}
+              </span>{" "}
+              次
+            </>
+          ) : (
+            "点击键位查看计数"
+          )}
+        </span>
+        <span>
+          低 <i /> 高
+        </span>
+      </div>
+    </>
+  );
+}
+// ~100 keys recompute heat colors and sort on every render; skip that work
+// while the underlying counts object is unchanged (parent re-renders on every
+// status tick even when the report is identical).
+export const KeyboardMap = memo(KeyboardMapImpl);
+function KeyRankingImpl({
+  counts,
+  limit = 10,
+  search = "",
+}: {
+  counts: Record<string, number>;
+  limit?: number;
+  search?: string;
+}) {
+  const all = keyboardEntries(counts);
+  const filtered = search
+    ? all.filter(([key]) => key.toLowerCase().includes(search.toLowerCase()))
+    : all;
+  const shown = filtered.slice(0, limit);
+  const total = all.reduce((sum, [, value]) => sum + value, 0);
+  const max = shown[0]?.[1] ?? 1;
+  if (!shown.length) return <Empty text="没有匹配的键位" />;
+  return (
+    <div
+      className="key-rank-grid"
+      style={{ "--rank-columns": Math.ceil(limit / 2) } as CSSProperties}
+    >
+      {shown.map(([key, value], i) => (
+        <div
+          className="key-rank-card"
+          key={key}
+          style={
+            {
+              "--heat": Math.sqrt(value / max),
+              "--heat-rgb": heatRgb(value, max),
+            } as CSSProperties
+          }
+          title={key + " · " + number(value) + " 次"}
+        >
+          <span className="rank-index">{i + 1}</span>
+          <kbd>
+            {key === "space"
+              ? "Space"
+              : key === "enter"
+                ? "Enter"
+                : key.startsWith("numpad")
+                  ? "Num " + key.slice(6)
+                  : key.toUpperCase()}
+          </kbd>
+          <b>{number(value)}</b>
+          <small>{total ? ((value / total) * 100).toFixed(1) : "0"}%</small>
+          <i />
+        </div>
+      ))}
+    </div>
+  );
+}
+export const KeyRanking = memo(KeyRankingImpl);
+export function AppList({
+  period,
+  limit = 5,
+}: {
+  period: Period;
+  limit?: number;
+}) {
+  const max = period.apps[0]?.total ?? 0;
+  return (
+    <div className="app-list">
+      {period.apps.length === 0 ? (
+        <Empty text="还没有应用活动记录" />
+      ) : (
+        period.apps.slice(0, limit).map((a, i) => (
+          <div className="app-row" key={a.app}>
+            <div className={"app-avatar app-" + (i % 5)}>
+              {appName(a.app).slice(0, 1).toUpperCase()}
+            </div>
+            <div className="app-detail">
+              <div>
+                <span>{appName(a.app)}</span>
+                <b>{number(a.total)}</b>
+              </div>
+              <div className="app-bar">
+                <i style={{ width: (max ? (a.total / max) * 100 : 0) + "%" }} />
+              </div>
+            </div>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+export function AppComposition({ apps }: { apps: AppInsight[] }) {
+  const shown = apps.slice(0, 6);
+  if (!shown.length) return <Empty text="还没有应用输入构成" />;
+  return (
+    <div className="app-composition-list">
+      {shown.map((app, index) => {
+        const total = app.keys + app.clicks + app.scrolls;
+        const keyShare = total ? (app.keys / total) * 100 : 0;
+        const clickShare = total ? (app.clicks / total) * 100 : 0;
+        return (
+          <div className="app-composition-row" key={app.app}>
+            <div className="app-rank-app">
+              <span className={"app-avatar app-" + (index % 5)}>
+                {appName(app.app).slice(0, 1).toUpperCase()}
+              </span>
+              <div>
+                <b>{appName(app.app)}</b>
+                <small>{number(total)} 次输入</small>
+              </div>
+            </div>
+            <div
+              className="app-stack-track"
+              aria-label={`${appName(app.app)} 输入构成`}
+              title={`键盘 ${number(app.keys)} · 点击 ${number(app.clicks)} · 滚动 ${number(app.scrolls)}`}
+            >
+              <i className="stack-keys" style={{ width: keyShare + "%" }} />
+              <i className="stack-clicks" style={{ width: clickShare + "%" }} />
+              <i
+                className="stack-scrolls"
+                style={{ width: 100 - keyShare - clickShare + "%" }}
+              />
+            </div>
+            <span className="app-stack-caption">
+              键 {keyShare.toFixed(0)}% · 点 {clickShare.toFixed(0)}%
+            </span>
+          </div>
+        );
+      })}
+      <div className="app-stack-legend">
+        <span>
+          <i className="stack-keys" />
+          键盘
+        </span>
+        <span>
+          <i className="stack-clicks" />
+          点击
+        </span>
+        <span>
+          <i className="stack-scrolls" />
+          滚动
+        </span>
+      </div>
+    </div>
+  );
+}
+
+export function AppIntensity({ apps }: { apps: AppInsight[] }) {
+  const shown = apps
+    .filter((app) => app.active_seconds > 0)
+    .slice()
+    .sort((a, b) => b.inputs_per_minute - a.inputs_per_minute)
+    .slice(0, 6);
+  const maxRate = Math.max(...shown.map((app) => app.inputs_per_minute), 1);
+  if (!shown.length)
+    return (
+      <Empty text="暂无活跃强度" detail="需要分钟级活动明细后才能计算。" />
+    );
+  return (
+    <div className="intensity-list">
+      {shown.map((app, index) => (
+        <div className="intensity-row" key={app.app}>
+          <div className="intensity-app">
+            <span className={"app-dot app-" + (index % 5)} />
+            <b>{appName(app.app)}</b>
+            <strong>{app.inputs_per_minute.toFixed(1)}</strong>
+            <small>次/活跃分钟</small>
+          </div>
+          <div className="intensity-bars">
+            <div title={`输入占比 ${app.share.toFixed(1)}%`}>
+              <i
+                className="intensity-input"
+                style={{ width: app.share + "%" }}
+              />
+            </div>
+            <div title={`活跃占比 ${app.active_share.toFixed(1)}%`}>
+              <i
+                className="intensity-active"
+                style={{ width: app.active_share + "%" }}
+              />
+            </div>
+          </div>
+          <div
+            className="intensity-rate"
+            style={
+              { "--rate": app.inputs_per_minute / maxRate } as CSSProperties
+            }
+          >
+            <i />
+            <span>{app.active_share.toFixed(1)}% 活跃</span>
+          </div>
+        </div>
+      ))}
+      <div className="intensity-legend">
+        <span>
+          <i className="intensity-input" />
+          输入占比
+        </span>
+        <span>
+          <i className="intensity-active" />
+          活跃占比
+        </span>
+      </div>
+    </div>
+  );
+}
+
+export function SessionDuration({ buckets }: { buckets: SessionBucket[] }) {
+  const max = Math.max(...buckets.map((bucket) => bucket.count), 1);
+  return (
+    <div className="session-duration-list">
+      {buckets.map((bucket) => (
+        <div className="session-duration-row" key={bucket.label}>
+          <div>
+            <span>{bucket.label}</span>
+            <b>{bucket.count} 段</b>
+          </div>
+          <div className="session-duration-track">
+            <i style={{ width: (bucket.count / max) * 100 + "%" }} />
+          </div>
+          <small>
+            {bucket.share.toFixed(0)}% · {duration(bucket.active_seconds)} 活跃
+          </small>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function SessionHours({
+  bins,
+}: {
+  bins: { hour: number; label: string; count: number; inputs: number }[];
+}) {
+  const max = Math.max(...bins.map((bin) => bin.count), 1);
+  return (
+    <div className="session-hours">
+      <div
+        className="session-hours-bars"
+        role="img"
+        aria-label="按开始小时统计的会话分布"
+      >
+        {bins.map((bin) => (
+          <div
+            className={"session-hour " + (bin.count ? "has-data" : "")}
+            key={bin.hour}
+            title={`${bin.label}:00 · ${bin.count} 段 · ${number(bin.inputs)} 次输入`}
+          >
+            <i
+              style={{
+                height:
+                  Math.max((bin.count / max) * 100, bin.count ? 8 : 2) + "%",
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="session-hour-axis">
+        {bins
+          .filter((bin) => bin.hour % 4 === 0)
+          .map((bin) => (
+            <span key={bin.hour}>{bin.label}</span>
+          ))}
+      </div>
+    </div>
+  );
+}
+export function Empty({
+  text = "这个时段还没有记录",
+  detail,
+}: {
+  text?: string;
+  detail?: string;
+}) {
+  return (
+    <div className="empty">
+      <Activity size={28} />
+      <p>{text}</p>
+      {detail && <small>{detail}</small>}
+    </div>
+  );
+}
+export function Note({ children }: { children: ReactNode }) {
+  return (
+    <div className="note">
+      <Info size={15} />
+      <span>{children}</span>
+    </div>
+  );
+}
+export function ViewLink({
+  onClick,
+  children,
+}: {
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button className="text-button" onClick={onClick}>
+      {children}
+      <ChevronRight size={14} />
+    </button>
+  );
+}

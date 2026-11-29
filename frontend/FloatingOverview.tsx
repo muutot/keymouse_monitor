@@ -1,0 +1,279 @@
+import {
+  Activity,
+  ArrowUpRight,
+  Clock3,
+  Keyboard,
+  Mouse,
+  X,
+} from "lucide-react";
+import { KeyboardMap, TrendChart } from "./components";
+import { appName, duration, keyboardEntries, number } from "./lib";
+import type { Report, Status } from "./types";
+import WindowDragRegion from "./WindowDragRegion";
+import { compactCount } from "./compactCount";
+
+type Props = {
+  animateInput?: boolean;
+  report: Report | null;
+  status: Status | null;
+  loading: boolean;
+  error: string;
+  demo: boolean;
+  rangePreset: number;
+  onRangeChange: (days: number) => void;
+  onClose: () => void;
+  onOpenMain: () => void;
+};
+
+export default function FloatingOverview({
+  animateInput = true,
+  report,
+  status,
+  loading,
+  error,
+  demo,
+  rangePreset,
+  onRangeChange,
+  onClose,
+  onOpenMain,
+}: Props) {
+  const current = report?.current;
+  const keyEntries = current ? keyboardEntries(current.counts) : [];
+  const topKeys = keyEntries.slice(0, 5);
+  const topApps = current?.apps.slice(0, 4) ?? [];
+  const appMax = topApps[0]?.total ?? 1;
+  const period = report
+    ? `${report.start.slice(5).replace("-", ".")} — ${report.end
+        .slice(5)
+        .replace("-", ".")}`
+    : "最近 7 天";
+  const stateLabel = demo
+    ? "演示数据"
+    : !status
+      ? "正在连接"
+      : status.capture_enabled === false
+        ? "验证模式 · 不采集"
+        : status.paused
+          ? "采集已暂停"
+          : "正在采集";
+  const metrics = current
+    ? [
+        {
+          label: "键盘输入",
+          value: number(current.totals.keys),
+          unit: "次",
+          icon: Keyboard,
+          tone: "blue",
+        },
+        {
+          label: "鼠标点击",
+          value: number(current.totals.clicks),
+          unit: "次",
+          icon: Mouse,
+          tone: "peach",
+        },
+        {
+          label: "输入活跃",
+          value: duration(current.activity.active_seconds).split(" ")[0],
+          unit: duration(current.activity.active_seconds).split(" ")[1],
+          icon: Clock3,
+          tone: "mint",
+        },
+        {
+          label: "峰值速率",
+          value: number(current.peak_kps),
+          unit: "键/秒",
+          icon: Activity,
+          tone: "lavender",
+        },
+      ]
+    : [];
+
+  return (
+    <WindowDragRegion className="floating-panel-stage">
+      <section
+        className="floating-panel"
+        data-window-drag-blank
+        aria-label="Keymouse 悬浮总览"
+      >
+        <div className="floating-top-row" data-window-drag-blank>
+          <div className="floating-top-title" data-window-drag-blank>
+            <img
+              className="floating-brand-mark-icon"
+              src="/static/svg/logo_monitor.svg"
+              alt=""
+            />
+            <h1>Keymouse</h1>
+          </div>
+          <div className="floating-range-switch" aria-label="统计时段">
+            {[1, 7, 30].map((days) => (
+              <button
+                key={days}
+                className={rangePreset === days ? "selected" : ""}
+                aria-pressed={rangePreset === days}
+                onClick={() => onRangeChange(days)}
+              >
+                {days === 1 ? "今天" : `近 ${days} 天`}
+              </button>
+            ))}
+          </div>
+          <span className="floating-period">{period}</span>
+          <div className="floating-panel-tools" data-window-drag-blank>
+            <span
+              className={
+                "floating-live-state " +
+                (!status || status.paused || status.capture_enabled === false
+                  ? "idle"
+                  : "")
+              }
+              title={stateLabel}
+            >
+              <i />
+              <span>{stateLabel}</span>
+            </span>
+            <button
+              className="floating-workbench-button"
+              aria-label="打开完整工作台"
+              title="打开完整工作台"
+              onClick={onOpenMain}
+            >
+              <span>完整工作台</span>
+              <ArrowUpRight size={12} />
+            </button>
+            <button
+              className="floating-icon-button"
+              aria-label="关闭悬浮总览"
+              title="关闭悬浮总览"
+              onClick={onClose}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="floating-panel-scroll" data-window-drag-blank>
+          {status?.capture_enabled === false && (
+            <div className="capture-mode-notice" role="status">
+              验证模式 · 未启动键鼠采集，显示的是示例统计。
+            </div>
+          )}
+          {error && <div className="floating-error">{error}</div>}
+          {loading && !report ? (
+            <div className="floating-loading">
+              <i />
+              <span>正在整理输入记录…</span>
+            </div>
+          ) : current ? (
+            <>
+              <div className="floating-metrics" data-window-drag-blank>
+                {metrics.map((metric) => (
+                  <article
+                    className={"floating-metric " + metric.tone}
+                    key={metric.label}
+                    title={`${metric.label}：${metric.value} ${metric.unit}`}
+                  >
+                    <span className="floating-metric-icon">
+                      <metric.icon size={14} />
+                    </span>
+                    <span>{metric.label}</span>
+                    <strong>
+                      {metric.value}
+                      <small>{metric.unit}</small>
+                    </strong>
+                  </article>
+                ))}
+              </div>
+
+              <section
+                className="floating-section floating-trend"
+                data-window-drag-blank
+              >
+                <div className="floating-section-title" data-window-drag-blank>
+                  <div>
+                    <span>ACTIVITY TREND</span>
+                    <h2>
+                      {rangePreset === 1 ? "今天输入节奏" : "近期输入趋势"}
+                    </h2>
+                  </div>
+                  <b>{number(current.totals.total)}</b>
+                </div>
+                <TrendChart report={report} daily={rangePreset !== 1} />
+              </section>
+
+              <section
+                className="floating-section floating-keymap-section"
+                data-window-drag-blank
+              >
+                <div className="floating-section-title floating-keymap-heading">
+                  <div>
+                    <span>KEY HEATMAP</span>
+                    <h2>键位热力</h2>
+                  </div>
+                  <div className="floating-keymap-top">
+                    {topKeys.slice(0, 3).map(([key, value]) => (
+                      <span key={key} title={`${key} · ${number(value)} 次`}>
+                        {key === "space"
+                          ? "Space"
+                          : key === "enter"
+                            ? "Enter"
+                            : key.toUpperCase()}{" "}
+                        <b>{compactCount(value)}</b>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <KeyboardMap
+                  counts={current.counts}
+                  liveCounts={current.live_counts}
+                  liveStart={report?.start}
+                  liveEnd={report?.end}
+                  animateInput={animateInput}
+                  mainOnly
+                  hideFunctionRow
+                  showMouseButtons
+                  formatCount={compactCount}
+                />
+              </section>
+
+              <section className="floating-section floating-apps-section">
+                <div className="floating-section-title" data-window-drag-blank>
+                  <div>
+                    <span>TOP APPS</span>
+                    <h2>主要应用</h2>
+                  </div>
+                </div>
+                <div className="floating-app-strip">
+                  {topApps.map((app, index) => (
+                    <div className="floating-app-chip" key={app.app}>
+                      <span
+                        className={"floating-app-avatar app-" + (index % 5)}
+                      >
+                        {appName(app.app).slice(0, 1).toUpperCase()}
+                      </span>
+                      <div>
+                        <b>{appName(app.app)}</b>
+                        <small>{number(app.total)} 次</small>
+                        <i>
+                          <span
+                            style={{
+                              width: (app.total / appMax) * 100 + "%",
+                            }}
+                          />
+                        </i>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </>
+          ) : (
+            <div className="floating-loading">
+              <i />
+              <span>尚未读取到统计数据</span>
+            </div>
+          )}
+        </div>
+      </section>
+    </WindowDragRegion>
+  );
+}
