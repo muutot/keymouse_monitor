@@ -1,3 +1,12 @@
+## [3.1.0]
+
+- Release builds now target the generic x86-64 baseline (no more `target-cpu=native`), so the published exe and installer run on any 64-bit CPU; the v3.0.0 artifacts contained AVX-512 instructions from the CI runner and crashed with 0xc000001d on consumer CPUs without it.
+- CI now disassembles the built binary and fails the release if any AVX-512 (zmm/k) instruction is present, guarding the portable baseline for future releases.
+- Portable storage: config.json and logs now live beside the executable and all databases (monitor.sqlite, activity.sqlite, fallback.sqlite) live in the sibling `db` directory; on first run the old `%APPDATA%/top.keymouse.monitor` databases are copied (never deleted) into `db`, and crash.log moves there too.
+- Added a boot-autostart switch in preferences backed by the per-user HKCU Run entry; entries launch with `--tray` so login never flashes a window and requires no elevation.
+- Floating overview polish: shrank and compacted key-cap counts to four characters, fixed mouse hotzone pulse shifting and layout metrics, and made the input heatmap display-only without disabled styling.
+- Fixed impossible app input intensity values and switched the sort dropdown to the theme-native control.
+
 ## [3.0.0]
 
 - Update per-key numbers on authoritative release counts through a separate bounded 8ms IPC stream and targeted text patches; keep chart refresh coalesced, animations optional, historical ranges isolated, slow reports revision-safe, and tray subscriptions dormant.
@@ -27,12 +36,6 @@
 
 ## [Unreleased]
 
-- :sparkles: [desktop]: portable storage — config.json and logs now live beside
-  the executable and all databases (monitor.sqlite, activity.sqlite,
-  fallback.sqlite) live in the sibling `db` directory; on first run the old
-  `%APPDATA%/top.keymouse.monitor` databases are copied (never deleted) into
-  `db`, and crash.log moves there too.
-- :sparkles: [desktop]: add a boot-autostart switch in preferences backed by the per-user HKCU Run entry; entries launch with `--tray` so login never flashes a window and requires no elevation.
 - :zap: [desktop]: destroy closed WebViews and recreate on demand; release UI report caches/subscriptions in tray mode; add `--tray` startup and limit async worker count.
 - :zap: [collector]: save only while dirty, skip clean database rewrites, avoid paused-input notifications, and read raw mouse packets with one system call.
 - :sparkles: [ui]: add optional press-based keyboard/mouse feedback, bounded IPC batches and per-key finite animations; preserve release-based statistics and reduced-motion preferences.

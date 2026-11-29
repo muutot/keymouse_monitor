@@ -14,7 +14,7 @@ members = [
 
 [package]
 name = "keymouse-monitor"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 build = "scripts/build.rs"
 autobins = false
