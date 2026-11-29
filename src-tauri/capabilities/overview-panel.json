@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overview-panel-capability",
+  "description": "悬浮总览窗口只读取本地统计并支持拖动无边框窗口。",
+  "windows": [
+    "overview-panel"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-position",
+    "core:window:allow-outer-position",
+    "core:window:allow-scale-factor",
+    "core:window:allow-is-maximized"
+  ]
+}

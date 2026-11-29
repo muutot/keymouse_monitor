@@ -1,0 +1,651 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod desktop_actions;
+mod startup;
+mod stats_events;
+mod ui_events;
+use desktop_actions::{dispatch, DesktopAction, DesktopActions};
+use keymouse_monitor::runtime::Runtime;
+use serde_json::Value;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU8, Ordering},
+    Arc,
+};
+use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+
+/// WebView2 keeps its browser profile in `app_local_data_dir()` on Windows.
+/// When the app is installed on a different drive than `%LOCALAPPDATA%`,
+/// WebView2 can fail to create the window (0x800700AA / 0x8000FFFF) and the app
+/// appears to flash-exit with no log. Place the profile next to the executable
+/// so exe and profile are always on the same drive, and allow the user to
+/// relocate it with KEYMOUSE_WEBVIEW_DATA_DIR.
+fn webview_data_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("KEYMOUSE_WEBVIEW_DATA_DIR") {
+        return std::path::PathBuf::from(dir);
+    }
+    // Tauri's own binary lives next to (or one level above) the executable.
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir);
+    exe_dir.join("webview-data")
+}
+
+/// Release builds hide the console, so a panic would otherwise be invisible.
+/// Mirror the panic message next to the app's other data for diagnosis.
+fn install_panic_logger() {
+    let path = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("top.keymouse.monitor")
+        .join("crash.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(file, "{}", info);
+        }
+        default_hook(info);
+    }));
+}
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager,
+};
+
+// Runtime, automatic smoke-test flag, native input capture enabled.
+struct DesktopState(Arc<Runtime>, bool, bool, AtomicBool);
+#[derive(Default)]
+struct MainPlacement(
+    std::sync::Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>, bool)>>,
+);
+#[tauri::command]
+async fn set_input_feedback(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+    ui: tauri::State<'_, ui_events::UiEvents>,
+    enabled: bool,
+) -> Result<(), String> {
+    ui.set_feedback(&window, state.0.clone(), enabled);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_live_key_counts(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+    ui: tauri::State<'_, ui_events::UiEvents>,
+    enabled: bool,
+) -> Result<(), String> {
+    ui.set_counts(&window, state.0.clone(), enabled);
+    Ok(())
+}
+
+#[tauri::command]
+async fn sync_ui_events(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+    ui: tauri::State<'_, ui_events::UiEvents>,
+) -> Result<(), String> {
+    ui.sync(&window, state.0.clone());
+    Ok(())
+}
+#[tauri::command]
+async fn get_report(
+    state: tauri::State<'_, DesktopState>,
+    start: String,
+    end: String,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.report(&start, &end))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
+    let rt = state.0.clone();
+    let capture_enabled = state.2;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut status = rt.status();
+        status["capture_enabled"] = Value::Bool(capture_enabled);
+        status["integrity"] =
+            serde_json::to_value(keymouse_monitor::security::current_integrity().ok())
+                .unwrap_or(Value::Null);
+        status
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn set_paused(state: tauri::State<'_, DesktopState>, paused: bool) -> Result<Value, String> {
+    let rt = state.0.clone();
+    let capture_enabled = state.2;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut status = rt.set_paused(paused);
+        status["capture_enabled"] = Value::Bool(capture_enabled);
+        status
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn flush_data(state: tauri::State<'_, DesktopState>) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.flush())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn export_data(state: tauri::State<'_, DesktopState>) -> Result<String, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.export())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn import_data(state: tauri::State<'_, DesktopState>, text: String) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.import(&text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+#[tauri::command]
+async fn open_overview_panel(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
+    state.request(DesktopAction::OpenOverview).await
+}
+#[tauri::command]
+async fn hide_overview_panel(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
+    state.request(DesktopAction::CloseOverview).await
+}
+#[tauri::command]
+async fn show_main_window(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
+    state.request(DesktopAction::ShowMain).await
+}
+#[tauri::command]
+async fn minimize_main_window(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
+    state.request(DesktopAction::MinimizeMain).await
+}
+#[tauri::command]
+async fn toggle_maximize_main_window(
+    state: tauri::State<'_, DesktopActions>,
+) -> Result<(), String> {
+    state.request(DesktopAction::ToggleMaximizeMain).await
+}
+#[tauri::command]
+async fn hide_main_window(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
+    state.request(DesktopAction::HideMain).await
+}
+#[tauri::command]
+fn is_smoke_test(state: tauri::State<'_, DesktopState>) -> bool {
+    state.1 && !state.3.swap(true, Ordering::SeqCst)
+}
+#[tauri::command]
+async fn smoke_desktop_actions(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
+    actions: tauri::State<'_, DesktopActions>,
+) -> Result<Value, String> {
+    if !state.1 {
+        return Err("Not in verification mode".into());
+    }
+    let paused = state.0.clone();
+    let tray_registered = app.tray_by_id("keymouse-main-tray").is_some();
+    let tray_visible = app
+        .state::<tauri::tray::TrayIcon>()
+        .rect()
+        .map_err(|e| e.to_string())?
+        .is_some();
+    let initially_paused = tauri::async_runtime::spawn_blocking(move || paused.status())
+        .await
+        .map_err(|e| e.to_string())?["paused"]
+        .clone();
+    actions
+        .request(DesktopAction::from_menu_id("pause").unwrap())
+        .await?;
+    let rt = state.0.clone();
+    let toggled = tauri::async_runtime::spawn_blocking(move || rt.status())
+        .await
+        .map_err(|e| e.to_string())?["paused"]
+        != initially_paused;
+    actions
+        .request(DesktopAction::from_menu_id("pause").unwrap())
+        .await?;
+    // Queue rapid opens through the exact same worker used by tray callbacks.
+    let (first, second) = tokio::join!(
+        actions.request(DesktopAction::OpenOverview),
+        actions.request(DesktopAction::OpenOverview),
+    );
+    first?;
+    second?;
+    let handle = app.clone();
+    let panel_visible = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .get_webview_window("overview-panel")
+            .ok_or_else(|| "Overview not created".to_string())?
+            .is_visible()
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    actions.request(DesktopAction::ShowMain).await?;
+    let handle = app.clone();
+    let restored = tauri::async_runtime::spawn_blocking(move || {
+        let main = handle.get_webview_window("main").unwrap();
+        let panel = handle.get_webview_window("overview-panel");
+        Ok::<_, String>(main.is_visible().map_err(|e| e.to_string())? && panel.is_none())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    actions.request(DesktopAction::OpenOverview).await?;
+    actions.request(DesktopAction::CloseOverview).await?;
+    Ok(
+        serde_json::json!({"ok": toggled && panel_visible && restored && tray_registered && tray_visible,
+        "tray_registered": tray_registered, "tray_visible": tray_visible,
+        "pause_toggled": toggled, "panel_visible": panel_visible,
+        "main_restored": restored}),
+    )
+}
+#[tauri::command]
+async fn smoke_complete(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, DesktopState>,
+    actions: tauri::State<'_, DesktopActions>,
+    mut result: Value,
+) -> Result<(), String> {
+    if !state.1 {
+        return Err("Not in verification mode".into());
+    }
+    // Once the frontend has reported, verify the real zero-WebView state.
+    // This command keeps running natively after its calling window is gone.
+    actions.request(DesktopAction::HideMain).await?;
+    let tray_released = app.webview_windows().is_empty();
+    eprintln!("Smoke tray mode entered");
+    // Resource verification can sample native CPU/memory after WebView2 exits.
+    if std::env::var_os("KEYMOUSE_RESOURCE_TEST").is_some() {
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    }
+    actions.request(DesktopAction::ShowMain).await?;
+    let main_restored = app.get_webview_window("main").is_some();
+    result["tray_webviews_released"] = Value::Bool(tray_released);
+    result["main_recreated"] = Value::Bool(main_restored);
+    result["ok"] =
+        Value::Bool(result["ok"].as_bool().unwrap_or(false) && tray_released && main_restored);
+    let path = state.0.data_dir.join("result.json");
+    std::fs::write(path, result.to_string()).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
+
+/// Run only on the serialized desktop worker, never in a native callback.
+fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(label) else {
+        return Ok(());
+    };
+    if label == "main" {
+        if let (Ok(position), Ok(size), Ok(maximized)) = (
+            window.outer_position(),
+            window.inner_size(),
+            window.is_maximized(),
+        ) {
+            *app.state::<MainPlacement>().0.lock().unwrap() = Some((position, size, maximized));
+        }
+    }
+    app.state::<ui_events::UiEvents>().remove(label);
+    let (tx, rx) = std::sync::mpsc::channel();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = tx.send(());
+        }
+    });
+    window.hide().map_err(|e| e.to_string())?;
+    window.destroy().map_err(|e| e.to_string())?;
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    // Barrier: manager removal must finish before reusing the same label.
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(());
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    if app.webview_windows().is_empty() {
+        app.state::<DesktopState>().0.release_ui_memory();
+    }
+    Ok(())
+}
+fn show(app: &tauri::AppHandle) -> Result<(), String> {
+    let window = if let Some(window) = app.get_webview_window("main") {
+        window
+    } else {
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == "main")
+            .ok_or_else(|| "主窗口配置不存在".to_string())?;
+        let window = tauri::WebviewWindowBuilder::from_config(app, config)
+            .map_err(|e| e.to_string())?
+            .data_directory(app.path().app_local_data_dir().map_err(|e| e.to_string())?)
+            .visible(false)
+            .focused(false)
+            .build()
+            .map_err(|e| e.to_string())?;
+        if let Some((position, size, maximized)) = *app.state::<MainPlacement>().0.lock().unwrap() {
+            let _ = window.set_position(position);
+            let _ = window.set_size(size);
+            if maximized {
+                let _ = window.maximize();
+            }
+        }
+        window
+    };
+    window.show().map_err(|e| e.to_string())?;
+    window.unminimize().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
+}
+fn show_overview_panel(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("overview-panel") {
+        window.show().map_err(|e| e.to_string())?;
+        window.unminimize().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    const PANEL_WIDTH: f64 = 440.0;
+    const PANEL_HEIGHT: f64 = 620.0;
+    // Use the same WebView2 data directory as the main window so both share
+    // one WebView2 environment (different data dirs are rejected with 0x800700AA).
+    let data_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "overview-panel",
+        tauri::WebviewUrl::App("index.html#panel".into()),
+    )
+    .data_directory(data_dir)
+    .title("Keymouse · 悬浮总览")
+    .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
+    .min_inner_size(400.0, 560.0)
+    .resizable(true)
+    .decorations(false)
+    .transparent(true)
+    .background_color(tauri::utils::config::Color(0, 0, 0, 0))
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .focused(true);
+
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(position), Ok(size), Ok(scale)) = (
+            main.outer_position(),
+            main.outer_size(),
+            main.scale_factor(),
+        ) {
+            let mut x = position.x as f64 / scale + size.width as f64 / scale - PANEL_WIDTH - 20.0;
+            let mut y = position.y as f64 / scale + 72.0;
+            if let Ok(Some(monitor)) = main.current_monitor() {
+                let monitor_position = monitor.position();
+                let monitor_size = monitor.size();
+                let max_x = monitor_position.x as f64 / scale + monitor_size.width as f64 / scale
+                    - PANEL_WIDTH
+                    - 16.0;
+                let max_y = monitor_position.y as f64 / scale + monitor_size.height as f64 / scale
+                    - PANEL_HEIGHT
+                    - 16.0;
+                x = x.min(max_x);
+                y = y.min(max_y);
+            }
+            builder = builder.position(x.max(16.0), y.max(16.0));
+        }
+    }
+
+    let window = builder.build().map_err(|e| e.to_string())?;
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn main() {
+    // Diagnostics reads only process permissions; no windows, input listeners,
+    // single-instance IPC, or database writes are started.
+    if std::env::args().any(|a| a == "--diagnose") {
+        let result = startup::diagnostics();
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        if result["desktop_access"] != true {
+            std::process::exit(2);
+        }
+        return;
+    }
+    if let Err(error) = startup::verify_permissions() {
+        startup::report_error(&error);
+        return;
+    }
+    let async_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_keep_alive(std::time::Duration::from_secs(10))
+        .enable_all()
+        .build()
+        .expect("Cannot start async runtime");
+    tauri::async_runtime::set(async_runtime.handle().clone());
+    install_panic_logger();
+    // Manual interaction verification gets an isolated DB and no global input hooks.
+    let interactive = std::env::args().any(|a| a == "--interaction-test");
+    let resource_test = std::env::args().any(|a| a == "--resource-test");
+    let tray_only = resource_test || std::env::args().any(|a| a == "--tray");
+    let smoke = interactive || std::env::args().any(|a| a == "--smoke-test");
+    let exiting = Arc::new(AtomicU8::new(0));
+    let mut context = tauri::generate_context!();
+
+    // Keep WebView2's profile out of the default local-data location, which can
+    // become locked/corrupted and make the window fail to create (0x800700AA).
+    let webview_dir = if smoke && std::env::var_os("KEYMOUSE_WEBVIEW_DATA_DIR").is_none() {
+        std::env::temp_dir()
+            .join(format!("keymouse-smoke-{}", std::process::id()))
+            .join("webview")
+    } else {
+        webview_data_dir()
+    };
+    let _ = std::fs::create_dir_all(&webview_dir);
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+            local_data: Some(webview_dir),
+            ..Default::default()
+        }));
+
+    if tray_only {
+        context.config_mut().app.windows[0].create = false;
+    }
+    if smoke && !interactive {
+        context.config_mut().app.windows[0].visible = false;
+    }
+    // Disable Tao's own raw device stream before setup. Windows permits only
+    // one Raw Input target per device class/process; our collector registers
+    // keyboard/mouse afterwards, and UI events use ordinary window messages.
+    let mut builder =
+        tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
+    if !smoke && !resource_test {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            dispatch(app, DesktopAction::ShowMain)
+        }));
+    }
+    let app = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .invoke_handler(tauri::generate_handler![
+            set_input_feedback,
+            set_live_key_counts,
+            sync_ui_events,
+            get_report,
+            get_status,
+            set_paused,
+            flush_data,
+            export_data,
+            import_data,
+            quit_app,
+            open_overview_panel,
+            hide_overview_panel,
+            show_main_window,
+            minimize_main_window,
+            toggle_maximize_main_window,
+            hide_main_window,
+            smoke_complete,
+            smoke_desktop_actions,
+            is_smoke_test
+        ])
+        .setup(move |app| {
+            let dir = if smoke || resource_test {
+                std::env::temp_dir().join(format!("keymouse-smoke-{}", std::process::id()))
+            } else {
+                app.path().app_data_dir()?
+            };
+            let rt = tauri::async_runtime::block_on(Runtime::start_with_listener(dir, !smoke))
+                .map_err(std::io::Error::other)?;
+            if smoke {
+                let mut d = rt.data.write();
+                for _ in 0..7 {
+                    d.record_event(
+                        "a",
+                        keymouse_monitor::data::EventKind::Keyboard,
+                        &std::sync::Arc::from("smoke.exe"),
+                    );
+                }
+                for _ in 0..3 {
+                    d.record_event(
+                        "m_left",
+                        keymouse_monitor::data::EventKind::MouseClick,
+                        &std::sync::Arc::from("smoke.exe"),
+                    );
+                }
+                d.paused = true;
+            }
+            app.manage(DesktopState(
+                rt,
+                smoke && !interactive,
+                !smoke,
+                AtomicBool::new(false),
+            ));
+            app.manage(MainPlacement::default());
+            app.manage(ui_events::UiEvents::default());
+            app.manage(DesktopActions::start(app.handle().clone()));
+
+            let open = MenuItem::with_id(app, "show", "打开 Keymouse", true, None::<&str>)?;
+            let overview = MenuItem::with_id(app, "overview", "打开悬浮总览", true, None::<&str>)?;
+            let pause = MenuItem::with_id(app, "pause", "暂停 / 继续采集", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "保存并退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &overview, &pause, &quit])?;
+            let tray = TrayIconBuilder::with_id("keymouse-main-tray")
+                .icon(tauri::include_image!("icons/32x32.png"))
+                .tooltip("Keymouse · 键鼠输入洞察")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    if let Some(action) = DesktopAction::from_menu_id(event.id.as_ref()) {
+                        dispatch(app, action);
+                    }
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = e
+                    {
+                        dispatch(tray.app_handle(), DesktopAction::OpenOverview);
+                    }
+                });
+            let tray = tray.build(app)?;
+            tray.set_visible(true)?;
+            app.manage(tray);
+            if resource_test {
+                eprintln!("Resource test ready");
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    handle.exit(0);
+                });
+            }
+            Ok(())
+        })
+        .on_page_load(move |_, payload| {
+            if smoke {
+                eprintln!("Smoke WebView loaded: {}", payload.url());
+            }
+        })
+        .on_window_event(|w, event| match event {
+            tauri::WindowEvent::Focused(true) if w.label() == "main" => {
+                dispatch(w.app_handle(), DesktopAction::MainFocused);
+            }
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                dispatch(
+                    w.app_handle(),
+                    if w.label() == "main" {
+                        DesktopAction::HideMain
+                    } else {
+                        DesktopAction::CloseOverview
+                    },
+                );
+            }
+            tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) => {
+                dispatch(w.app_handle(), DesktopAction::SyncVisibility);
+            }
+            tauri::WindowEvent::Destroyed => {
+                w.app_handle()
+                    .state::<ui_events::UiEvents>()
+                    .remove(w.label());
+            }
+            _ => {}
+        })
+        .build(context)
+        .unwrap_or_else(|error| {
+            startup::report_error(&format!("启动 Keymouse 失败：{error}\n请检查上面列出的数据库路径和进程权限。未删除或替换已有数据库。"));
+            std::process::exit(1);
+        });
+    app.run(move |app, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            // Last window destroyed means tray mode, not an explicit Quit.
+            if code.is_none() {
+                api.prevent_exit();
+                return;
+            }
+            if exiting.load(Ordering::SeqCst) == 2 {
+                return;
+            }
+            api.prevent_exit();
+            if exiting
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let rt = app.state::<DesktopState>().0.clone();
+            let handle = app.clone();
+            let exiting = exiting.clone();
+            tauri::async_runtime::spawn(async move {
+                match rt.stop().await {
+                    Ok(()) => {
+                        exiting.store(2, Ordering::SeqCst);
+                        handle.exit(0);
+                    }
+                    Err(error) => {
+                        exiting.store(0, Ordering::SeqCst);
+                        dispatch(&handle, DesktopAction::ShowMain);
+                        let _ = handle.emit("save-error", error);
+                    }
+                }
+            });
+        }
+    });
+}
