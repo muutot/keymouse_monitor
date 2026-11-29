@@ -1,10 +1,9 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
-use mongodb::options::{DeleteManyModel, InsertOneModel, WriteModel};
+use mongodb::options::{DeleteManyModel, InsertOneModel, UpdateOneModel, WriteModel};
 
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
@@ -786,7 +785,7 @@ impl DatabaseBackend for MongoBackend {
                 .count_documents(filter.clone())
                 .await
                 .map_err(|e| format!("count: {e}"))?;
-            progress.total.store(total, Ordering::Relaxed);
+            progress.set_total(total);
 
             let mut cursor = raw
                 .find(filter)
@@ -1078,25 +1077,27 @@ impl DatabaseBackend for MongoBackend {
 
 impl MongoBackend {
     fn get_stats_for_day_secure(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+        // Stream the cursor: a day can have one document per device, and we
+        // must not hold all encrypted blobs + decrypted maps in memory at once.
         let col = self.secure_collection();
-        let docs: Vec<SecureStat> = self
-            .rt
-            .block_on(async {
-                col.find(doc! { "date": date_str })
-                    .await
-                    .map_err(|e| format!("query secure day: {e}"))?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| format!("collect secure day: {e}"))
-            })?;
-        let mut out = HashMap::new();
-        for d in docs {
-            let map = self.decrypt_blob(&d.blob)?;
-            for (k, v) in map {
-                *out.entry(k).or_insert(0) += v;
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": date_str })
+                .await
+                .map_err(|e| format!("query secure day: {e}"))?;
+            let mut out = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor secure day: {e}"))?
+            {
+                let map = self.decrypt_blob(&d.blob)?;
+                for (k, v) in map {
+                    *out.entry(k).or_insert(0) += v;
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     fn get_stats_for_range_secure(
@@ -1105,24 +1106,24 @@ impl MongoBackend {
         end_date: &str,
     ) -> Result<HashMap<String, u64>, String> {
         let col = self.secure_collection();
-        let docs: Vec<SecureStat> = self
-            .rt
-            .block_on(async {
-                col.find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
-                    .await
-                    .map_err(|e| format!("query secure range: {e}"))?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| format!("collect secure range: {e}"))
-            })?;
-        let mut out = HashMap::new();
-        for d in docs {
-            let map = self.decrypt_blob(&d.blob)?;
-            for (k, v) in map {
-                *out.entry(k).or_insert(0) += v;
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query secure range: {e}"))?;
+            let mut out = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor secure range: {e}"))?
+            {
+                let map = self.decrypt_blob(&d.blob)?;
+                for (k, v) in map {
+                    *out.entry(k).or_insert(0) += v;
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     fn get_daily_totals_secure(
@@ -1131,26 +1132,27 @@ impl MongoBackend {
         end_date: &str,
     ) -> Result<Vec<(String, u64)>, String> {
         let col = self.secure_collection();
-        let docs: Vec<SecureStat> = self
-            .rt
-            .block_on(async {
-                col.find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
-                    .await
-                    .map_err(|e| format!("query secure totals: {e}"))?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| format!("collect secure totals: {e}"))
-            })?;
-        // Per-date total = sum of that day's counts across all device snapshots.
-        let mut totals: HashMap<String, u64> = HashMap::new();
-        for d in &docs {
-            let map = self.decrypt_blob(&d.blob)?;
-            let day_total: u64 = map.values().sum();
-            *totals.entry(d.date.clone()).or_insert(0) += day_total;
-        }
-        let mut out: Vec<(String, u64)> = totals.into_iter().collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query secure totals: {e}"))?;
+            // Per-date total = sum of that day's counts across all device snapshots.
+            // Streaming keeps memory bounded to the number of distinct dates.
+            let mut totals: HashMap<String, u64> = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor secure totals: {e}"))?
+            {
+                let map = self.decrypt_blob(&d.blob)?;
+                let day_total: u64 = map.values().sum();
+                *totals.entry(d.date.clone()).or_insert(0) += day_total;
+            }
+            let mut out: Vec<(String, u64)> = totals.into_iter().collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(out)
+        })
     }
 
     fn upsert_day_stats_secure(
@@ -1282,25 +1284,28 @@ impl MongoBackend {
         end_date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
         let col = self.secure_app_collection();
-        let docs: Vec<SecureAppStat> = self.rt.block_on(async {
-            col.find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
                 .await
-                .map_err(|e| format!("query secure app range: {e}"))?
-                .try_collect::<Vec<_>>()
+                .map_err(|e| format!("query secure app range: {e}"))?;
+            // Sum per-app (keys, clicks) across all device-day snapshots,
+            // streaming the cursor to keep memory bounded.
+            let mut out = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
                 .await
-                .map_err(|e| format!("collect secure app range: {e}"))
-        })?;
-        // Sum per-app (keys, clicks) across all device-day snapshots in range.
-        let mut out = HashMap::new();
-        for d in docs {
-            let map = self.decrypt_app_blob(&d.blob)?;
-            for (app, (keys, clicks)) in map {
-                let entry = out.entry(app).or_insert((0u64, 0u64));
-                entry.0 += keys;
-                entry.1 += clicks;
+                .map_err(|e| format!("cursor secure app range: {e}"))?
+            {
+                let map = self.decrypt_app_blob(&d.blob)?;
+                for (app, (keys, clicks)) in map {
+                    let entry = out.entry(app).or_insert((0u64, 0u64));
+                    entry.0 += keys;
+                    entry.1 += clicks;
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     fn export_to_json_secure(
@@ -1324,7 +1329,7 @@ impl MongoBackend {
                 .map_err(|e| format!("collect secure export: {e}"))
         })?;
 
-        progress.total.store(docs.len() as u64, Ordering::Relaxed);
+        progress.set_total(docs.len() as u64);
         let exported_at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let mut out = String::with_capacity(docs.len().saturating_mul(200));
         out.push('{');
@@ -1341,7 +1346,7 @@ impl MongoBackend {
             for (i, d) in docs.iter().enumerate() {
                 let map = self.decrypt_blob(&d.blob)?;
                 for (k, v) in &map {
-                    progress.current.store(i as u64 + 1, Ordering::Relaxed);
+                    progress.update_current(i as u64 + 1);
                     if first {
                         first = false;
                     } else {
@@ -1363,7 +1368,7 @@ impl MongoBackend {
             let mut first_date = true;
             for (i, d) in docs.iter().enumerate() {
                 let map = self.decrypt_blob(&d.blob)?;
-                progress.current.store(i as u64 + 1, Ordering::Relaxed);
+                progress.update_current(i as u64 + 1);
                 if first_date {
                     first_date = false;
                 } else {
@@ -1413,14 +1418,39 @@ impl MongoBackend {
         }
         let device_id = self.sync.as_ref().unwrap().device_id.clone();
         let col = self.secure_collection();
+
+        // Pre-load all existing snapshots for merge mode in one query, then
+        // submit all upserts in a single bulk_write instead of two round trips
+        // per date.
+        let dates: Vec<&str> = records_map.keys().map(String::as_str).collect();
+        let existing_map: HashMap<String, SecureStat> = if mode == ImportMode::Merge {
+            self.rt.block_on(async {
+                let mut cursor = col
+                    .find(doc! {
+                        "device_id": &device_id,
+                        "date": { "$in": &dates },
+                    })
+                    .await
+                    .map_err(|e| format!("find secure import days: {e}"))?;
+                let mut map = HashMap::new();
+                while let Some(d) = cursor
+                    .try_next()
+                    .await
+                    .map_err(|e| format!("cursor secure import days: {e}"))?
+                {
+                    map.insert(d.date.clone(), d);
+                }
+                Ok::<_, String>(map)
+            })?
+        } else {
+            HashMap::new()
+        };
+
+        let now = Self::now_secs();
+        let mut models: Vec<WriteModel> = Vec::with_capacity(records_map.len());
         for (date, incoming) in &records_map {
             let merged = if mode == ImportMode::Merge {
-                let existing: Option<SecureStat> = self.rt.block_on(async {
-                    col.find_one(doc! { "device_id": &device_id, "date": date })
-                        .await
-                        .map_err(|e| format!("find secure day: {e}"))
-                })?;
-                let mut m = match existing {
+                let mut m = match existing_map.get(date) {
                     Some(d) => self.decrypt_blob(&d.blob)?,
                     None => HashMap::new(),
                 };
@@ -1432,29 +1462,40 @@ impl MongoBackend {
                 incoming.clone()
             };
             let blob = self.encrypt_map(&merged)?;
-            self.rt.block_on(async {
-                let filter = doc! {
+            let filter = doc! {
+                "device_id": &device_id,
+                "date": date,
+                "$or": [
+                    { "revision": { "$exists": false } },
+                    { "revision": { "$lt": i64::MAX } },
+                ],
+            };
+            let update = doc! {
+                "$set": {
                     "device_id": &device_id,
                     "date": date,
-                    "$or": [
-                        { "revision": { "$exists": false } },
-                        { "revision": { "$lt": i64::MAX } },
-                    ],
-                };
-                let update = doc! {
-                    "$set": {
-                        "device_id": &device_id,
-                        "date": date,
-                        "blob": blob,
-                        "updated_at": Self::now_secs(),
-                    },
-                    "$inc": { "revision": 1i64 },
-                };
-                col.update_one(filter, update)
+                    "blob": blob,
+                    "updated_at": now,
+                },
+                "$inc": { "revision": 1i64 },
+            };
+            models.push(
+                UpdateOneModel::builder()
+                    .namespace(col.namespace())
+                    .filter(filter)
+                    .update(update)
                     .upsert(true)
+                    .build()
+                    .into(),
+            );
+        }
+        if !models.is_empty() {
+            let client = &self.client;
+            self.rt.block_on(async {
+                client
+                    .bulk_write(models)
                     .await
-                    .map_err(|e| format!("import secure day: {e}"))?;
-                Ok::<(), String>(())
+                    .map_err(|e| format!("import secure days: {e}"))
             })?;
         }
         tinfo!(

@@ -1,8 +1,9 @@
 use std::collections::HashMap;
-use std::mem;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::Local;
+use chrono::{Local, TimeZone};
 
 use crate::{
     config::UpdateMode,
@@ -21,31 +22,43 @@ pub enum EventKind {
     Other,
 }
 
-/// Result of `prepare_save`.  `delta` is always populated for the
-/// current day; on a day-rollover `is_rollover` is set and the caller
-/// must persist yesterday's snapshot (accessible via `yesterday_snapshot`)
-/// before letting the in-memory state move on.  In `Diff` mode (the
-/// common case) callers only need `delta` and can ignore
-/// `yesterday_snapshot`.
-pub struct SaveResult {
+#[derive(Clone)]
+pub struct DaySnapshot {
     pub date: String,
-    pub delta: HashMap<String, u64>,
-    /// Snapshot of the *previous* day on rollover, otherwise empty.
-    pub yesterday_snapshot: HashMap<String, u64>,
-    pub is_rollover: bool,
-    /// Peak keys-per-second observed so far *today* (non-rollover path).
-    pub peak_kps: u64,
-    /// Peak clicks-per-second observed so far *today* (non-rollover path).
-    pub peak_cps: u64,
-    /// Yesterday's peak KPS, populated only on rollover.
-    pub yesterday_peak_kps: u64,
-    /// Yesterday's peak CPS, populated only on rollover.
-    pub yesterday_peak_cps: u64,
-    /// Per-app snapshot of *yesterday* on rollover, otherwise empty.
-    pub app_yesterday: HashMap<String, (u64, u64)>,
+    pub counts: HashMap<String, u64>,
+    pub apps: HashMap<String, (u64, u64)>,
+    pub peaks: (u64, u64),
 }
 
+pub struct FlushBatch {
+    days: Vec<DaySnapshot>,
+    current: DaySnapshot,
+    delta: HashMap<String, u64>,
+    app_delta: HashMap<String, (u64, u64)>,
+    pub activity: std::collections::BTreeMap<(i64, Arc<str>), crate::analytics::Bucket>,
+}
+impl FlushBatch {
+    pub fn persist(&self, db: &mut Database) -> Result<(), String> {
+        // Full-day replace is intentionally idempotent: a retry after a
+        // partial failure replays the same snapshot without double-counting.
+        // A delta-based merge would need a persisted flush generation to stay
+        // idempotent, so we keep replace semantics and optimize the write
+        // itself in the SQLite backend (params_from_iter, no Box<dyn ToSql>).
+        for d in self.days.iter().chain(std::iter::once(&self.current)) {
+            if d.counts.is_empty() {
+                continue;
+            }
+            db.upsert_day_stats(&d.date, &d.counts)?;
+            db.upsert_daily_summary(&d.date, d.peaks.0, d.peaks.1)?;
+            db.upsert_daily_app_stats(&d.date, &d.apps)?;
+        }
+        Ok(())
+    }
+}
 pub struct MonitorData {
+    pub activity: crate::analytics::ActivityBuffer,
+    pub paused: bool,
+    pending_days: Vec<DaySnapshot>,
     pub base_counts: HashMap<String, u64>,
     pub incremental_counts: HashMap<String, u64>,
     pub today: String,
@@ -60,8 +73,21 @@ pub struct MonitorData {
     cur_sec_epoch: u64,
     /// Per-app cumulative (keys, clicks) already flushed to DB.
     app_base: HashMap<String, (u64, u64)>,
-    /// Per-app incremental (keys, clicks) since last save.
-    app_incr: HashMap<String, (u64, u64)>,
+    /// Per-app incremental (keys, clicks) since last save. Keys are refcounted
+    /// handles from `AppMonitor`, so recording an event needs no string copy.
+    app_incr: HashMap<Arc<str>, (u64, u64)>,
+    /// Unix minute currently cached in `today`; `Local::now()` is only called
+    /// when the wall-clock minute advances.
+    today_minute: i64,
+    /// Monotonic counter bumped whenever report-relevant data changes. Lets
+    /// the report layer cache results without watching every HashMap. The
+    /// handle is shared across `MonitorData` replacements so a fresh snapshot
+    /// can never reuse a stale cached report at revision 0.
+    pub(crate) revision: Arc<AtomicU64>,
+    /// Bumped only when *persisted* data changes (flush / import / day roll).
+    /// Historical "previous period" reports depend only on persisted data, so
+    /// they stay valid across the live events that bump `revision`.
+    pub(crate) persist_revision: Arc<AtomicU64>,
 }
 
 /// Truncated unix seconds; used to bucket events into 1-second windows for
@@ -73,82 +99,347 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Current unix second as a signed value (activity buckets use unix time).
+fn now_secs_i64() -> i64 {
+    now_secs() as i64
+}
+
+/// Local date for a given unix second. Called only on minute/day boundaries.
+fn local_date(epoch_secs: i64) -> String {
+    Local
+        .timestamp_opt(epoch_secs, 0)
+        .single()
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| "1970-01-01".to_string())
+}
+
 impl MonitorData {
     pub fn new(db: &Database) -> Self {
         let today_str = Local::now().format("%Y-%m-%d").to_string();
         let base = db.get_stats_for_day(&today_str);
         // Resume today's peak from a previous session if it was already saved.
-        let (peak_kps, peak_cps) = db
-            .get_daily_summary(&today_str)
-            .unwrap_or((0, 0));
+        let (peak_kps, peak_cps) = db.get_daily_summary(&today_str).unwrap_or((0, 0));
 
         tinfo!("data", "Data loading...");
         if base.is_empty() {
-            tinfo!("data",
+            tinfo!(
+                "data",
                 "No data found for {} in database, starting from scratch.",
                 today_str
             );
         } else {
-            tinfo!("data",
+            tinfo!(
+                "data",
                 "Successfully loaded base data for {} from database.",
                 today_str
             );
         }
 
+        let app_base = db.get_daily_app_stats_range(&today_str, &today_str);
         let start_epoch = now_secs();
         Self {
             base_counts: base,
             incremental_counts: HashMap::new(),
             today: today_str,
+            today_minute: now_secs_i64().div_euclid(60),
             peak_kps,
             peak_cps,
             cur_sec_keys: 0,
             cur_sec_clicks: 0,
             cur_sec_epoch: start_epoch,
-            app_base: HashMap::new(),
+            app_base,
             app_incr: HashMap::new(),
+            activity: Default::default(),
+            paused: false,
+            pending_days: Vec::new(),
+            revision: Arc::new(AtomicU64::new(0)),
+            persist_revision: Arc::new(AtomicU64::new(0)),
         }
     }
 
     /// Record an input event of the given kind. Always increments the
     /// per-key count; `Keyboard`/`MouseClick` events additionally update the
     /// rolling 1-second window that produces the daily peak KPS / CPS.
-    pub fn record_event(&mut self, key_name: &str, kind: EventKind, app: &str) {
-        *self
-            .incremental_counts
-            .entry(key_name.to_string())
-            .or_insert(0) += 1;
+    ///
+    /// Hot path: one `SystemTime::now()` call and a refcounted `Arc` clone for
+    /// the app label. The local date is resolved only when the unix minute
+    /// advances. Key-name strings are allocated only on the first event for a
+    /// key; later events reuse the existing map entry without allocating.
+    pub fn record_event(&mut self, key_name: &str, kind: EventKind, app: &Arc<str>) {
+        if self.paused {
+            return;
+        }
+        let sec = now_secs_i64();
+        let minute = sec.div_euclid(60);
+        if minute != self.today_minute {
+            // Minute boundary crossed: resolve the local date once, then reuse
+            // it for every event in this minute.
+            let date = local_date(sec);
+            self.today_minute = minute;
+            self.rotate_day(&date);
+        }
+        // One relaxed atomic per event: cheap enough for the input hot path and
+        // lets report consumers cache results between event bursts.
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        self.activity.record_at(sec, kind, app);
+        // Hot path: key labels come from a tiny fixed set. Avoid allocating a
+        // fresh `String` for every keystroke by probing with the borrowed key
+        // first and only allocating on the rare first sight of a new label.
+        if let Some(n) = self.incremental_counts.get_mut(key_name) {
+            *n += 1;
+        } else {
+            self.incremental_counts.insert(key_name.to_string(), 1);
+        }
 
         if kind == EventKind::Other {
             return;
         }
 
-        let sec = now_secs();
-        if sec != self.cur_sec_epoch {
+        let sec_u = sec as u64;
+        if sec_u != self.cur_sec_epoch {
             // Second boundary crossed: settle the window, then start fresh.
             self.peak_kps = self.peak_kps.max(self.cur_sec_keys);
             self.peak_cps = self.peak_cps.max(self.cur_sec_clicks);
             self.cur_sec_keys = 0;
             self.cur_sec_clicks = 0;
-            self.cur_sec_epoch = sec;
+            self.cur_sec_epoch = sec_u;
         }
+        // Hot path: `Arc<str>: Borrow<str>`, so probe with the borrowed `&str`
+        // and only clone the Arc when a new app bucket is first seen. This
+        // removes one atomic refcount operation per keystroke/click.
         match kind {
             EventKind::Keyboard => {
                 self.cur_sec_keys += 1;
-                self.app_incr.entry(app.to_string()).or_insert((0, 0)).0 += 1;
+                if let Some(v) = self.app_incr.get_mut(app.as_ref()) {
+                    v.0 += 1;
+                } else {
+                    self.app_incr.insert(Arc::clone(app), (1, 0));
+                }
             }
             EventKind::MouseClick => {
                 self.cur_sec_clicks += 1;
-                self.app_incr.entry(app.to_string()).or_insert((0, 0)).1 += 1;
+                if let Some(v) = self.app_incr.get_mut(app.as_ref()) {
+                    v.1 += 1;
+                } else {
+                    self.app_incr.insert(Arc::clone(app), (0, 1));
+                }
             }
             EventKind::Other => {}
         }
     }
 
+    /// Rotate at the EVENT boundary, not at the save timer; midnight input must
+    /// never be added to yesterday. Old snapshots survive failed writes.
+    fn rotate_day(&mut self, date: &str) {
+        if self.today == date {
+            return;
+        }
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        self.persist_revision.fetch_add(1, Ordering::Relaxed);
+        self.pending_days.push(DaySnapshot {
+            date: self.today.clone(),
+            counts: self.get_key_counts(),
+            apps: self.app_counts(),
+            peaks: self.peaks(),
+        });
+        self.today = date.to_owned();
+        self.base_counts.clear();
+        self.incremental_counts.clear();
+        self.app_base.clear();
+        self.app_incr.clear();
+        self.peak_kps = 0;
+        self.peak_cps = 0;
+        self.cur_sec_keys = 0;
+        self.cur_sec_clicks = 0;
+        self.cur_sec_epoch = now_secs();
+        self.today_minute = now_secs_i64().div_euclid(60);
+    }
+    /// Monotonic revision of report-relevant in-memory data.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
+    }
+    /// Revision of persisted-only data (flush / import / day roll).
+    pub fn persist_revision(&self) -> u64 {
+        self.persist_revision.load(Ordering::Relaxed)
+    }
+    pub fn peaks(&self) -> (u64, u64) {
+        (
+            self.peak_kps.max(self.cur_sec_keys),
+            self.peak_cps.max(self.cur_sec_clicks),
+        )
+    }
+    pub fn rates(&self) -> (u64, u64) {
+        if self.cur_sec_epoch == now_secs() {
+            (self.cur_sec_keys, self.cur_sec_clicks)
+        } else {
+            (0, 0)
+        }
+    }
+    pub fn app_counts(&self) -> HashMap<String, (u64, u64)> {
+        let mut apps = self.app_base.clone();
+        for (a, (k, c)) in &self.app_incr {
+            let e = apps.entry(a.to_string()).or_insert((0, 0));
+            e.0 += k;
+            e.1 += c;
+        }
+        apps
+    }
+    pub fn apps_in_range(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Vec<(String, HashMap<String, (u64, u64)>)> {
+        let mut rows: Vec<_> = self
+            .pending_days
+            .iter()
+            .filter(|d| d.date.as_str() >= start && d.date.as_str() <= end)
+            .map(|d| (d.date.clone(), d.apps.clone()))
+            .collect();
+        if self.today.as_str() >= start && self.today.as_str() <= end {
+            rows.push((self.today.clone(), self.app_counts()));
+        }
+        rows
+    }
+    pub fn peaks_in_range(&self, start: &str, end: &str) -> (u64, u64) {
+        self.pending_days
+            .iter()
+            .filter(|d| d.date.as_str() >= start && d.date.as_str() <= end)
+            .map(|d| d.peaks)
+            .chain(
+                if self.today.as_str() >= start && self.today.as_str() <= end {
+                    Some(self.peaks())
+                } else {
+                    None
+                },
+            )
+            .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+    }
+    /// Full-day totals overlay persisted rows when exporting an unflushed
+    /// snapshot. Never add these totals to the database's existing totals.
+    pub fn snapshot_days(&self) -> Vec<DaySnapshot> {
+        let mut days = self.pending_days.clone();
+        let counts = self.get_key_counts();
+        if !counts.is_empty() {
+            days.push(DaySnapshot {
+                date: self.today.clone(),
+                counts,
+                apps: self.app_counts(),
+                peaks: self.peaks(),
+            });
+        }
+        days
+    }
+    pub fn counts_in_range(&self, start: &str, end: &str) -> Vec<(String, HashMap<String, u64>)> {
+        let mut rows: Vec<_> = self
+            .pending_days
+            .iter()
+            .filter(|d| d.date.as_str() >= start && d.date.as_str() <= end)
+            .map(|d| (d.date.clone(), d.counts.clone()))
+            .collect();
+        if self.today.as_str() >= start && self.today.as_str() <= end {
+            rows.push((self.today.clone(), self.get_key_counts()));
+        }
+        rows
+    }
+    /// Idempotent full-day writes: retrying a partially successful save cannot
+    /// lose or double-count input. Clear pending deltas only after every write.
+    pub fn has_pending_changes(&self) -> bool {
+        !self.pending_days.is_empty()
+            || !self.incremental_counts.is_empty()
+            || !self.app_incr.is_empty()
+            || !self.activity.pending.is_empty()
+    }
+    pub fn prepare_flush(&mut self) -> FlushBatch {
+        // Reuse the minute cache; `record_event` keeps it current on the hot
+        // path. If no event has arrived yet, resolve once here.
+        let sec = now_secs_i64();
+        let minute = sec.div_euclid(60);
+        let date = local_date(sec);
+        // Rotate on an actual date mismatch too: callers may set `today`
+        // directly (tests, day-rollover recovery) without touching the cache.
+        if minute != self.today_minute || self.today != date {
+            self.today_minute = minute;
+            self.rotate_day(&date);
+        }
+        FlushBatch {
+            days: self.pending_days.clone(),
+            current: DaySnapshot {
+                date: self.today.clone(),
+                counts: self.get_key_counts(),
+                apps: self.app_counts(),
+                peaks: self.peaks(),
+            },
+            delta: self.incremental_counts.clone(),
+            app_delta: self
+                .app_incr
+                .iter()
+                .map(|(k, v)| (k.to_string(), *v))
+                .collect(),
+            activity: self.activity.pending.clone(),
+        }
+    }
+    pub fn acknowledge_flush(&mut self, batch: &FlushBatch) {
+        // A flush moves counts between in-memory and persisted state; the
+        // external snapshot is unchanged but cached reports must be refreshed
+        // because their DB-query inputs changed.
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        self.persist_revision.fetch_add(1, Ordering::Relaxed);
+        self.pending_days.retain(|d| {
+            !batch
+                .days
+                .iter()
+                .chain(std::iter::once(&batch.current))
+                .any(|saved| {
+                    saved.date == d.date && saved.counts == d.counts && saved.apps == d.apps
+                })
+        });
+        if self.today == batch.current.date {
+            self.base_counts = batch.current.counts.clone();
+            self.app_base = batch.current.apps.clone();
+            for (k, v) in &batch.delta {
+                if let Some(n) = self.incremental_counts.get_mut(k) {
+                    *n = n.saturating_sub(*v);
+                }
+            }
+            self.incremental_counts.retain(|_, n| *n > 0);
+            for (k, (keys, clicks)) in &batch.app_delta {
+                if let Some(n) = self.app_incr.get_mut(k.as_str()) {
+                    n.0 = n.0.saturating_sub(*keys);
+                    n.1 = n.1.saturating_sub(*clicks);
+                }
+            }
+            self.app_incr.retain(|_, n| n.0 + n.1 > 0);
+        }
+        // Subtract committed counts, but retain the second mask for a bucket
+        // with NEW events: the DB unions masks, so replay cannot inflate time.
+        for (k, saved) in &batch.activity {
+            if let Some(n) = self.activity.pending.get_mut(k) {
+                n.keys = n.keys.saturating_sub(saved.keys);
+                n.clicks = n.clicks.saturating_sub(saved.clicks);
+                n.scrolls = n.scrolls.saturating_sub(saved.scrolls);
+            }
+        }
+        self.activity
+            .pending
+            .retain(|_, n| n.keys + n.clicks + n.scrolls > 0);
+    }
+    pub fn flush_checked(&mut self, db: &mut Database) -> Result<(), String> {
+        let batch = self.prepare_flush();
+        batch.persist(db)?;
+        self.acknowledge_flush(&batch);
+        Ok(())
+    }
+
     /// Convenience for non-key/non-click counters (e.g. scroll direction).
-    #[allow(dead_code)]
     pub fn increase_count(&mut self, key_name: &str) {
-        self.record_event(key_name, EventKind::Other, "unknown");
+        let app: Arc<str> = Arc::from("unknown");
+        self.record_event(key_name, EventKind::Other, &app);
+    }
+
+    /// O(1), without allocating/cloning the whole day's map on each input.
+    pub fn key_count(&self, key: &str) -> u64 {
+        self.base_counts.get(key).copied().unwrap_or(0)
+            + self.incremental_counts.get(key).copied().unwrap_or(0)
     }
 
     pub fn get_key_counts(&self) -> HashMap<String, u64> {
@@ -160,6 +451,7 @@ impl MonitorData {
     }
 
     pub fn import_today_data(&mut self, data: &HashMap<String, u64>, mode: ImportMode) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
         match mode {
             ImportMode::Overwrite => {
                 self.base_counts = data.clone();
@@ -172,133 +464,80 @@ impl MonitorData {
         }
     }
 
-    /// Merges incremental into base and returns a SaveResult.  In the
-    /// common `Diff` save path only `delta` is populated — the full
-    /// snapshot is no longer cloned on every tick.  On rollover, the
-    /// yesterday snapshot is taken once and stashed in the result.
-    pub fn prepare_save(&mut self) -> Option<SaveResult> {
-        let today_str = Local::now().format("%Y-%m-%d").to_string();
-
-        if self.today != today_str {
-            // Day rollover: base_counts belong to yesterday, so capture
-            // them and reset. Settle the current second window first so the
-            // final partial second is not lost from the peak.
-            self.peak_kps = self.peak_kps.max(self.cur_sec_keys);
-            self.peak_cps = self.peak_cps.max(self.cur_sec_clicks);
-            let yesterday_peak_kps = self.peak_kps;
-            let yesterday_peak_cps = self.peak_cps;
-            let yesterday_snapshot = mem::take(&mut self.base_counts);
-            let app_yesterday = mem::take(&mut self.app_base);
-            let old_today = mem::replace(&mut self.today, today_str);
-            // Merge any pending per-app increments into today's cumulative base.
-            for (app, (keys, clicks)) in self.app_incr.drain() {
-                let entry = self.app_base.entry(app).or_insert((0, 0));
-                entry.0 += keys;
-                entry.1 += clicks;
-            }
-            for (key, value) in self.incremental_counts.drain() {
-                *self.base_counts.entry(key).or_insert(0) += value;
-            }
-            // Reset peak accounting for the new day.
-            self.peak_kps = 0;
-            self.peak_cps = 0;
-            self.cur_sec_keys = 0;
-            self.cur_sec_clicks = 0;
-            self.cur_sec_epoch = now_secs();
-            return Some(SaveResult {
-                date: old_today,
-                delta: HashMap::new(),
-                yesterday_snapshot,
-                is_rollover: true,
-                peak_kps: 0,
-                peak_cps: 0,
-                yesterday_peak_kps,
-                yesterday_peak_cps,
-                app_yesterday,
-            });
-        }
-
-        if self.incremental_counts.is_empty() {
-            return None;
-        }
-
-        // Settle any open second window before reporting today's peak.
-        self.peak_kps = self.peak_kps.max(self.cur_sec_keys);
-        self.peak_cps = self.peak_cps.max(self.cur_sec_clicks);
-
-        let delta = mem::take(&mut self.incremental_counts);
-        for (key, value) in &delta {
-            *self.base_counts.entry(key.clone()).or_insert(0) += value;
-        }
-        // Merge pending per-app increments into today's cumulative base.
-        for (app, (keys, clicks)) in self.app_incr.drain() {
-            let entry = self.app_base.entry(app).or_insert((0, 0));
-            entry.0 += keys;
-            entry.1 += clicks;
-        }
-        Some(SaveResult {
-            date: self.today.clone(),
-            delta,
-            yesterday_snapshot: HashMap::new(),
-            is_rollover: false,
-            peak_kps: self.peak_kps,
-            peak_cps: self.peak_cps,
-            yesterday_peak_kps: 0,
-            yesterday_peak_cps: 0,
-            app_yesterday: HashMap::new(),
-        })
-    }
-
-    pub fn save_to_db(&mut self, db: &mut Database, update_mode: &UpdateMode) {
-        if let Some(result) = self.prepare_save() {
-            if result.is_rollover {
-                if let Err(e) = db.upsert_day_stats(&result.date, &result.yesterday_snapshot) {
-                    twarn!("data", "Rollover save failed for {}: {}", result.date, e);
-                }
-                // Persist yesterday's peak KPS/CPS to its own summary row.
-                let _ = db.upsert_daily_summary(
-                    &result.date,
-                    result.yesterday_peak_kps,
-                    result.yesterday_peak_cps,
-                );
-                let _ = db.upsert_daily_app_stats(&result.date, &result.app_yesterday);
-                if !self.base_counts.is_empty() {
-                    let _ = db.upsert_day_stats(&self.today, &self.base_counts);
-                }
-                if !self.app_base.is_empty() {
-                    let _ = db.upsert_daily_app_stats(&self.today, &self.app_base);
-                }
-            } else {
-                match update_mode {
-                    UpdateMode::Diff => {
-                        if let Err(e) = db.merge_incremental_stats(&result.date, &result.delta) {
-                            twarn!("data", "Save (diff) failed for {}: {}", result.date, e);
-                        }
-                    }
-                    UpdateMode::Full => {
-                        if let Err(e) = db.upsert_day_stats(&result.date, &self.get_key_counts()) {
-                            twarn!("data", "Save (full) failed for {}: {}", result.date, e);
-                        }
-                    }
-                }
-                // Keep the running daily peak updated.
-                if let Err(e) = db.upsert_daily_summary(&result.date, result.peak_kps, result.peak_cps) {
-                    twarn!("data", "Save summary failed for {}: {}", result.date, e);
-                }
-                // Flush per-app cumulative (keys, clicks).
-                if let Err(e) = db.upsert_daily_app_stats(&result.date, &self.app_base) {
-                    twarn!("data", "Save app stats failed for {}: {}", result.date, e);
-                }
-            }
+    pub fn save_to_db(&mut self, db: &mut Database, _update_mode: &UpdateMode) {
+        if let Err(e) = self.flush_checked(db) {
+            twarn!("data", "Save failed; pending input retained: {}", e);
         }
     }
-
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn pause_stops_every_input_class() {
+        let mut d = make_empty();
+        d.paused = true;
+        d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        d.record_event("m_left", EventKind::MouseClick, &Arc::from("test.exe"));
+        d.record_event("m_scroll_up", EventKind::Other, &Arc::from("test.exe"));
+        assert!(d.get_key_counts().is_empty());
+        assert!(d.activity.pending.is_empty());
+    }
+    #[test]
+    fn dirty_state_tracks_all_input_classes_and_flush_ack() {
+        for (key, kind) in [
+            ("a", EventKind::Keyboard),
+            ("m_left", EventKind::MouseClick),
+            ("m_scroll_up", EventKind::Other),
+        ] {
+            let mut d = make_empty();
+            assert!(!d.has_pending_changes());
+            d.record_event(key, kind, &Arc::from("test.exe"));
+            assert!(d.has_pending_changes());
+            let batch = d.prepare_flush();
+            d.acknowledge_flush(&batch);
+            assert!(!d.has_pending_changes());
+        }
+    }
+    #[test]
+    fn flush_ack_preserves_input_arriving_during_save() {
+        let mut d = make_empty();
+        let mut db = make_db();
+        d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        let batch = d.prepare_flush();
+        d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        batch.persist(&mut db).unwrap();
+        d.acknowledge_flush(&batch);
+        assert_eq!(d.get_key_counts()["a"], 2);
+        assert_eq!(d.incremental_counts["a"], 1);
+        assert!(d.has_pending_changes());
+        assert_eq!(d.activity.pending.values().map(|b| b.keys).sum::<u64>(), 1);
+    }
+    #[test]
+    fn app_counts_resume_after_restart() {
+        let mut db = make_db();
+        let mut d = MonitorData::new(&db);
+        d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        d.flush_checked(&mut db).unwrap();
+        let mut loaded = MonitorData::new(&db);
+        loaded.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        assert_eq!(loaded.app_counts()["test.exe"].0, 2);
+    }
+    #[test]
+    fn midnight_flush_includes_unsaved_previous_day_events() {
+        let mut d = make_empty();
+        let mut db = make_db();
+        d.today = "2026-01-01".into();
+        d.today_minute = -1; // force re-resolution on next event
+        d.base_counts.insert("a".into(), 10);
+        d.incremental_counts.insert("a".into(), 2);
+        d.record_event("b", EventKind::Keyboard, &Arc::from("test.exe"));
+        d.flush_checked(&mut db).unwrap();
+        assert_eq!(db.get_stats_for_day("2026-01-01")["a"], 12);
+        assert_eq!(db.get_stats_for_day(&make_today())["b"], 1);
+    }
     fn make_empty() -> MonitorData {
         let today = Local::now().format("%Y-%m-%d").to_string();
         MonitorData {
@@ -312,6 +551,12 @@ mod tests {
             cur_sec_epoch: now_secs(),
             app_base: HashMap::new(),
             app_incr: HashMap::new(),
+            today_minute: now_secs_i64().div_euclid(60),
+            activity: Default::default(),
+            paused: false,
+            pending_days: Vec::new(),
+            revision: Arc::new(AtomicU64::new(0)),
+            persist_revision: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -409,6 +654,12 @@ mod tests {
             cur_sec_epoch: now_secs(),
             app_base: HashMap::new(),
             app_incr: HashMap::new(),
+            today_minute: now_secs_i64().div_euclid(60),
+            activity: Default::default(),
+            paused: false,
+            pending_days: Vec::new(),
+            revision: Arc::new(AtomicU64::new(0)),
+            persist_revision: Arc::new(AtomicU64::new(0)),
         };
         data.increase_count("a");
         data.increase_count("b");
@@ -449,6 +700,7 @@ mod tests {
         // representable and were silently dropped by the backend.
         data.base_counts.insert("a".to_string(), 99);
         data.today = "2000-01-01".to_string();
+        data.today_minute = -1; // force re-resolution on next event
         data.increase_count("b");
 
         // save_to_db handles both saves: flushes yesterday, persists today
@@ -456,13 +708,24 @@ mod tests {
 
         assert_eq!(data.today, today);
         assert!(data.incremental_counts.is_empty());
-        assert_eq!(data.base_counts.get("b"), Some(&1), "new day's data in base");
-        assert!(!data.base_counts.contains_key("a"), "yesterday's data cleared on rollover");
+        assert_eq!(
+            data.base_counts.get("b"),
+            Some(&1),
+            "new day's data in base"
+        );
+        assert!(
+            !data.base_counts.contains_key("a"),
+            "yesterday's data cleared on rollover"
+        );
 
         let saved = db.get_stats_for_day(&today);
         assert_eq!(saved.get("b"), Some(&1), "new data in today's db entry");
         let old_saved = db.get_stats_for_day("2000-01-01");
-        assert_eq!(old_saved.get("a"), Some(&99), "old base saved to yesterday's date");
+        assert_eq!(
+            old_saved.get("a"),
+            Some(&99),
+            "old base saved to yesterday's date"
+        );
     }
 
     #[test]
@@ -482,43 +745,12 @@ mod tests {
         let saved = db.get_stats_for_day(&today);
         assert_eq!(saved.get("a"), Some(&5));
         assert_eq!(saved.get("unknown_65"), Some(&7));
-        assert_eq!(saved.get("totally_made_up"), None, "unmappable label must be dropped");
+        assert_eq!(
+            saved.get("totally_made_up"),
+            None,
+            "unmappable label must be dropped"
+        );
         assert_eq!(saved.len(), 2);
-    }
-
-    #[test]
-    fn test_prepare_save_returns_delta() {
-        let mut data = make_empty();
-        let today = make_today();
-        data.today = today.clone();
-        data.increase_count("a");
-        data.increase_count("b");
-
-        let result = data.prepare_save();
-        assert!(result.is_some());
-        let result = result.unwrap();
-        assert_eq!(result.date, today);
-        assert!(!result.is_rollover);
-        assert_eq!(result.delta.get("a"), Some(&1));
-        assert_eq!(result.delta.get("b"), Some(&1));
-        let snapshot = data.get_key_counts();
-        assert_eq!(snapshot.get("a"), Some(&1));
-        assert_eq!(snapshot.get("b"), Some(&1));
-    }
-
-    #[test]
-    fn test_prepare_save_rollover_has_empty_delta() {
-        let mut data = make_empty();
-        data.today = "2000-01-01".to_string();
-        data.base_counts.insert("old".to_string(), 42);
-
-        let result = data.prepare_save();
-        assert!(result.is_some());
-        let result = result.unwrap();
-        assert_eq!(result.date, "2000-01-01");
-        assert!(result.is_rollover);
-        assert!(result.delta.is_empty());
-        assert_eq!(result.yesterday_snapshot.get("old"), Some(&42));
     }
 
     #[test]
@@ -543,6 +775,12 @@ mod tests {
             cur_sec_epoch: now_secs(),
             app_base: HashMap::new(),
             app_incr: HashMap::new(),
+            today_minute: now_secs_i64().div_euclid(60),
+            activity: Default::default(),
+            paused: false,
+            pending_days: Vec::new(),
+            revision: Arc::new(AtomicU64::new(0)),
+            persist_revision: Arc::new(AtomicU64::new(0)),
         };
         assert_eq!(data.base_counts.get("a"), Some(&10));
 
@@ -553,7 +791,11 @@ mod tests {
 
         // Verify: incremental merge should have added to existing
         let saved = db.get_stats_for_day(&today);
-        assert_eq!(saved.get("a"), Some(&11), "a was 10, incremented by 1 -> 11");
+        assert_eq!(
+            saved.get("a"),
+            Some(&11),
+            "a was 10, incremented by 1 -> 11"
+        );
         assert_eq!(saved.get("b"), Some(&1), "b new -> 1");
 
         // Another round of diffs
@@ -562,7 +804,11 @@ mod tests {
         data.save_to_db(&mut db, &UpdateMode::Diff);
 
         let saved = db.get_stats_for_day(&today);
-        assert_eq!(saved.get("a"), Some(&12), "a was 11, incremented by 1 -> 12");
+        assert_eq!(
+            saved.get("a"),
+            Some(&12),
+            "a was 11, incremented by 1 -> 12"
+        );
         assert_eq!(saved.get("b"), Some(&1), "b unchanged");
         assert_eq!(saved.get("c"), Some(&1), "c new -> 1");
     }
@@ -573,17 +819,25 @@ mod tests {
         let today = make_today();
 
         // Keys in app A, clicks in app B, a scroll (Other) in app A.
-        data.record_event("a", EventKind::Keyboard, "code.exe");
-        data.record_event("a", EventKind::Keyboard, "code.exe");
-        data.record_event("left", EventKind::MouseClick, "explorer.exe");
-        data.record_event("m_scroll_up", EventKind::Other, "code.exe");
+        data.record_event("a", EventKind::Keyboard, &Arc::from("code.exe"));
+        data.record_event("a", EventKind::Keyboard, &Arc::from("code.exe"));
+        data.record_event("left", EventKind::MouseClick, &Arc::from("explorer.exe"));
+        data.record_event("m_scroll_up", EventKind::Other, &Arc::from("code.exe"));
 
         let mut db = make_db();
         data.save_to_db(&mut db, &UpdateMode::Full);
 
         let app_stats = db.get_daily_app_stats_range(&today, &today);
-        assert_eq!(app_stats.get("code.exe"), Some(&(2u64, 0u64)), "code.exe: 2 keys, 0 clicks");
-        assert_eq!(app_stats.get("explorer.exe"), Some(&(0u64, 1u64)), "explorer.exe: 0 keys, 1 click");
+        assert_eq!(
+            app_stats.get("code.exe"),
+            Some(&(2u64, 0u64)),
+            "code.exe: 2 keys, 0 clicks"
+        );
+        assert_eq!(
+            app_stats.get("explorer.exe"),
+            Some(&(0u64, 1u64)),
+            "explorer.exe: 0 keys, 1 click"
+        );
         // Scroll (Other) does NOT contribute to keys/clicks per app.
         assert_eq!(app_stats.get("code.exe").map(|(_, c)| c), Some(&0u64));
     }

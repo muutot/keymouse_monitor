@@ -1,6 +1,7 @@
 use std::mem;
 use std::ptr::null_mut;
-use std::sync::{atomic::AtomicUsize, Arc, OnceLock};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use parking_lot::RwLock;
@@ -24,46 +25,44 @@ use crate::{
 
 static CB: OnceLock<common::CallbackData> = OnceLock::new();
 
-// Survive system sleep/resume: low-level input hooks stop firing after the
-// machine wakes, so we re-install them on WM_POWERBROADCAST resume events.
-static mut KEYHOOK: HHOOK = null_mut();
-static mut HWND_CELL: HWND = null_mut();
-
-unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 {
-        let msg = wparam as u32;
-        let event_type = match msg {
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-                let key = keyboard::vk_to_key_with_ext(kb.vkCode, kb.flags & LLKHF_EXTENDED != 0);
-                Some(EventType::KeyPress(key))
-            }
-            WM_KEYUP | WM_SYSKEYUP => {
-                let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-                let key = keyboard::vk_to_key_with_ext(kb.vkCode, kb.flags & LLKHF_EXTENDED != 0);
-                Some(EventType::KeyRelease(key))
-            }
-            _ => None,
-        };
-
-        if let Some(et) = event_type {
-            if let Some(cb) = CB.get() {
-                common::process_event(&et, cb);
-            }
-        }
-    }
-    CallNextHookEx(null_mut(), code, wparam, lparam)
+// Keyboard uses Raw Input too: it does not depend on a low-level hook that
+// Windows can silently remove when a database/report lock delays a callback.
+fn raw_keyboard_event(vkey: u16, make_code: u16, flags: u16) -> Option<EventType> {
+    if vkey == 0xff {
+        return None;
+    } // keyboard overrun, not a key
+    let extended = u32::from(flags) & RI_KEY_E0 != 0;
+    let key = keyboard::key_from_raw(vkey, make_code, extended);
+    Some(if u32::from(flags) & RI_KEY_BREAK != 0 {
+        EventType::KeyRelease(key)
+    } else {
+        EventType::KeyPress(key)
+    })
 }
 
 unsafe fn process_raw_input(lparam: LPARAM) {
     let raw = match keymouse_rawinput::read_raw_input(lparam) {
-        Some(raw) if raw.header.dwType == RIM_TYPEMOUSE => raw,
+        Some(raw) => raw,
         _ => return,
     };
 
+    if raw.header.dwType == RIM_TYPEKEYBOARD {
+        if let Some(cb) = CB.get() {
+            let kb = &raw.data.keyboard;
+            if let Some(event) = raw_keyboard_event(kb.VKey, kb.MakeCode, kb.Flags) {
+                common::process_event(&event, cb);
+            }
+        }
+        return;
+    }
+    if raw.header.dwType != RIM_TYPEMOUSE {
+        return;
+    }
     let mouse = &raw.data.mouse;
     let flags = mouse.Anonymous.Anonymous.usButtonFlags as u32;
     if flags == 0 {
+        // Movement-only packets are intentionally discarded before app
+        // attribution or activity accounting.
         return;
     }
 
@@ -105,7 +104,9 @@ unsafe fn process_raw_input(lparam: LPARAM) {
             common::process_event(
                 &EventType::Wheel {
                     delta_x: 0,
-                    delta_y: (delta / 120) as i64,
+                    // High-resolution wheels report sub-120 deltas; dividing
+                    // by 120 would turn those into 0 and drop the event.
+                    delta_y: delta.signum() as i64,
                 },
                 cb,
             );
@@ -114,7 +115,7 @@ unsafe fn process_raw_input(lparam: LPARAM) {
             let delta = data as i16;
             common::process_event(
                 &EventType::Wheel {
-                    delta_x: (delta / 120) as i64,
+                    delta_x: delta.signum() as i64,
                     delta_y: 0,
                 },
                 cb,
@@ -131,12 +132,12 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     if msg == WM_POWERBROADCAST {
         let event = wparam as u32;
-        if event == PBT_APMRESUMEAUTOMATIC
-            || event == PBT_APMRESUMESUSPEND
-            || event == PBT_APMRESUMECRITICAL
-        {
-            // The system just woke up: low-level hooks are dead, re-arm them.
-            rearm_hooks(hwnd);
+        // PBT_APMRESUMESUSPEND always follows PBT_APMRESUMEAUTOMATIC (remote
+        // wake sends only the latter), so handling both would unhook/rehook
+        // twice for one resume and drop events in the gap.
+        if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMECRITICAL {
+            // Re-register input sinks after the system wakes.
+            register_devices(hwnd);
             return 0;
         }
         return DefWindowProcA(hwnd, msg, wparam, lparam);
@@ -144,45 +145,36 @@ unsafe extern "system" fn wnd_proc(
     DefWindowProcA(hwnd, msg, wparam, lparam)
 }
 
-/// Re-install the keyboard hook and re-register the raw input device. Called
-/// once at startup and again on every system resume.
-unsafe fn rearm_hooks(hwnd: HWND) {
-    if !KEYHOOK.is_null() {
-        UnhookWindowsHookEx(KEYHOOK);
-        KEYHOOK = null_mut();
+/// Re-register on startup/resume. No NOLEGACY: the collector must not suppress
+/// keyboard/mouse messages intended for the foreground application.
+unsafe fn register_devices(hwnd: HWND) {
+    for (usage, name) in [(0x06, "keyboard"), (0x02, "mouse")] {
+        if !keymouse_rawinput::register_raw_input_device(hwnd, 0x01, usage, RIDEV_INPUTSINK) {
+            terror!(
+                "rawinput",
+                "Failed to register {} Raw Input: {}",
+                name,
+                std::io::Error::last_os_error()
+            );
+        } else {
+            tinfo!("rawinput", "{} Raw Input armed.", name);
+        }
     }
-    let hook = SetWindowsHookExA(WH_KEYBOARD_LL, Some(keyboard_hook), null_mut(), 0);
-    if hook.is_null() {
-        terror!("rawinput", "Failed to re-install keyboard hook after resume");
-    } else {
-        KEYHOOK = hook;
-    }
-    if !keymouse_rawinput::register_raw_input_device(
-        hwnd,
-        0x01,
-        0x02,
-        RIDEV_INPUTSINK | RIDEV_NOLEGACY,
-    ) {
-        terror!(
-            "rawinput",
-            "Failed to re-register raw input device after resume"
-        );
-    }
-    tinfo!("rawinput", "Input hooks armed.");
 }
 
 pub fn start(
     data: Arc<RwLock<MonitorData>>,
     change_tx: watch::Sender<()>,
-    client_count: Arc<AtomicUsize>,
+    _client_count: Arc<AtomicUsize>,
     app_monitor: Arc<AppMonitor>,
+    feedback: Option<Arc<super::InputFeedback>>,
 ) {
     thread::spawn(move || {
         CB.set(common::CallbackData {
             data,
             change_tx,
-            client_count,
             app_monitor,
+            feedback,
         })
         .ok();
 
@@ -198,13 +190,19 @@ pub fn start(
                 }
             };
 
-            HWND_CELL = hwnd;
-            rearm_hooks(hwnd);
+            register_devices(hwnd);
 
             let mut msg = mem::zeroed();
-            while GetMessageA(&mut msg, null_mut(), 0, 0) != 0 {
+            // GetMessageA returns -1 on error; treating that as a message
+            // would dispatch a zeroed MSG in a tight loop.
+            while GetMessageA(&mut msg, null_mut(), 0, 0) > 0 {
                 if msg.message == WM_INPUT {
                     process_raw_input(msg.lParam);
+                    // Raw Input messages must be passed to DefWindowProc so
+                    // Windows can release the input buffer and perform its
+                    // internal cleanup. Skipping this accumulates resources
+                    // under sustained mouse movement.
+                    DefWindowProcA(msg.hwnd, msg.message, msg.wParam, msg.lParam);
                 } else {
                     TranslateMessage(&msg);
                     DispatchMessageA(&msg);
@@ -214,4 +212,69 @@ pub fn start(
     });
 
     tinfo!("rawinput", "Raw Input listener started.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keymouse_common::maps;
+    #[test]
+    fn raw_keyboard_events_reach_counts_and_optional_feedback() {
+        let db = crate::database::Database::new(":memory:");
+        let cb = common::CallbackData {
+            data: Arc::new(RwLock::new(MonitorData::new(&db))),
+            change_tx: watch::channel(()).0,
+            app_monitor: Arc::new(AppMonitor::new()),
+            feedback: Some(Arc::new(super::super::InputFeedback::default())),
+        };
+        let mut feedback = cb.feedback.as_ref().unwrap().subscribe();
+        for _ in 0..4 {
+            common::process_event(&raw_keyboard_event(0x41, 0x1e, 0).unwrap(), &cb);
+            assert_eq!(feedback.try_recv().unwrap(), "a");
+        }
+        assert!(cb.data.read().get_key_counts().is_empty());
+        common::process_event(
+            &raw_keyboard_event(0x41, 0x1e, RI_KEY_BREAK as u16).unwrap(),
+            &cb,
+        );
+        common::process_event(
+            &raw_keyboard_event(93, 0x5d, RI_KEY_E0 as u16).unwrap(),
+            &cb,
+        );
+        assert_eq!(feedback.try_recv().unwrap(), "menu");
+        common::process_event(
+            &raw_keyboard_event(93, 0x5d, (RI_KEY_E0 | RI_KEY_BREAK) as u16).unwrap(),
+            &cb,
+        );
+        let counts = cb.data.read().get_key_counts();
+        assert_eq!(counts.get("a"), Some(&1));
+        assert_eq!(counts.get("menu"), Some(&1));
+        assert!(feedback.try_recv().is_err());
+        drop(feedback);
+        assert!(!cb.feedback.as_ref().unwrap().is_active());
+        common::process_event(
+            &raw_keyboard_event(0x41, 0x1e, RI_KEY_BREAK as u16).unwrap(),
+            &cb,
+        );
+        assert_eq!(cb.data.read().get_key_counts().get("a"), Some(&2));
+    }
+    #[test]
+    fn raw_input_counts_on_release_and_maps_menu() {
+        assert!(matches!(
+            raw_keyboard_event(0x41, 0x1e, 0),
+            Some(EventType::KeyPress(rdev::Key::KeyA))
+        ));
+        assert!(matches!(
+            raw_keyboard_event(0x41, 0x1e, RI_KEY_BREAK as u16),
+            Some(EventType::KeyRelease(rdev::Key::KeyA))
+        ));
+        if let Some(EventType::KeyRelease(key)) =
+            raw_keyboard_event(93, 0x5d, (RI_KEY_BREAK | RI_KEY_E0) as u16)
+        {
+            assert_eq!(maps::key_to_string(&key).unwrap(), "menu");
+        } else {
+            panic!("menu release missing");
+        }
+        assert!(raw_keyboard_event(0xff, 0, 0).is_none());
+    }
 }

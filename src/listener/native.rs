@@ -1,24 +1,32 @@
 use std::mem;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::{Arc, atomic::AtomicUsize, OnceLock};
+use std::sync::{atomic::AtomicUsize, Arc, OnceLock};
 use std::thread;
 
 use parking_lot::RwLock;
 use rdev::{Button, EventType};
 use tokio::sync::watch;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
 #[allow(clippy::wildcard_imports)]
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use crate::{
-    tinfo, terror, data::MonitorData, listener::{common, keyboard},
     app_monitor::AppMonitor,
+    data::MonitorData,
+    listener::{common, keyboard},
+    terror, tinfo,
 };
 
 extern "system" {
     fn CallNextHookEx(hhk: HHOOK, code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
-    fn GetMessageA(msg: *mut MSG, hwnd: *mut std::ffi::c_void, msgfiltermin: u32, msgfiltermax: u32) -> i32;
+    fn GetMessageA(
+        msg: *mut MSG,
+        hwnd: *mut std::ffi::c_void,
+        msgfiltermin: u32,
+        msgfiltermax: u32,
+    ) -> i32;
 }
 
 // Hook handles are swapped only from the listener thread that installed them
@@ -73,12 +81,18 @@ unsafe fn msg_to_event(wparam: WPARAM, lparam: LPARAM) -> Option<EventType> {
         WM_MOUSEWHEEL => {
             let mouse = &*(lparam as *const MSLLHOOKSTRUCT);
             let delta = (mouse.mouseData >> 16) as i16;
-            Some(EventType::Wheel { delta_x: 0, delta_y: (delta / 120) as i64 })
+            Some(EventType::Wheel {
+                delta_x: 0,
+                delta_y: delta.signum() as i64,
+            })
         }
         WM_MOUSEHWHEEL => {
             let mouse = &*(lparam as *const MSLLHOOKSTRUCT);
             let delta = (mouse.mouseData >> 16) as i16;
-            Some(EventType::Wheel { delta_x: (delta / 120) as i64, delta_y: 0 })
+            Some(EventType::Wheel {
+                delta_x: delta.signum() as i64,
+                delta_y: 0,
+            })
         }
         _ => None,
     }
@@ -92,10 +106,10 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     if msg == WM_POWERBROADCAST {
         let event = wparam as u32;
-        if event == PBT_APMRESUMEAUTOMATIC
-            || event == PBT_APMRESUMESUSPEND
-            || event == PBT_APMRESUMECRITICAL
-        {
+        // PBT_APMRESUMESUSPEND is always preceded by PBT_APMRESUMEAUTOMATIC
+        // (remote wake sends only the latter), so handling it too would
+        // unhook/rehook twice for one resume and drop events in the gap.
+        if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMECRITICAL {
             // The system just woke up: low-level hooks are dead, re-arm them.
             rearm_hooks();
             return 0;
@@ -117,25 +131,46 @@ unsafe fn rearm_hooks() {
         UnhookWindowsHookEx(old_mouse);
     }
     let kb = SetWindowsHookExA(WH_KEYBOARD_LL, Some(hook_callback), null_mut(), 0);
+    if kb.is_null() {
+        terror!("native", "Failed to install keyboard hook");
+    }
     KEYBOARD_HOOK.store(kb, Ordering::Release);
     let mouse = SetWindowsHookExA(WH_MOUSE_LL, Some(hook_callback), null_mut(), 0);
+    if mouse.is_null() {
+        terror!("native", "Failed to install mouse hook");
+    }
     MOUSE_HOOK.store(mouse, Ordering::Release);
-    tinfo!("native", "Input hooks armed.");
+    if !kb.is_null() && !mouse.is_null() {
+        tinfo!("native", "Input hooks armed.");
+    }
 }
 
 pub fn start(
     data: Arc<RwLock<MonitorData>>,
     change_tx: watch::Sender<()>,
-    client_count: Arc<AtomicUsize>,
+    _client_count: Arc<AtomicUsize>,
     app_monitor: Arc<AppMonitor>,
+    feedback: Option<Arc<super::InputFeedback>>,
 ) {
     thread::spawn(move || {
         unsafe {
-            let _ = CB.set(common::CallbackData { data, change_tx, client_count, app_monitor });
+            let _ = CB.set(common::CallbackData {
+                data,
+                change_tx,
+                app_monitor,
+                feedback,
+            });
 
             // Build an invisible message window so we can receive
             // WM_POWERBROADCAST and re-arm hooks after system resume.
-            let instance = null_mut();
+            // A real module handle is required: with a NULL instance the
+            // class/window registration can silently fail, leaving no window
+            // to receive the resume broadcast.
+            let instance = GetModuleHandleA(null_mut());
+            if instance.is_null() {
+                terror!("native", "Failed to get module handle");
+                return;
+            }
             let class_name = b"KeyMouseNativeWnd\0";
             let wc = WNDCLASSEXA {
                 cbSize: std::mem::size_of::<WNDCLASSEXA>() as u32,
@@ -177,7 +212,7 @@ pub fn start(
             rearm_hooks();
 
             let mut msg = mem::zeroed();
-            while GetMessageA(&mut msg, null_mut(), 0, 0) != 0 {
+            while GetMessageA(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }

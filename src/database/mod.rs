@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::config::{
-    DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig,
-};
-use crate::{tinfo, terror, twarn};
+use tokio::sync::watch;
+
+use crate::config::{DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig};
+use crate::{terror, tinfo, twarn};
 
 mod mongodb;
 mod sqlite;
@@ -46,6 +46,7 @@ pub(crate) fn update_export_progress(
     };
     if pct != *last_pct {
         progress.current.store(current, Ordering::Relaxed);
+        progress.notify(current, total, false);
         *last_pct = pct;
     }
     pct
@@ -55,15 +56,50 @@ pub struct ExportProgress {
     pub total: AtomicU64,
     pub current: AtomicU64,
     pub done: AtomicBool,
+    /// Event-driven progress sink. When present, progress changes are pushed
+    /// directly to subscribers instead of being polled by a timer.
+    sink: Option<watch::Sender<Option<(u64, u64, bool)>>>,
 }
 
 impl ExportProgress {
     pub fn new() -> Self {
+        Self::with_sink(None)
+    }
+
+    /// Attach a watch sender so every progress change is pushed to SSE clients.
+    pub fn with_sink(sink: Option<watch::Sender<Option<(u64, u64, bool)>>>) -> Self {
         Self {
             total: AtomicU64::new(0),
             current: AtomicU64::new(0),
             done: AtomicBool::new(false),
+            sink,
         }
+    }
+
+    fn notify(&self, current: u64, total: u64, done: bool) {
+        if let Some(tx) = &self.sink {
+            let _ = tx.send(Some((current, total, done)));
+        }
+    }
+
+    /// Publish the initial total; the export loop pushes subsequent updates.
+    pub fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::Relaxed);
+        self.notify(0, total, false);
+    }
+
+    /// Push an absolute progress value (used by backends that iterate docs).
+    pub fn update_current(&self, current: u64) {
+        self.current.store(current, Ordering::Relaxed);
+        let total = self.total.load(Ordering::Relaxed);
+        self.notify(current, total, false);
+    }
+
+    /// Mark the export finished and push the completion sentinel.
+    pub fn finish(&self) {
+        self.done.store(true, Ordering::Relaxed);
+        let total = self.total.load(Ordering::Relaxed);
+        self.notify(total, total, true);
     }
 }
 
@@ -105,7 +141,26 @@ impl BackendType {
 
 pub trait DatabaseBackend: Send {
     fn get_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String>;
-    fn get_stats_for_range(&self, start_date: &str, end_date: &str) -> Result<HashMap<String, u64>, String>;
+    fn get_stats_for_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, u64>, String>;
+    /// Per-day stats in one call, used to fold live (unflushed) deltas without
+    /// issuing one query per day. Default keeps other backends working.
+    fn get_stats_by_day(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, u64>>, String> {
+        let mut out = HashMap::new();
+        for date in self.get_dates()? {
+            if date.as_str() >= start_date && date.as_str() <= end_date {
+                out.insert(date.clone(), self.get_stats_for_day(&date)?);
+            }
+        }
+        Ok(out)
+    }
     /// Per-day total counts for a date range, sorted ascending by date.
     /// Used by the frontend trend chart. Returns `(date, total)`.
     fn get_daily_totals(
@@ -118,10 +173,19 @@ pub trait DatabaseBackend: Send {
         Ok(Vec::new())
     }
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String>;
-    fn merge_incremental_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String>;
+    fn merge_incremental_stats(
+        &self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+    ) -> Result<(), String>;
     /// Persist the daily peak keys-per-second and clicks-per-second for a
     /// date. Peak values are monotonic per day, so this replaces (not adds).
-    fn upsert_daily_summary(&self, date_str: &str, peak_kps: u64, peak_cps: u64) -> Result<(), String>;
+    fn upsert_daily_summary(
+        &self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+    ) -> Result<(), String>;
     /// Load the daily peak (kps, cps) for a date, if recorded.
     fn get_daily_summary(&self, _date_str: &str) -> Result<Option<(u64, u64)>, String> {
         Ok(None)
@@ -146,13 +210,30 @@ pub trait DatabaseBackend: Send {
     }
     /// Aggregate per-app (keys, clicks) across a date range, summed per app.
     /// Used by the stats page "top apps" ranking.
-    #[allow(dead_code)]
     fn get_daily_app_stats_range(
         &self,
         _start_date: &str,
         _end_date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
         Ok(HashMap::new())
+    }
+    /// Per-day per-app stats in one call (see `get_stats_by_day`).
+    fn get_daily_app_stats_by_day(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
+        let mut out = HashMap::new();
+        for date in self.get_dates()? {
+            if date.as_str() >= start_date && date.as_str() <= end_date {
+                let mut m = HashMap::new();
+                for (app, counts) in self.get_daily_app_stats_range(&date, &date)? {
+                    m.insert(app, counts);
+                }
+                out.insert(date, m);
+            }
+        }
+        Ok(out)
     }
     fn export_to_json(
         &self,
@@ -189,16 +270,18 @@ impl Database {
             .backup
             .as_ref()
             .filter(|b| b.enable)
-            .and_then(|b| {
-                match b.target.to_lowercase().as_str() {
-                    "mongodb" => mongo_cfg.map(|mc| {
-                        let backend: Box<dyn DatabaseBackend> = Box::new(MongoBackend::new(mc));
-                        (Some(backend), b.sync_mode.clone())
-                    }),
-                    other => {
-                        twarn!("database", "Unsupported backup target '{}', skipping backup", other);
-                        None
-                    }
+            .and_then(|b| match b.target.to_lowercase().as_str() {
+                "mongodb" => mongo_cfg.map(|mc| {
+                    let backend: Box<dyn DatabaseBackend> = Box::new(MongoBackend::new(mc));
+                    (Some(backend), b.sync_mode.clone())
+                }),
+                other => {
+                    twarn!(
+                        "database",
+                        "Unsupported backup target '{}', skipping backup",
+                        other
+                    );
+                    None
                 }
             })
             .unwrap_or((None, FallbackSyncMode::Immediate));
@@ -253,15 +336,24 @@ impl Database {
     /// Full sync all primary data to backup on startup if `sync_on_start` is enabled.
     /// Used when switching to a new backup instance that already has data.
     fn maybe_initial_sync(&mut self, db_cfg: &DatabaseConfig) {
-        let Some(backup) = db_cfg.sqlite.backup.as_ref() else { return };
+        let Some(backup) = db_cfg.sqlite.backup.as_ref() else {
+            return;
+        };
         if !backup.enable || !backup.sync_on_start {
             return;
         }
         if self.fallback.is_none() {
-            tinfo!("database", "sync_on_start set but no backup configured, skipping");
+            tinfo!(
+                "database",
+                "sync_on_start set but no backup configured, skipping"
+            );
             return;
         }
-        tinfo!("database", "Initial sync: pushing all data to backup ({})...", backup.target);
+        tinfo!(
+            "database",
+            "Initial sync: pushing all data to backup ({})...",
+            backup.target
+        );
         let dates = match self.inner.get_dates() {
             Ok(d) => d,
             Err(e) => {
@@ -283,10 +375,14 @@ impl Database {
                 }
             }
         }
-        tinfo!("database", "Initial sync complete: synced {} keys across {} dates", total, dates.len());
+        tinfo!(
+            "database",
+            "Initial sync complete: synced {} keys across {} dates",
+            total,
+            dates.len()
+        );
     }
 
-    #[allow(dead_code)]
     pub fn new(db_file: &str) -> Self {
         Self::new_sqlite(
             &SqliteConfig {
@@ -302,12 +398,17 @@ impl Database {
     /// When SQLite is primary and MongoDB is backup, always writes to both.
     /// `date` records which day was modified so reconnect sync is incremental.
     /// Returns `Err` only when the data did NOT reach any backend.
-    fn write_with_fallback<F>(&mut self, op_name: &str, date: Option<&str>, primary: F) -> Result<(), String>
+    fn write_with_fallback<F>(
+        &mut self,
+        op_name: &str,
+        date: Option<&str>,
+        primary: F,
+    ) -> Result<(), String>
     where
         F: Fn(&dyn DatabaseBackend) -> Result<(), String>,
     {
-        let is_backup_mode = self.inner.backend_type() == BackendType::Sqlite
-            && self.fallback.is_some();
+        let is_backup_mode =
+            self.inner.backend_type() == BackendType::Sqlite && self.fallback.is_some();
 
         if is_backup_mode {
             // Backup mode: SQLite primary (always works) + MongoDB backup (best-effort)
@@ -365,6 +466,61 @@ impl Database {
         }
     }
 
+    fn read_checked<T>(
+        &self,
+        query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
+    ) -> Result<T, String> {
+        query(self.inner.as_ref()).or_else(|error| {
+            if let Some(fallback) = &self.fallback {
+                query(fallback.as_ref()).map_err(|e| format!("Primary: {}; fallback: {}", error, e))
+            } else {
+                Err(error)
+            }
+        })
+    }
+    pub fn dates_checked(&self) -> Result<Vec<String>, String> {
+        self.read_checked(|b| b.get_dates())
+    }
+    pub fn export_checked(&self) -> Result<String, String> {
+        self.read_checked(|b| b.export_to_json("nested", None, None, &ExportProgress::new()))
+    }
+    pub fn stats_day_checked(&self, date: &str) -> Result<HashMap<String, u64>, String> {
+        self.read_checked(|b| b.get_stats_for_day(date))
+    }
+    pub fn stats_range_checked(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<HashMap<String, u64>, String> {
+        self.read_checked(|b| b.get_stats_for_range(start, end))
+    }
+    pub fn stats_by_day_checked(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<HashMap<String, HashMap<String, u64>>, String> {
+        self.read_checked(|b| b.get_stats_by_day(start, end))
+    }
+    pub fn apps_by_day_checked(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
+        self.read_checked(|b| b.get_daily_app_stats_by_day(start, end))
+    }
+    pub fn totals_checked(&self, start: &str, end: &str) -> Result<Vec<(String, u64)>, String> {
+        self.read_checked(|b| b.get_daily_totals(start, end))
+    }
+    pub fn apps_checked(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        self.read_checked(|b| b.get_daily_app_stats_range(start, end))
+    }
+    pub fn peaks_checked(&self, start: &str, end: &str) -> Result<Vec<(String, u64, u64)>, String> {
+        self.read_checked(|b| b.get_daily_summary_range(start, end))
+    }
     fn read_with_fallback<F, T>(&self, op_name: &str, primary: F) -> T
     where
         F: Fn(&dyn DatabaseBackend) -> Result<T, String>,
@@ -397,7 +553,11 @@ impl Database {
                 if dirty.is_empty() {
                     return;
                 }
-                tinfo!("database", "Syncing {} dirty dates to backup...", dirty.len());
+                tinfo!(
+                    "database",
+                    "Syncing {} dirty dates to backup...",
+                    dirty.len()
+                );
                 if let Some(ref fb) = self.fallback {
                     let mut total = 0usize;
                     for date in &dirty {
@@ -411,7 +571,12 @@ impl Database {
                             }
                         }
                     }
-                    tinfo!("database", "Backup sync complete: synced {} keys across {} dates", total, dirty.len());
+                    tinfo!(
+                        "database",
+                        "Backup sync complete: synced {} keys across {} dates",
+                        total,
+                        dirty.len()
+                    );
                 }
             }
             BackendType::MongoDb => {
@@ -436,7 +601,12 @@ impl Database {
                             }
                         }
                     }
-                    tinfo!("database", "Sync complete: synced {} keys across {} dates", total, dates.len());
+                    tinfo!(
+                        "database",
+                        "Sync complete: synced {} keys across {} dates",
+                        total,
+                        dates.len()
+                    );
                     let _ = fb.clear_all();
                 }
             }
@@ -499,19 +669,32 @@ impl Database {
         })
     }
 
-    pub fn upsert_day_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
+    pub fn upsert_day_stats(
+        &mut self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+    ) -> Result<(), String> {
         self.write_with_fallback("upsert_day_stats", Some(date_str), |b| {
             b.upsert_day_stats(date_str, data)
         })
     }
 
-    pub fn merge_incremental_stats(&mut self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
+    pub fn merge_incremental_stats(
+        &mut self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+    ) -> Result<(), String> {
         self.write_with_fallback("merge_incremental_stats", Some(date_str), |b| {
             b.merge_incremental_stats(date_str, data)
         })
     }
 
-    pub fn upsert_daily_summary(&mut self, date_str: &str, peak_kps: u64, peak_cps: u64) -> Result<(), String> {
+    pub fn upsert_daily_summary(
+        &mut self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+    ) -> Result<(), String> {
         self.write_with_fallback("upsert_daily_summary", Some(date_str), |b| {
             b.upsert_daily_summary(date_str, peak_kps, peak_cps)
         })
@@ -564,12 +747,15 @@ impl Database {
     }
 
     pub fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
-        self.inner.import_from_json(json_str, mode)?;
+        // Parse once here so callers that already hold a `Value` can pass the
+        // dates explicitly and skip this parse entirely.
+        let dates = Self::dates_from_import_json(json_str);
+        self.import_from_json_with_dates(json_str, mode, dates)
+    }
 
-        // Mirror the import into the fallback/backup so a later failover does
-        // not silently lose the imported history, and mark the affected dates
-        // dirty so reconnect sync covers them.
-        let dates: Vec<String> = serde_json::from_str::<serde_json::Value>(json_str)
+    /// Extract affected dates from import JSON (nested or flat layout).
+    pub fn dates_from_import_json(json_str: &str) -> Vec<String> {
+        serde_json::from_str::<serde_json::Value>(json_str)
             .ok()
             .and_then(|v| {
                 v.get("records").and_then(|r| match r {
@@ -584,7 +770,20 @@ impl Database {
                     _ => None,
                 })
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub fn import_from_json_with_dates(
+        &mut self,
+        json_str: &str,
+        mode: ImportMode,
+        dates: Vec<String>,
+    ) -> Result<(), String> {
+        self.inner.import_from_json(json_str, mode)?;
+
+        // Mirror the import into the fallback/backup so a later failover does
+        // not silently lose the imported history, and mark the affected dates
+        // dirty so reconnect sync covers them.
         if let Some(ref mut fb) = self.fallback {
             if let Err(e) = fb.import_from_json(json_str, mode) {
                 twarn!("database", "Backup import failed: {}", e);
@@ -594,7 +793,6 @@ impl Database {
         self.dirty_dates.extend(dates);
         Ok(())
     }
-
 }
 
 #[cfg(test)]
@@ -604,8 +802,14 @@ mod tests {
     #[test]
     fn import_mode_rejects_unknown_values() {
         assert_eq!(ImportMode::from_str("overwrite"), Ok(ImportMode::Overwrite));
-        assert_eq!(ImportMode::from_str("\u{53e0}\u{52a0}"), Ok(ImportMode::Merge));
-        assert_eq!(ImportMode::from_str("\u{53e0}\u{52a0}"), Ok(ImportMode::Merge));
+        assert_eq!(
+            ImportMode::from_str("\u{53e0}\u{52a0}"),
+            Ok(ImportMode::Merge)
+        );
+        assert_eq!(
+            ImportMode::from_str("\u{53e0}\u{52a0}"),
+            Ok(ImportMode::Merge)
+        );
         // A typo must NOT silently become the destructive Overwrite mode.
         assert!(ImportMode::from_str("mergr").is_err());
         assert!(ImportMode::from_str("").is_err());

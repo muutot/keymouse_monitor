@@ -1,6 +1,5 @@
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Duration;
 
 use parking_lot::RwLock;
 
@@ -10,6 +9,8 @@ use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWI
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMessageA, MSG, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
+
+use crate::terror;
 
 /// Tracks the currently focused application (its executable name) so that
 /// every key/click can be attributed to the app it happened in.  This mirrors
@@ -23,26 +24,30 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` hook: the cache updates the
 /// instant the focused window changes, so there is no attribution lag on a
 /// focus switch and almost no CPU cost (the callback only runs on actual
-/// switches).  Off Windows we fall back to a light ~1s poll, since no such
-/// hook exists.
+/// switches).  Off Windows there is no such hook, so the label stays
+/// `"unknown"` — no polling loop is used.
 ///
 /// Every input event reads the cached foreground window via `current_app()`.
 ///
 /// When the process can't be opened (elevated/UAC/system UI) we fall back to
 /// the window class / title for a best-effort label instead of "unknown".
 pub struct AppMonitor {
-    current: RwLock<String>,
+    /// Refcounted, immutable label. The foreground name changes only on a
+    /// focus switch, so every input event can take an `Arc` clone (one atomic
+    /// increment) instead of copying the string.
+    current: RwLock<Arc<str>>,
 }
 
 impl AppMonitor {
     pub fn new() -> Self {
         AppMonitor {
-            current: RwLock::new(Self::unknown().to_string()),
+            current: RwLock::new(Arc::from(Self::unknown())),
         }
     }
 
     /// Cheap snapshot of the exe name of the foreground window right now.
-    pub fn current_app(&self) -> String {
+    /// Returns a refcounted handle: no string copy on the input hot path.
+    pub fn current_app(&self) -> Arc<str> {
         self.current.read().clone()
     }
 
@@ -51,15 +56,15 @@ impl AppMonitor {
     }
 
     /// Spawn the background tracker.  Uses `Arc<Self>` so the real-time hook
-    /// (or the fallback poller) can keep the latest foreground app cached.
-    pub fn start_polling(self: &Arc<Self>) {
+    /// can keep the latest foreground app cached.
+    pub fn start(self: &Arc<Self>) {
         // Expose this instance to the (static) WinEvent callback so it can
         // update the shared foreground cache.
         let _ = INSTANCE.set(Arc::clone(self));
         let this = Arc::clone(self);
         thread::spawn(move || {
             // Seed with the current foreground window before tracking starts.
-            *this.current.write() = Self::query_foreground_app();
+            *this.current.write() = Arc::from(Self::query_foreground_app());
             #[cfg(windows)]
             unsafe {
                 let hook = SetWinEventHook(
@@ -72,29 +77,21 @@ impl AppMonitor {
                     WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                 );
                 if hook.is_null() {
-                    // Hook unavailable (unexpected) — degrade to polling.
-                    loop {
-                        thread::sleep(Duration::from_millis(1000));
-                        *this.current.write() = Self::query_foreground_app();
-                    }
+                    terror!("app_monitor", "Failed to install foreground hook; attribution stays unknown");
+                    return;
                 }
                 // WINEVENT_OUTOFCONTEXT delivers foreground-change events to
                 // this thread, which must pump messages.  The callback fires
                 // synchronously as messages are retrieved, so a bare pump loop
                 // is all we need (no Translate/Dispatch required).
                 let mut msg: MSG = std::mem::zeroed();
-                while GetMessageA(&mut msg, std::ptr::null_mut(), 0, 0) != 0 {
+                while GetMessageA(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                     // hook subsystem invokes `foreground_callback` here.
                 }
                 let _ = UnhookWinEvent(hook);
             }
-            #[cfg(not(windows))]
-            {
-                loop {
-                    thread::sleep(Duration::from_millis(1000));
-                    *this.current.write() = Self::query_foreground_app();
-                }
-            }
+            // No polling fallback: without a native foreground-change event
+            // there is nothing to update, and the label stays "unknown".
         });
     }
 
@@ -213,7 +210,7 @@ unsafe extern "system" fn foreground_callback(
     _dwms_event_time: u32,
 ) {
     if let Some(inst) = INSTANCE.get() {
-        *inst.current.write() = AppMonitor::query_foreground_app();
+        *inst.current.write() = Arc::from(AppMonitor::query_foreground_app());
     }
 }
 

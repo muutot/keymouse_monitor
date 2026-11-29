@@ -1,25 +1,26 @@
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::sync::{atomic::AtomicUsize, Arc};
 use std::thread;
 
 use parking_lot::RwLock;
 use rdev::EventType;
 use tokio::sync::watch;
 
-use crate::{tinfo, terror, data::MonitorData, app_monitor::AppMonitor};
 use crate::listener::common;
+use crate::{app_monitor::AppMonitor, data::MonitorData, terror, tinfo};
 
 pub fn start(
     data: Arc<RwLock<MonitorData>>,
     change_tx: watch::Sender<()>,
-    client_count: Arc<AtomicUsize>,
+    _client_count: Arc<AtomicUsize>,
     app_monitor: Arc<AppMonitor>,
+    feedback: Option<Arc<super::InputFeedback>>,
 ) {
     thread::spawn(move || {
         let cb = common::CallbackData {
             data,
             change_tx,
-            client_count,
             app_monitor,
+            feedback,
         };
         if let Err(e) = rdev::listen(move |event| {
             // Delegate to the shared event router so attribution (per-app)

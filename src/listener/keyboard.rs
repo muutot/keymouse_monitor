@@ -1,3 +1,49 @@
+/// Raw keyboard packets use generic VK_SHIFT/VK_CONTROL/VK_MENU. Resolve
+/// left/right using make code and E0; extended navigation is not numpad.
+pub fn key_from_raw(vkey: u16, make_code: u16, extended: bool) -> rdev::Key {
+    let vk = match vkey {
+        0x10 => {
+            if make_code == 0x36 {
+                0xa1
+            } else {
+                0xa0
+            }
+        }
+        0x11 => {
+            if extended {
+                0xa3
+            } else {
+                0xa2
+            }
+        }
+        0x12 => {
+            if extended {
+                0xa5
+            } else {
+                0xa4
+            }
+        }
+        _ => vkey,
+    };
+    if !extended {
+        match vk {
+            0x2d => return rdev::Key::Kp0,
+            0x23 => return rdev::Key::Kp1,
+            0x28 => return rdev::Key::Kp2,
+            0x22 => return rdev::Key::Kp3,
+            0x25 => return rdev::Key::Kp4,
+            0x0c => return rdev::Key::Kp5,
+            0x27 => return rdev::Key::Kp6,
+            0x24 => return rdev::Key::Kp7,
+            0x26 => return rdev::Key::Kp8,
+            0x21 => return rdev::Key::Kp9,
+            0x2e => return rdev::Key::KpDelete,
+            _ => {}
+        }
+    }
+    vk_to_key_with_ext(u32::from(vk), extended)
+}
+
 pub fn vk_to_key_with_ext(vk: u32, extended: bool) -> rdev::Key {
     use rdev::Key;
     match vk {
@@ -117,5 +163,32 @@ pub fn key_from_code(code: u16) -> rdev::Key {
         110 => rdev::Key::KpDelete,
 
         _ => rdev::Key::Unknown(code.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keymouse_common::maps;
+    #[test]
+    fn raw_modifiers_numpad_and_menu_are_distinct() {
+        for (vk, scan, ext, label) in [
+            (0x10, 0x2a, false, "shift_l"),
+            (0x10, 0x36, false, "shift_r"),
+            (0x11, 0x1d, true, "ctrl_r"),
+            (0x11, 0x1d, false, "ctrl_l"),
+            (0x12, 0x38, true, "alt_r"),
+            (0x12, 0x38, false, "alt_l"),
+            (0x0d, 0x1c, true, "numpad_enter"),
+            (0x0d, 0x1c, false, "enter"),
+            (0x24, 0x47, false, "numpad7"),
+            (0x24, 0x47, true, "home"),
+            (93, 0x5d, true, "menu"),
+        ] {
+            assert_eq!(
+                maps::key_to_string(&key_from_raw(vk, scan, ext)).unwrap(),
+                label
+            );
+        }
     }
 }

@@ -113,7 +113,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/import", post(import_handler))
         .route("/api/version", get(version_handler))
         .nest_service("/static", ServeDir::new("static"))
-        .fallback_service(ServeDir::new(".").append_index_html_on_directories(true))
+        .fallback_service(ServeDir::new("dist").append_index_html_on_directories(true))
         .with_state(state)
 }
 
@@ -344,47 +344,16 @@ async fn export_handler(
         session_id,
     );
 
-    let progress = Arc::new(ExportProgress::new());
-
-    // Spawn progress poller only when a session channel exists for reporting
-    if let Some(tx) = tx.clone() {
-        let poll_progress = progress.clone();
-        tokio::spawn(async move {
-            let mut last_logged = (u64::MAX, u64::MAX, false);
-            loop {
-                let done = poll_progress.done.load(Ordering::Relaxed);
-                let total = poll_progress.total.load(Ordering::Relaxed);
-                let current = poll_progress.current.load(Ordering::Relaxed);
-                if (current, total, done) != last_logged {
-                    tdebug!(
-                        "export",
-                        "progress tick: current={}, total={}, done={}",
-                        current,
-                        total,
-                        done
-                    );
-                    last_logged = (current, total, done);
-                }
-                if done || (total > 0 && current >= total) {
-                    tdebug!("export", "progress done, sending completion sentinel");
-                    let _ = tx.send(Some((total, total, true)));
-                    break;
-                }
-                if tx.send(Some((current, total, false))).is_err() {
-                    tdebug!("export", "no SSE receivers, stopping progress poller");
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        });
-    }
+    // Progress is pushed by the exporter itself through this watch channel;
+    // no timer polls atomics any more.
+    let progress = Arc::new(ExportProgress::with_sink(tx.clone()));
 
     let export_prog = progress.clone();
 
-    // Mark export as done and clean up the session map entry.
-    // The poller (above) is responsible for sending the completion sentinel.
+    // Mark export as done (pushes the completion sentinel) and clean up the
+    // session map entry.
     let signal_done = |progress: &ExportProgress, sessions: &ExportSessions, sid: &str| {
-        progress.done.store(true, Ordering::Relaxed);
+        progress.finish();
         tdebug!("export", "done flag set");
         if !sid.is_empty() {
             sessions.write().remove(sid);
@@ -423,13 +392,9 @@ async fn export_handler(
     }
 
     let body = if pretty {
-        let value: Value = serde_json::from_str(&json_result).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("Export generated invalid JSON: {}", e)})),
-            )
-        })?;
-        serde_json::to_string_pretty(&value).expect("Value came from valid JSON")
+        // Stream a pretty representation directly from the compact JSON,
+        // avoiding a second full parse into `Value` and re-serialization.
+        pretty_json(&json_result)
     } else {
         json_result
     };
@@ -525,6 +490,59 @@ fn progress_value(val: Option<(u64, u64, bool)>) -> String {
     progress_value_inner(val).to_string()
 }
 
+/// Pretty-print compact JSON without parsing it into a `Value` first.
+/// Walk bytes once, tracking string literals, and insert newlines/indentation
+/// for object and array structure. Escapes are copied verbatim.
+fn pretty_json(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() * 2);
+    let mut indent = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in src.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '{' | '[' => {
+                out.push(ch);
+                indent += 1;
+                out.push('\n');
+                out.push_str(&"  ".repeat(indent));
+            }
+            '}' | ']' => {
+                indent = indent.saturating_sub(1);
+                out.push('\n');
+                out.push_str(&"  ".repeat(indent));
+                out.push(ch);
+            }
+            ',' => {
+                out.push(',');
+                out.push('\n');
+                out.push_str(&"  ".repeat(indent));
+            }
+            ':' => {
+                out.push(':');
+                out.push(' ');
+            }
+            c if c.is_whitespace() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[derive(Deserialize)]
 pub struct ImportParams {
     pub mode: Option<String>,
@@ -535,14 +553,8 @@ async fn import_handler(
     Query(params): Query<ImportParams>,
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mode = ImportMode::from_str(params.mode.as_deref().unwrap_or("overwrite")).map_err(
-        |e| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": e })),
-            )
-        },
-    )?;
+    let mode = ImportMode::from_str(params.mode.as_deref().unwrap_or("overwrite"))
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))?;
     let json_str = serde_json::to_string(&payload).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -621,12 +633,19 @@ async fn sse_handler(
     let stream = futures::stream::unfold(
         (data, rx, true, HashMap::<String, u64>::new(), guard),
         |(data, mut rx, first, mut last, guard)| async move {
-            if !first && rx.changed().await.is_err() {
-                return None;
-            }
-            // Coalesce rapid key events into a single push
             if !first {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                // Debounce by quiet window, not by a fixed sleep per event:
+                // keep consuming change notifications until no new one arrives
+                // within the window, then emit exactly one merged update.
+                loop {
+                    match tokio::time::timeout(Duration::from_millis(50), rx.changed()).await {
+                        Ok(Ok(())) => {
+                            let _ = rx.borrow_and_update();
+                        }
+                        Ok(Err(_)) => return None,
+                        Err(_) => break,
+                    }
+                }
             }
             let json = {
                 let current = {
@@ -638,15 +657,13 @@ async fn sse_handler(
                     last = current.clone();
                     serde_json::to_string(&current).unwrap()
                 } else {
-                    // Compute the delta of changed keys since the last push.
+                    // Counts are monotonic; emit only keys whose value changed.
                     let mut delta = serde_json::Map::new();
                     for (key, count) in &current {
                         if last.get(key) != Some(count) {
                             delta.insert(key.clone(), serde_json::json!(count));
                         }
                     }
-                    // Detect keys that disappeared (shouldn't happen in our
-                    // data model, but defensively).
                     for key in last.keys() {
                         if !current.contains_key(key) {
                             delta.insert(key.clone(), serde_json::json!(0));

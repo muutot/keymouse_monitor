@@ -1,0 +1,947 @@
+//! Desktop collector lifecycle: no HTTP listener is started in this mode.
+use crate::{
+    analytics::{self, ActivityStore},
+    app_monitor::AppMonitor,
+    config::Config,
+    data::MonitorData,
+    database::{Database, ImportMode},
+    listener,
+};
+use chrono::{Duration, Local};
+use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
+use tokio::sync::watch;
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Totals {
+    pub keys: u64,
+    pub clicks: u64,
+    pub scrolls: u64,
+    pub total: u64,
+}
+pub fn classify(counts: &HashMap<String, u64>) -> Totals {
+    let mut t = Totals::default();
+    for (k, n) in counts {
+        if k.starts_with("m_scroll_") {
+            t.scrolls += n;
+        } else if k.starts_with("m_") {
+            t.clicks += n;
+        } else {
+            t.keys += n;
+        }
+    }
+    t.total = t.keys + t.clicks + t.scrolls;
+    t
+}
+#[derive(Serialize, Deserialize)]
+struct DayMetadata {
+    date: String,
+    peak_kps: u64,
+    peak_cps: u64,
+    apps: HashMap<String, (u64, u64)>,
+}
+
+pub struct Runtime {
+    operation: Mutex<()>,
+    pub change_tx: watch::Sender<()>,
+    pub input_feedback: Arc<listener::InputFeedback>,
+    pub client_count: Arc<AtomicUsize>,
+    pub data: Arc<RwLock<MonitorData>>,
+    pub db: Arc<Mutex<Database>>,
+    activity: Mutex<ActivityStore>,
+    pub app_monitor: Arc<AppMonitor>,
+    pub config: Config,
+    pub data_dir: PathBuf,
+    pub last_save_error: Mutex<Option<String>>,
+    pub last_saved: Mutex<Option<String>>,
+    shutdown: watch::Sender<bool>,
+    timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Last computed report. Keyed by (start, end, data revision), so the
+    /// two expensive `period()` query batches are skipped when nothing
+    /// relevant changed between refreshes (e.g. focus/visibility events).
+    report_cache: Mutex<Option<((String, String, u64), Value)>>,
+    /// The "previous period" is historical data that does not change while
+    /// the user types. Cache it separately, keyed only on the persist
+    /// revision, so an active-typing report miss only recomputes the current
+    /// period instead of both (halving DB query batches).
+    previous_cache: Mutex<Option<((String, String, u64), Value)>>,
+}
+impl Runtime {
+    pub async fn start(data_dir: PathBuf) -> Result<Arc<Self>, String> {
+        Self::start_with_listener(data_dir, true).await
+    }
+    pub async fn start_with_listener(
+        data_dir: PathBuf,
+        capture: bool,
+    ) -> Result<Arc<Self>, String> {
+        crate::security::current_integrity()?.require_desktop_access()?;
+        std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+        let dir = data_dir.clone();
+        let (config, db, data, activity) = tokio::task::spawn_blocking(move || {
+            let mut config = if capture {
+                load_config(&dir)?
+            } else {
+                Config::default()
+            };
+            for file in [&mut config.database.sqlite.path, &mut config.log.file] {
+                resolve_path(file, &dir);
+            }
+            if let Some(f) = &mut config.database.mongodb.fallback {
+                resolve_path(&mut f.path, &dir);
+            }
+            if let Some(p) = Path::new(&config.log.file).parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            crate::log::init_logger(&config.log);
+            let db = Database::connect(&config.database);
+            let data = MonitorData::new(&db);
+            let activity = ActivityStore::open(&dir.join("activity.sqlite"))?;
+            Ok::<_, String>((config, db, data, activity))
+        })
+        .await
+        .map_err(|e| {
+            if e.is_panic() {
+                let payload = e.into_panic();
+                let reason = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("未知存储初始化错误");
+                format!("初始化存储失败：{reason}")
+            } else {
+                e.to_string()
+            }
+        })??;
+        let app_monitor = Arc::new(AppMonitor::new());
+        if capture {
+            app_monitor.start();
+        }
+        let (shutdown, stop) = watch::channel(false);
+        let (changes, _) = watch::channel(());
+        let client_count = Arc::new(AtomicUsize::new(0));
+        let runtime = Arc::new(Self {
+            input_feedback: Arc::new(listener::InputFeedback::default()),
+            operation: Mutex::new(()),
+            change_tx: changes.clone(),
+            client_count: client_count.clone(),
+            data: Arc::new(RwLock::new(data)),
+            db: Arc::new(Mutex::new(db)),
+            activity: Mutex::new(activity),
+            app_monitor,
+            config,
+            data_dir,
+            last_save_error: Mutex::new(None),
+            last_saved: Mutex::new(None),
+            shutdown,
+            timer: Mutex::new(None),
+            report_cache: Mutex::new(None),
+            previous_cache: Mutex::new(None),
+        });
+        if capture {
+            listener::start_with_feedback(
+                listener::ListenerKind::from_str(&runtime.config.listener),
+                runtime.data.clone(),
+                changes,
+                client_count,
+                runtime.app_monitor.clone(),
+                Some(runtime.input_feedback.clone()),
+            );
+        }
+        let rt = runtime.clone();
+        let interval = std::time::Duration::from_secs(rt.config.save_interval_secs.clamp(1, 300));
+        let timer = tokio::spawn(save_loop(rt, interval, stop));
+        *runtime.timer.lock() = Some(timer);
+        Ok(runtime)
+    }
+    pub fn flush(&self) -> Result<(), String> {
+        let _operation = self.operation.lock();
+        // No-op saves must not rewrite the full day or invalidate caches.
+        if !self.data.read().has_pending_changes() && self.last_save_error.lock().is_none() {
+            return Ok(());
+        }
+        let result: Result<(), String> = (|| {
+            self.db.lock().try_reconnect();
+            let batch = self.data.write().prepare_flush();
+            batch.persist(&mut self.db.lock())?;
+            self.activity.lock().flush(&batch.activity)?;
+            self.data.write().acknowledge_flush(&batch);
+            Ok(())
+        })();
+        match &result {
+            Ok(()) => {
+                *self.last_saved.lock() = Some(Local::now().to_rfc3339());
+                *self.last_save_error.lock() = None;
+                self.change_tx.send_modify(|_| ());
+            }
+            Err(e) => {
+                *self.last_save_error.lock() = Some(e.clone());
+                // Notify so the UI can surface the error banner even when no
+                // further input events arrive (e.g. while paused).
+                self.change_tx.send_modify(|_| ());
+            }
+        };
+        result
+    }
+    pub async fn stop(self: &Arc<Self>) -> Result<(), String> {
+        // Remember the previous state so a failed save can restore it: leaving
+        // the collector paused after a recoverable save error would silently
+        // stop capture while the user believes it is still running.
+        let previous_paused = {
+            let mut d = self.data.write();
+            let previous = d.paused;
+            d.paused = true;
+            previous
+        };
+
+        let rt = self.clone();
+        let first = tokio::task::spawn_blocking(move || rt.flush())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+
+        // Teardown must happen even when the first flush fails: otherwise the
+        // timer keeps running (and keeps writing) while shutdown is reported
+        // as failed.
+        let _ = self.shutdown.send(true);
+        let timer = self.timer.lock().take();
+        if let Some(t) = timer {
+            let _ = t.await;
+        }
+        let rt = self.clone();
+        let second = tokio::task::spawn_blocking(move || rt.flush())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+
+        match first.and(second) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.data.write().paused = previous_paused;
+                Err(e)
+            }
+        }
+    }
+    pub fn status(&self) -> Value {
+        let d = self.data.read();
+        let rates = d.rates();
+        json!({"paused":d.paused,"today":d.today,"counts":d.get_key_counts(),"kps":rates.0,"cps":rates.1,"app":&*self.app_monitor.current_app(),"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs})
+    }
+    /// Release large report/session snapshots when all UIs have closed.
+    pub fn release_ui_memory(&self) {
+        let _operation = self.operation.lock();
+        self.report_cache.lock().take();
+        self.previous_cache.lock().take();
+    }
+    /// Memory-only catch-up on show/subscribe or a lagged bounded stream.
+    pub fn live_key_counts(&self) -> Vec<listener::CountUpdate> {
+        let data = self.data.read();
+        let revision = data.revision();
+        data.counts_in_range("0001-01-01", "9999-12-31")
+            .into_iter()
+            .flat_map(|(date, counts)| {
+                counts
+                    .into_iter()
+                    .map(move |(key, count)| listener::CountUpdate {
+                        key: key.into(),
+                        count,
+                        date: date.clone(),
+                        revision,
+                    })
+            })
+            .collect()
+    }
+    pub fn change_receiver(&self) -> watch::Receiver<()> {
+        self.change_tx.subscribe()
+    }
+    pub fn set_paused(&self, paused: bool) -> Value {
+        self.data.write().paused = paused;
+        self.change_tx.send_modify(|_| ());
+        self.status()
+    }
+    /// Flip the paused flag in a single critical section. The tray menu uses
+    /// this to avoid a check-then-act race with the main window's pause button.
+    pub fn toggle_paused(&self) -> Value {
+        {
+            let mut d = self.data.write();
+            d.paused = !d.paused;
+        }
+        self.change_tx.send_modify(|_| ());
+        self.status()
+    }
+    pub fn report(&self, start: &str, end: &str) -> Result<Value, String> {
+        let _operation = self.operation.lock();
+        // Reuse the last report while in-memory data is unchanged. Revision is
+        // bumped on every event/flush/import, so this is always fresh.
+        let revision = self.data.read().revision();
+        // Avoid allocating two Strings on every cache hit (the common case
+        // during idle/focus refresh): compare borrowed keys in place.
+        if let Some(cached) = self.report_cache.lock().as_ref() {
+            let (cs, ce, cr) = &cached.0;
+            if *cr == revision && cs == start && ce == end {
+                return Ok(cached.1.clone());
+            }
+        }
+        let key = (start.to_string(), end.to_string(), revision);
+        let (a, b) = analytics::validate_range(start, end)?;
+        let days = (b - a).num_days() + 1;
+        let previous_start = (a - Duration::days(days)).to_string();
+        let previous_end = (a - Duration::days(1)).to_string();
+        let current = self.period(start, end)?;
+        // Historical previous period is immutable while typing: reuse the
+        // cached result unless persisted data changed (flush/import/rollover).
+        let prev_rev = self.data.read().persist_revision();
+        let previous = {
+            let cached = self.previous_cache.lock();
+            let hit = cached.as_ref().map_or(false, |((s, e, r), _)| {
+                *r == prev_rev && s == &previous_start && e == &previous_end
+            });
+            if hit {
+                cached.as_ref().unwrap().1.clone()
+            } else {
+                // Release the cache lock before the DB query (no reentrancy).
+                drop(cached);
+                let value = self.period(&previous_start, &previous_end)?;
+                *self.previous_cache.lock() = Some((
+                    (previous_start.clone(), previous_end.clone(), prev_rev),
+                    value.clone(),
+                ));
+                value
+            }
+        };
+        let value = json!({"start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous});
+        *self.report_cache.lock() = Some((key, value.clone()));
+        Ok(value)
+    }
+    fn period(&self, start: &str, end: &str) -> Result<Value, String> {
+        // Keep lock order consistent with flush; persisted + pending is one snapshot.
+        let (live_counts, live_apps, live_peaks, pending, live_revision) = {
+            let d = self.data.read();
+            (
+                d.counts_in_range(start, end),
+                d.apps_in_range(start, end),
+                d.peaks_in_range(start, end),
+                d.activity.pending.clone(),
+                d.revision(),
+            )
+        };
+        // Same capture instant as the report's live totals, so a delayed
+        // report cannot double-count or roll back the fast key display.
+        let live_days: BTreeMap<_, _> = live_counts
+            .iter()
+            .map(|(date, counts)| (date, counts))
+            .collect();
+        let live_snapshot = json!({"revision": live_revision, "days": live_days});
+        let db = self.db.lock();
+        let activity = self.activity.lock();
+        let mut counts = db.stats_range_checked(start, end)?;
+        // `stats_by_day_checked` already scans the full wide table; derive the
+        // per-day totals from it instead of issuing a second identical scan
+        // (`totals_checked`). Both sum the same non-zero cells, so the values
+        // are identical while one full table pass is eliminated per report.
+        let persisted_by_day = db.stats_by_day_checked(start, end)?;
+        let mut daily: BTreeMap<String, u64> = persisted_by_day
+            .iter()
+            .map(|(date, map)| (date.clone(), map.values().sum()))
+            .collect();
+        let apps_by_day = db.apps_by_day_checked(start, end)?;
+        // Same elimination for the app table: `apps_by_day_checked` already
+        // scanned it, so fold the range aggregate from that map instead of a
+        // second `GROUP BY app` pass.
+        let mut apps: HashMap<String, (u64, u64)> = HashMap::new();
+        for per_day in apps_by_day.values() {
+            for (app, &(k, c)) in per_day {
+                let entry = apps.entry(app.clone()).or_insert((0, 0));
+                entry.0 += k;
+                entry.1 += c;
+            }
+        }
+        for (date, live) in live_counts {
+            if let Some(persisted) = persisted_by_day.get(&date) {
+                for (k, v) in persisted {
+                    if let Some(n) = counts.get_mut(k) {
+                        *n = n.saturating_sub(*v);
+                    }
+                }
+            }
+            for (k, v) in &live {
+                *counts.entry(k.clone()).or_insert(0) += v;
+            }
+            daily.insert(date, live.values().sum());
+        }
+        for (date, live) in live_apps {
+            if let Some(persisted) = apps_by_day.get(&date) {
+                for (app, (k, c)) in persisted {
+                    if let Some(n) = apps.get_mut(app) {
+                        n.0 = n.0.saturating_sub(*k);
+                        n.1 = n.1.saturating_sub(*c);
+                    }
+                }
+            }
+            for (app, (k, c)) in live {
+                let n = apps.entry(app).or_insert((0, 0));
+                n.0 += k;
+                n.1 += c;
+            }
+        }
+        let mut peaks = (0, 0);
+        for (_, k, c) in db.peaks_checked(start, end)? {
+            peaks.0 = peaks.0.max(k);
+            peaks.1 = peaks.1.max(c);
+        }
+        peaks.0 = peaks.0.max(live_peaks.0);
+        peaks.1 = peaks.1.max(live_peaks.1);
+        let rows = analytics::merge_pending(activity.range(start, end)?, &pending, start, end);
+        let coverage = activity
+            .coverage_start()
+            .or_else(|| pending.values().map(|b| b.date.clone()).min());
+        let report = analytics::summarize(&rows, coverage);
+        let mut ranked:Vec<_>=apps.into_iter().map(|(app,(keys,clicks))|json!({"app":app,"keys":keys,"clicks":clicks,"total":keys+clicks})).collect();
+        ranked.sort_by_key(|a| std::cmp::Reverse(a["total"].as_u64().unwrap_or(0)));
+        let (a, b) = analytics::validate_range(start, end)?;
+        let daily: Vec<_> = (0..=(b - a).num_days())
+            .map(|offset| {
+                let date = (a + Duration::days(offset)).to_string();
+                json!({"date":date,"total":daily.get(&date).copied().unwrap_or(0)})
+            })
+            .collect();
+        let active_days = daily
+            .iter()
+            .filter(|d| d["total"].as_u64().unwrap_or(0) > 0)
+            .count();
+        Ok(
+            json!({"live_counts":live_snapshot,"totals":classify(&counts),"counts":counts,"daily":daily,"apps":ranked,"peak_kps":peaks.0,"peak_cps":peaks.1,"active_days":active_days,"activity":report}),
+        )
+    }
+    /// A failed save must not prevent recovery of the still-live counters.
+    pub fn export(&self) -> Result<String, String> {
+        let save_error = self.flush().err();
+        self.snapshot_backup(save_error)
+    }
+    /// Read-only backup: never clears pending changes or writes to either DB.
+    pub fn export_snapshot(&self) -> Result<String, String> {
+        let save_error = self.last_save_error.lock().clone();
+        self.snapshot_backup(save_error)
+    }
+    fn snapshot_backup(&self, save_error: Option<String>) -> Result<String, String> {
+        let _operation = self.operation.lock();
+        // Freeze the live part at one instant while excluding saves/imports.
+        // Release the data lock before DB queries so capture is not blocked.
+        let (days, pending, unflushed) = {
+            let data = self.data.read();
+            (
+                data.snapshot_days(),
+                data.activity.pending.clone(),
+                data.has_pending_changes(),
+            )
+        };
+        let db = self.db.lock();
+        let mut legacy: Value =
+            serde_json::from_str(&db.export_checked()?).map_err(|e| e.to_string())?;
+        let records = legacy
+            .get_mut("records")
+            .and_then(Value::as_object_mut)
+            .ok_or("备份数据库记录格式无效")?;
+        // These are full-day totals, not deltas. Replace a partly saved day
+        // rather than adding it again after a failed companion DB write.
+        for day in &days {
+            records.insert(day.date.clone(), json!(day.counts));
+        }
+        let mut dates: Vec<_> = records.keys().cloned().collect();
+        dates.sort();
+        let first = dates.first().cloned().unwrap_or_default();
+        let last = dates.last().cloned().unwrap_or_default();
+        let mut peaks_by_day: HashMap<String, (u64, u64)> = if dates.is_empty() {
+            HashMap::new()
+        } else {
+            db.peaks_checked(&first, &last)?
+                .into_iter()
+                .map(|(d, k, c)| (d, (k, c)))
+                .collect()
+        };
+        let mut apps_by_day = if dates.is_empty() {
+            HashMap::new()
+        } else {
+            db.apps_by_day_checked(&first, &last)?
+        };
+        for day in days {
+            peaks_by_day.insert(day.date.clone(), day.peaks);
+            apps_by_day.insert(day.date, day.apps);
+        }
+        let metadata: Vec<_> = dates
+            .into_iter()
+            .map(|date| DayMetadata {
+                apps: apps_by_day.remove(&date).unwrap_or_default(),
+                peak_kps: peaks_by_day.get(&date).map(|p| p.0).unwrap_or(0),
+                peak_cps: peaks_by_day.get(&date).map(|p| p.1).unwrap_or(0),
+                date,
+            })
+            .collect();
+        drop(db);
+        let activity = self.activity.lock().snapshot(&pending)?;
+        serde_json::to_string_pretty(&json!({
+            "schema":"keymouse-desktop/v1", "exported_at":Local::now().to_rfc3339(),
+            "legacy":legacy, "activity":activity, "metadata":metadata,
+            "unflushed_snapshot":unflushed, "save_error":save_error
+        }))
+        .map_err(|e| e.to_string())
+    }
+    pub fn import(&self, text: &str) -> Result<(), String> {
+        if text.len() > 100 * 1024 * 1024 {
+            return Err("导入文件超过 100MB 限制".into());
+        }
+        let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let metadata: Vec<DayMetadata> = if value["schema"] == "keymouse-desktop/v1" {
+            serde_json::from_value(value.get("metadata").cloned().unwrap_or(json!([])))
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        for d in &metadata {
+            chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map_err(|_| "日统计日期无效")?;
+            if d.peak_kps > i64::MAX as u64
+                || d.peak_cps > i64::MAX as u64
+                || d.apps
+                    .values()
+                    .any(|(k, c)| *k > i64::MAX as u64 || *c > i64::MAX as u64)
+            {
+                return Err("日统计计数过大".into());
+            }
+        }
+        let (legacy, rows) = if value["schema"] == "keymouse-desktop/v1" {
+            let rows: Vec<analytics::Bucket> =
+                serde_json::from_value(value["activity"].clone()).map_err(|e| e.to_string())?;
+            for r in &rows {
+                if r.keys > i64::MAX as u64
+                    || r.clicks > i64::MAX as u64
+                    || r.scrolls > i64::MAX as u64
+                    || r.app.len() > 512
+                    || r.minute < 0
+                    || r.minute % 60 != 0
+                    || r.active_mask >> 60 != 0
+                    || chrono::NaiveDate::parse_from_str(&r.date, "%Y-%m-%d").is_err()
+                {
+                    return Err("活动记录格式无效".into());
+                }
+            }
+            (value["legacy"].clone(), rows)
+        } else if value.get("schema").is_some() {
+            return Err("不支持的备份版本".into());
+        } else {
+            (value, Vec::new())
+        };
+        let paused = {
+            let mut d = self.data.write();
+            let previous = d.paused;
+            d.paused = true;
+            previous
+        };
+        if let Err(error) = self.flush() {
+            self.data.write().paused = paused;
+            return Err(error);
+        }
+        let _operation = self.operation.lock();
+        let mut db = self.db.lock();
+        // `legacy` was already parsed above; derive affected dates from it so
+        // the database layer does not parse the whole JSON a second time.
+        let import_dates: Vec<String> = legacy
+            .get("records")
+            .and_then(|r| match r {
+                Value::Object(obj) => Some(obj.keys().cloned().collect()),
+                Value::Array(arr) => Some(
+                    arr.iter()
+                        .filter_map(|it| it.get("date").and_then(|d| d.as_str().map(String::from)))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let result = (|| {
+            db.import_from_json_with_dates(
+                &legacy.to_string(),
+                ImportMode::Overwrite,
+                import_dates,
+            )?;
+            for meta in metadata {
+                db.upsert_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps)?;
+                db.upsert_daily_app_stats(&meta.date, &meta.apps)?;
+            }
+            self.activity.lock().replace_import(&rows)?;
+            Ok::<_, String>(())
+        })();
+        // Only swap the in-memory snapshot when the whole import succeeded.
+        // A partial failure (e.g. day stats written but activity replace
+        // failed) must not discard the pending in-memory increments; restoring
+        // the previous paused state keeps the collector in a known state.
+        match &result {
+            Ok(()) => {
+                let mut loaded = MonitorData::new(&db);
+                loaded.paused = paused;
+                // Carry the revision handle across the snapshot swap so the
+                // cached report is always invalidated by the import.
+                {
+                    let guard = self.data.read();
+                    loaded.revision = Arc::clone(&guard.revision);
+                    loaded.persist_revision = Arc::clone(&guard.persist_revision);
+                }
+                loaded.revision.fetch_add(1, Ordering::Relaxed);
+                loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
+                *self.data.write() = loaded;
+            }
+            Err(_) => {
+                self.data.write().paused = paused;
+                self.change_tx.send_modify(|_| ());
+            }
+        }
+        result
+    }
+}
+/// Block on changes when clean; arm one fixed deadline only while dirty.
+async fn save_loop(
+    rt: Arc<Runtime>,
+    interval: std::time::Duration,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut changes = rt.change_receiver();
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        if !rt.data.read().has_pending_changes() && rt.last_save_error.lock().is_none() {
+            tokio::select! {
+                result = changes.changed() => { if result.is_err() { break; } },
+                _ = stop.changed() => break,
+            }
+            continue;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {},
+            _ = stop.changed() => break,
+        }
+        let save = rt.clone();
+        let _ = tokio::task::spawn_blocking(move || save.flush()).await;
+        let _ = changes.borrow_and_update();
+    }
+}
+
+fn resolve_path(file: &mut String, dir: &Path) {
+    if file != ":memory:" && Path::new(file).is_relative() {
+        *file = dir.join(&*file).to_string_lossy().to_string();
+    }
+}
+fn load_config(dir: &Path) -> Result<Config, String> {
+    let target = dir.join("config.json");
+    if !target.exists() {
+        // Preserve portable legacy installs by migrating only the executable's
+        // own directory. Never search the current working directory: launching
+        // from an unrelated folder that happens to contain a config.json would
+        // silently bind this app to that folder's database.
+        let old = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .filter(|p| p != dir && p.join("config.json").exists());
+        let mut cfg = if let Some(ref old) = old {
+            let mut cfg: Config = serde_json::from_str(
+                &std::fs::read_to_string(old.join("config.json")).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            resolve_path(&mut cfg.database.sqlite.path, old);
+            if let Some(f) = &mut cfg.database.mongodb.fallback {
+                resolve_path(&mut f.path, old);
+            }
+            cfg
+        } else {
+            Config::default()
+        };
+        // Existing bare monitor.sqlite without config: keep its absolute path.
+        if old.is_none() {
+            if let Ok(cwd) = std::env::current_dir() {
+                if cwd.join("monitor.sqlite").exists() {
+                    cfg.database.sqlite.path = cwd.join("monitor.sqlite").to_string_lossy().into();
+                }
+            }
+        }
+        std::fs::write(
+            &target,
+            serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    serde_json::from_str(&std::fs::read_to_string(target).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("config.json 无效: {}", e))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn runtime() -> Runtime {
+        let db = Database::new(":memory:");
+        let data = MonitorData::new(&db);
+        let (changes, _) = watch::channel(());
+        let (shutdown, _) = watch::channel(false);
+        Runtime {
+            input_feedback: Arc::new(listener::InputFeedback::default()),
+            operation: Mutex::new(()),
+            change_tx: changes,
+            client_count: Arc::new(AtomicUsize::new(0)),
+            data: Arc::new(RwLock::new(data)),
+            db: Arc::new(Mutex::new(db)),
+            activity: Mutex::new(ActivityStore::open(Path::new(":memory:")).unwrap()),
+            app_monitor: Arc::new(AppMonitor::new()),
+            config: Config::default(),
+            data_dir: PathBuf::new(),
+            last_save_error: Mutex::new(None),
+            last_saved: Mutex::new(None),
+            shutdown,
+            timer: Mutex::new(None),
+            report_cache: Mutex::new(None),
+            previous_cache: Mutex::new(None),
+        }
+    }
+    fn seed(rt: &Runtime) {
+        let mut d = rt.data.write();
+        for _ in 0..7 {
+            d.record_event(
+                "a",
+                crate::data::EventKind::Keyboard,
+                &std::sync::Arc::from("test.exe"),
+            );
+        }
+        for _ in 0..3 {
+            d.record_event(
+                "m_left",
+                crate::data::EventKind::MouseClick,
+                &std::sync::Arc::from("test.exe"),
+            );
+        }
+        d.record_event(
+            "m_scroll_up",
+            crate::data::EventKind::Other,
+            &std::sync::Arc::from("test.exe"),
+        );
+    }
+    #[test]
+    fn live_count_baseline_matches_report_and_memory_snapshot_without_saving() {
+        let rt = runtime();
+        seed(&rt);
+        let day = rt.data.read().today.clone();
+        let report = rt.report(&day, &day).unwrap();
+        let baseline = &report["current"]["live_counts"];
+        assert_eq!(baseline["days"][&day]["a"], 7);
+        let revision = baseline["revision"].as_u64().unwrap();
+        seed(&rt);
+        let updates = rt.live_key_counts();
+        let a = updates.iter().find(|u| u.key == "a").unwrap();
+        assert_eq!(a.count, 14);
+        assert_eq!(a.date, day);
+        assert!(a.revision > revision);
+        assert!(rt.data.read().has_pending_changes());
+        rt.flush().unwrap();
+        let fresh = rt.report(&day, &day).unwrap();
+        assert_eq!(fresh["current"]["counts"]["a"], 14);
+        assert_eq!(fresh["current"]["live_counts"]["days"][&day]["a"], 14);
+        assert!(
+            fresh["current"]["live_counts"]["revision"]
+                .as_u64()
+                .unwrap()
+                > a.revision
+        );
+    }
+    #[test]
+    fn read_only_snapshot_keeps_pending_and_restores_exactly_once() {
+        let rt = runtime();
+        seed(&rt);
+        rt.flush().unwrap();
+        seed(&rt);
+        let revision = rt.data.read().revision();
+        let backup = rt.export_snapshot().unwrap();
+        assert!(rt.data.read().has_pending_changes());
+        assert_eq!(rt.data.read().revision(), revision);
+        let value: Value = serde_json::from_str(&backup).unwrap();
+        assert_eq!(value["unflushed_snapshot"], true);
+        assert!(value["save_error"].is_null());
+        let restored = runtime();
+        restored.import(&backup).unwrap();
+        restored.import(&backup).unwrap();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let r = restored.report(&today, &today).unwrap();
+        assert_eq!(r["current"]["totals"]["total"], 22);
+        assert_eq!(r["current"]["apps"][0]["keys"], 14);
+        assert_eq!(r["current"]["activity"]["apps"][0]["keys"], 14);
+    }
+    #[test]
+    fn failed_companion_save_still_exports_live_data_without_double_counting() {
+        let rt = runtime();
+        seed(&rt);
+        rt.activity.lock().block_writes_for_test();
+        let backup = rt.export().unwrap();
+        assert!(rt.data.read().has_pending_changes());
+        let value: Value = serde_json::from_str(&backup).unwrap();
+        assert_eq!(value["unflushed_snapshot"], true);
+        assert!(value["save_error"].as_str().unwrap().contains("readonly"));
+        // The day DB already saved successfully; the backup must not add it.
+        let restored = runtime();
+        restored.import(&backup).unwrap();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let r = restored.report(&today, &today).unwrap();
+        assert_eq!(r["current"]["totals"]["total"], 11);
+        assert_eq!(r["current"]["apps"][0]["keys"], 7);
+        assert_eq!(r["current"]["activity"]["apps"][0]["keys"], 7);
+    }
+    #[tokio::test]
+    async fn save_loop_is_idle_when_clean_and_commits_during_continuous_input() {
+        let rt = Arc::new(runtime());
+        let (stop, rx) = watch::channel(false);
+        let timer = tokio::spawn(save_loop(
+            rt.clone(),
+            std::time::Duration::from_millis(20),
+            rx,
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(rt.last_saved.lock().is_none());
+        let producer_rt = rt.clone();
+        let producer = tokio::spawn(async move {
+            for _ in 0..100 {
+                producer_rt.data.write().record_event(
+                    "a",
+                    crate::data::EventKind::Keyboard,
+                    &Arc::from("test.exe"),
+                );
+                producer_rt.change_tx.send_modify(|_| ());
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_millis(250), async {
+            while rt.last_saved.lock().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("continuous input must not postpone the save deadline");
+        assert!(!producer.is_finished());
+        producer.abort();
+        let _ = stop.send(true);
+        timer.await.unwrap();
+        rt.flush().unwrap();
+        assert!(!rt.data.read().has_pending_changes());
+    }
+    #[test]
+    fn clean_flush_does_not_write_notify_or_invalidate_cache() {
+        let rt = runtime();
+        seed(&rt);
+        rt.flush().unwrap();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        rt.report(&today, &today).unwrap();
+        let changes = rt.change_receiver();
+        let revision = rt.data.read().revision();
+        let saved = rt.last_saved.lock().clone();
+        rt.flush().unwrap();
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(rt.data.read().revision(), revision);
+        assert_eq!(*rt.last_saved.lock(), saved);
+        assert!(rt.report_cache.lock().is_some());
+    }
+    #[test]
+    fn tray_releases_ui_caches_without_affecting_capture() {
+        let rt = runtime();
+        seed(&rt);
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let before = rt.report(&today, &today).unwrap();
+        assert!(rt.report_cache.lock().is_some());
+        rt.release_ui_memory();
+        assert!(rt.report_cache.lock().is_none());
+        assert!(rt.previous_cache.lock().is_none());
+        assert_eq!(rt.report(&today, &today).unwrap(), before);
+        assert!(!rt.data.read().paused);
+    }
+    #[test]
+    fn live_counts_do_not_double_count_after_flush() {
+        let rt = runtime();
+        seed(&rt);
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let before = rt.report(&today, &today).unwrap();
+        rt.flush().unwrap();
+        let after = rt.report(&today, &today).unwrap();
+        assert_eq!(before["current"]["totals"], after["current"]["totals"]);
+        assert_eq!(after["current"]["totals"]["total"], 11);
+        assert_eq!(
+            before["current"]["activity"]["active_seconds"],
+            after["current"]["activity"]["active_seconds"]
+        );
+    }
+    #[test]
+    fn report_cache_reuses_result_and_invalidates_on_new_event() {
+        let rt = runtime();
+        seed(&rt);
+        let today = Local::now().format("%Y-%m-%d").to_string();
+
+        let first = rt.report(&today, &today).unwrap();
+        // No data changed: the cached value must be served unchanged.
+        let second = rt.report(&today, &today).unwrap();
+        assert_eq!(first, second);
+
+        // A new input event bumps the revision and must invalidate the cache.
+        rt.data.write().record_event(
+            "b",
+            crate::data::EventKind::Keyboard,
+            &std::sync::Arc::from("test.exe"),
+        );
+        let third = rt.report(&today, &today).unwrap();
+        assert_eq!(third["current"]["totals"]["total"], 12);
+        assert_ne!(third, first);
+    }
+
+    #[test]
+    fn backup_restore_is_idempotent_and_includes_activity() {
+        let rt = runtime();
+        seed(&rt);
+        let text = rt.export().unwrap();
+        let restored = runtime();
+        restored.import(&text).unwrap();
+        restored.import(&text).unwrap();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let r = restored.report(&today, &today).unwrap();
+        assert_eq!(r["current"]["totals"]["total"], 11);
+        assert_eq!(r["current"]["activity"]["session_count"], 1);
+        assert_eq!(r["current"]["apps"][0]["keys"], 7);
+    }
+    #[test]
+    fn scroll_is_not_a_click() {
+        let t = classify(&HashMap::from([
+            ("a".into(), 10),
+            ("m_left".into(), 3),
+            ("m_scroll_up".into(), 8),
+        ]));
+        assert_eq!((t.keys, t.clicks, t.scrolls, t.total), (10, 3, 8, 21));
+    }
+
+    #[test]
+    fn import_rejects_negative_minute_timestamps() {
+        // -60 % 60 == 0 in Rust, so the modulo check alone accepted negative
+        // minutes and produced pre-1970 session timestamps.
+        let rt = runtime();
+        let bad = json!({
+            "schema": "keymouse-desktop/v1",
+            "legacy": {},
+            "activity": [{
+                "minute": -60,
+                "date": "2026-01-01",
+                "app": "test.exe",
+                "keys": 1,
+                "clicks": 0,
+                "scrolls": 0,
+                "active_mask": 1
+            }],
+            "metadata": []
+        })
+        .to_string();
+        assert!(rt.import(&bad).is_err());
+    }
+}

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::Arc;
 
 use parking_lot::RwLock;
 use rdev::EventType;
@@ -10,15 +10,25 @@ use crate::data::{EventKind, MonitorData};
 use keymouse_common::maps;
 
 pub struct CallbackData {
+    pub feedback: Option<Arc<super::InputFeedback>>,
     pub data: Arc<RwLock<MonitorData>>,
     pub change_tx: watch::Sender<()>,
-    pub client_count: Arc<AtomicUsize>,
     /// Shared foreground-app tracker; read on every event to attribute the
     /// key/click to the application it happened in.
     pub app_monitor: Arc<AppMonitor>,
 }
 
 pub fn process_event(event_type: &EventType, cb: &CallbackData) {
+    // Key-down is feedback only. Totals remain release-based so key repeat
+    // cannot inflate counts. With no subscriber there is no mapping/allocation.
+    if let EventType::KeyPress(key) = event_type {
+        if let Some(feedback) = cb.feedback.as_ref().filter(|f| f.is_active()) {
+            if let Some(name) = maps::key_to_string(key) {
+                feedback.publish(name);
+            }
+        }
+        return;
+    }
     let (key_name, kind): (Option<Cow<'static, str>>, EventKind) = match event_type {
         EventType::KeyRelease(key) => (maps::key_to_string(key), EventKind::Keyboard),
         EventType::ButtonPress(button) => (maps::button_to_string(button), EventKind::MouseClick),
@@ -42,14 +52,114 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
     };
 
     if let Some(ref name) = key_name {
-        // Every event is attributed to the foreground window as cached by the
-        // AppMonitor poller (refreshed ~1s).  We intentionally accept the small
-        // lag on a focus switch rather than resolving the foreground per-event.
-        let app = cb.app_monitor.current_app();
-        cb.data.write().record_event(name, kind, app.as_str());
-        if cb.client_count.load(Ordering::Relaxed) > 0 {
-            cb.change_tx.send_modify(|_| ());
+        // Every event is attributed to the foreground window cached by
+        // AppMonitor. On Windows it is updated in real time by a
+        // SetWinEventHook(EVENT_SYSTEM_FOREGROUND) callback, so there is no
+        // attribution lag on focus switches. Off Windows the label stays
+        // "unknown"; reading it here is a cheap Arc clone either way.
+        if !matches!(event_type, EventType::KeyRelease(_)) {
+            if let Some(feedback) = cb.feedback.as_ref().filter(|f| f.is_active()) {
+                feedback.publish(name.clone());
+            }
         }
+        let mut data = cb.data.write();
+        if data.paused {
+            return;
+        }
+        let app = cb.app_monitor.current_app();
+        data.record_event(name, kind, &app);
+        // No subscriber in tray -> no payload allocation or IPC work.
+        let update =
+            cb.feedback
+                .as_ref()
+                .filter(|f| f.counts_active())
+                .map(|_| super::CountUpdate {
+                    key: name.clone(),
+                    count: data.key_count(name),
+                    date: data.today.clone(),
+                    revision: data.revision(),
+                });
+        drop(data);
+        if let Some(update) = update {
+            cb.feedback.as_ref().unwrap().publish_count(update);
+        }
+        cb.change_tx.send_modify(|_| ());
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{database::Database, listener::InputFeedback};
+    fn callback() -> CallbackData {
+        let db = Database::new(":memory:");
+        CallbackData {
+            data: Arc::new(RwLock::new(MonitorData::new(&db))),
+            change_tx: watch::channel(()).0,
+            app_monitor: Arc::new(AppMonitor::new()),
+            feedback: Some(Arc::new(InputFeedback::default())),
+        }
+    }
+    #[test]
+    fn authoritative_counts_are_immediate_on_release_without_animation_subscription() {
+        let cb = callback();
+        let bus = cb.feedback.as_ref().unwrap();
+        let mut counts = bus.subscribe_counts();
+        assert!(!bus.is_active());
+        process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
+        assert!(counts.try_recv().is_err());
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        let first = counts.try_recv().unwrap();
+        assert_eq!(first.key, "a");
+        assert_eq!(first.count, 1);
+        assert_eq!(first.date, cb.data.read().today);
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        let second = counts.try_recv().unwrap();
+        assert_eq!(second.count, 2);
+        assert!(second.revision > first.revision);
+        cb.data.write().paused = true;
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        assert!(counts.try_recv().is_err());
+        drop(counts);
+        assert!(!bus.counts_active());
+        cb.data.write().paused = false;
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        let mut reopened = bus.subscribe_counts();
+        assert!(reopened.try_recv().is_err());
+        assert_eq!(cb.data.read().key_count("a"), 3);
+    }
+    #[test]
+    fn feedback_is_press_based_and_does_not_change_counting() {
+        let cb = callback();
+        let mut feedback = cb.feedback.as_ref().unwrap().subscribe();
+        process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
+        assert_eq!(feedback.try_recv().unwrap(), "a");
+        assert!(cb.data.read().get_key_counts().is_empty());
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        assert!(feedback.try_recv().is_err());
+        assert_eq!(cb.data.read().get_key_counts()["a"], 1);
+        process_event(&EventType::ButtonPress(rdev::Button::Left), &cb);
+        assert_eq!(feedback.try_recv().unwrap(), "m_left");
+    }
+    #[test]
+    fn tray_has_no_visual_subscriber_or_replayed_feedback() {
+        let cb = callback();
+        let bus = cb.feedback.as_ref().unwrap();
+        assert!(!bus.is_active());
+        process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
+        let mut rx = bus.subscribe();
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert!(!bus.is_active());
+    }
+    #[test]
+    fn paused_input_and_mouse_motion_never_notify_statistics() {
+        let cb = callback();
+        let changes = cb.change_tx.subscribe();
+        cb.data.write().paused = true;
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        process_event(&EventType::MouseMove { x: 1., y: 2. }, &cb);
+        assert!(!changes.has_changed().unwrap());
+        assert!(!cb.data.read().has_pending_changes());
+    }
+}
