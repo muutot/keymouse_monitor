@@ -85,6 +85,7 @@ export type AppInsight = AppStat & {
   active_seconds: number;
   share: number;
   active_share: number;
+  journal_inputs: number;
   inputs_per_minute: number;
 };
 
@@ -99,17 +100,23 @@ export function appInsights(period: Period): AppInsight[] {
     .map((app) => {
       const detail = activity.get(app.app);
       const activeSeconds = detail?.active_seconds ?? 0;
+      // Intensity uses the journal's own event counts, not the daily
+      // leaderboard: the leaderboard lacks scrolls and, with low-integrity
+      // capture running, can exceed the journal's deduplicated inputs, which
+      // produced rates above the physical speed limit.
+      const journalInputs =
+        (detail?.keys ?? 0) + (detail?.clicks ?? 0) + (detail?.scrolls ?? 0);
       return {
         ...app,
         scrolls: detail?.scrolls ?? 0,
         active_seconds: activeSeconds,
+        journal_inputs: journalInputs,
         share: inputTotal ? (app.total / inputTotal) * 100 : 0,
         active_share: activeTotal
           ? (activeSeconds / activeTotal) * 100
           : 0,
         inputs_per_minute: activeSeconds
-          ? ((app.keys + app.clicks + (detail?.scrolls ?? 0)) / activeSeconds) *
-            60
+          ? (journalInputs / activeSeconds) * 60
           : 0,
       };
     })

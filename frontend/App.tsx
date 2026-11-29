@@ -71,6 +71,86 @@ import {
   SessionDuration,
   SessionHours,
 } from "./components";
+type SortKey = "total" | "keys" | "clicks" | "active" | "intensity";
+const sortOptions: { value: SortKey; label: string }[] = [
+  { value: "total", label: "总输入" },
+  { value: "keys", label: "键盘输入" },
+  { value: "clicks", label: "鼠标点击" },
+  { value: "active", label: "活跃时长" },
+  { value: "intensity", label: "输入强度" },
+];
+/**
+ * Theme-native sort dropdown. The native <select> popup is drawn by the OS and
+ * ignores the app theme entirely; this keeps every visual layer in-app. The
+ * popup renders inside the panel's `overflow:hidden` clipping context, so it is
+ * positioned with a static wrapper and forced upward — it can never drop below
+ * the panel edge or outside the window.
+ */
+function SortSelect({
+  value,
+  onChange,
+}: {
+  value: SortKey;
+  onChange: (next: SortKey) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+  const current = sortOptions.find((option) => option.value === value);
+  return (
+    <div
+      className={"app-sort-box" + (open ? " open" : "")}
+      ref={rootRef}
+      data-window-drag-block
+    >
+      <button
+        type="button"
+        className="app-sort-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="应用排序"
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        {current?.label ?? "总输入"}
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {open && (
+        <ul className="app-sort-menu" role="listbox" aria-label="应用排序">
+          {sortOptions.map((option) => (
+            <li key={option.value}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={option.value === value}
+                className={option.value === value ? "selected" : ""}
+                onClick={() => {
+                  onChange(option.value);
+                  setOpen(false);
+                }}
+              >
+                {option.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 const navigation = [
   { id: "overview", label: "总览", en: "Overview", icon: LayoutDashboard },
   {
@@ -174,9 +254,7 @@ export default function App() {
   const [custom, setCustom] = useState({ start: range.start, end: range.end });
   const [importText, setImportText] = useState("");
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<
-    "total" | "keys" | "clicks" | "active" | "intensity"
-  >("total");
+  const [sort, setSort] = useState<SortKey>("total");
   const [theme, setTheme] = useState(
     () => localStorage.getItem("keymouse-theme-v3") ?? "dark",
   );
@@ -555,8 +633,11 @@ export default function App() {
       (sum, app) => sum + app.active_seconds,
       0,
     );
+    // Same journal-only accounting as the per-app intensity: the leaderboard
+    // totals can outrun the journal's deduplicated seconds under low-integrity
+    // capture, so headline intensity must not mix the two sources.
     const appInputEvents = insightApps.reduce(
-      (sum, app) => sum + app.keys + app.clicks + app.scrolls,
+      (sum, app) => sum + app.journal_inputs,
       0,
     );
     const overallAppIntensity = appActiveSeconds
@@ -1516,21 +1597,10 @@ export default function App() {
                             onChange={(e) => setSearch(e.target.value)}
                           />
                         </label>
-                        <label className="app-sort-box">
-                          <select
-                            aria-label="应用排序"
-                            value={sort}
-                            onChange={(e) =>
-                              setSort(e.target.value as typeof sort)
-                            }
-                          >
-                            <option value="total">总输入</option>
-                            <option value="keys">键盘输入</option>
-                            <option value="clicks">鼠标点击</option>
-                            <option value="active">活跃时长</option>
-                            <option value="intensity">输入强度</option>
-                          </select>
-                        </label>
+                        <SortSelect
+                          value={sort}
+                          onChange={setSort}
+                        />
                       </div>
                     }
                   >

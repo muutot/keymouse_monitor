@@ -45,6 +45,21 @@ describe("统计口径", () => {
     expect(insights.every((app) => app.inputs_per_minute >= 0)).toBe(true);
     expect(topShare(insights.map((app) => app.total), 3)).toBeCloseTo(88, 1);
   });
+  it("输入强度只使用分钟日志自身的计数与秒数", () => {
+    const period = demoReport("2026-11-22", "2026-11-28").current;
+    const insights = appInsights(period);
+    for (const app of insights) {
+      expect(app.journal_inputs).toBe(
+        (period.activity.apps.find((a) => a.app === app.app)?.keys ?? 0) +
+          (period.activity.apps.find((a) => a.app === app.app)?.clicks ?? 0) +
+          (period.activity.apps.find((a) => a.app === app.app)?.scrolls ?? 0),
+      );
+      if (app.active_seconds > 0) {
+        // 上限 6480 次/分 = 108 次/秒，远超人类速度且物理上仅当计时口径错误时可达。
+        expect(app.inputs_per_minute).toBeLessThanOrEqual(6480);
+      }
+    }
+  });
   it("会话按活跃时长分桶并按开始小时聚合", () => {
     const sessions = [
       { start: "2026-11-28T09:00:00", end: "2026-11-28T09:03:00", keys: 10, clicks: 2, active_seconds: 180 },

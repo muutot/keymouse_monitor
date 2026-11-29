@@ -1603,12 +1603,54 @@ body::after { opacity: var(--glass-noise); }
   gap: 6px; flex-wrap: wrap; min-width: 0;
 }
 .app-panel-tools .search-box { width: 190px; }
-.app-sort-box select {
-  width: auto; min-width: 86px; min-height: 34px; height: 34px;
-  padding: 0 27px 0 10px; font-size: var(--font-caption);
-  border-color: rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+/* Themed sort dropdown: in-app popup styled like the range control, opening
+   upward inside the panel's clipping context. */
+.app-panel-tools { position: relative; z-index: 3; }
+.app-sort-box { position: relative; }
+.app-sort-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 7px;
+  min-width: 86px; min-height: 34px; height: 34px; padding: 0 10px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: 999px;
+  color: var(--text); font-size: var(--font-caption);
   background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  transition: border-color .2s ease, background .2s ease;
 }
+.app-sort-trigger svg { opacity: .6; transition: transform .18s ease; }
+.app-sort-trigger:hover,
+.app-sort-box.open .app-sort-trigger {
+  border-color: rgb(var(--glass-edge-rgb) / calc(var(--glass-edge-alpha) + .14));
+  background: rgb(var(--glass-rgb) / var(--glass-fill));
+}
+.app-sort-box.open .app-sort-trigger svg { transform: rotate(180deg); }
+.app-sort-box.open .app-sort-trigger { border-radius: 14px 14px 8px 8px; }
+.app-sort-menu {
+  position: absolute;
+  /* The trigger sits near the panel heading, so every option is guaranteed to
+     fit above it; this also keeps the menu under the panel's overflow clip. */
+  bottom: calc(100% + 4px);
+  left: 0; right: 0;
+  margin: 0; padding: 4px;
+  list-style: none;
+  display: grid; gap: 1px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: 14px;
+  background: var(--tooltip);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .28), inset 0 1px rgba(255, 255, 255, .14);
+}
+:root[data-theme="light"] .app-sort-menu {
+  box-shadow: 0 14px 34px rgba(35, 72, 66, .16), inset 0 1px rgba(255, 255, 255, .9);
+}
+.app-sort-menu button {
+  display: flex; align-items: center; width: 100%;
+  min-height: 28px; padding: 4px 9px;
+  border-radius: 10px;
+  color: var(--muted); font-size: var(--font-caption); text-align: left;
+  transition: background .15s ease, color .15s ease;
+}
+.app-sort-menu button:hover { color: var(--text); background: rgba(255, 255, 255, .08); }
+:root[data-theme="light"] .app-sort-menu button:hover { background: rgba(39, 43, 48, .07); }
+.app-sort-menu button.selected { color: var(--primary-text); background: var(--primary-bg); }
 .app-ranking { gap: 3px; }
 .app-ranking-row { min-height: 44px; padding: 4px 8px; gap: 8px; }
 .app-rank-index { width: 18px; height: 18px; font-size: var(--font-caption); }
