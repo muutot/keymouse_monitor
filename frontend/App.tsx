@@ -270,6 +270,26 @@ export default function App() {
   const [keyAnimation, setKeyAnimation] = useState(
     () => localStorage.getItem("keymouse-key-animation") !== "false",
   );
+  const [autostart, setAutostart] = useState(false);
+  const [autostartReady, setAutostartReady] = useState(false);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let cancelled = false;
+    service
+      .getAutostart()
+      .then((enabled) => {
+        if (!cancelled) {
+          setAutostart(enabled);
+          setAutostartReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAutostartReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     localStorage.setItem("keymouse-key-animation", String(keyAnimation));
   }, [keyAnimation]);
@@ -1081,6 +1101,36 @@ export default function App() {
                     <i />
                   </button>
                 </div>
+              </Panel>
+              <Panel title="启动与系统" eyebrow="AT LOGIN">
+                <div className="setting-row">
+                  <div>
+                    <b>开机自动启动</b>
+                    <p>
+                      登录 Windows 后自动在系统托盘开始采集，不弹出窗口。写入当前用户注册表的
+                      Run 项，不需要管理员权限。
+                    </p>
+                  </div>
+                  <button
+                    className={"switch " + (autostart ? "on" : "")}
+                    role="switch"
+                    aria-label="开机自动启动"
+                    aria-checked={autostart}
+                    disabled={!service.desktop || !autostartReady}
+                    onClick={() =>
+                      void act(async () => {
+                        const enabled = await service.setAutostart(!autostart);
+                        setAutostart(enabled);
+                        return enabled === !autostart;
+                      }, autostart ? "已关闭开机自启动" : "已开启开机自启动")
+                    }
+                  >
+                    <i />
+                  </button>
+                </div>
+                {!service.desktop && (
+                  <Note>桌面端可用；浏览器预览无法修改系统启动项。</Note>
+                )}
               </Panel>
               <Panel title="采集与存储" eyebrow="LOCAL FIRST">
                 <dl className="storage-info">

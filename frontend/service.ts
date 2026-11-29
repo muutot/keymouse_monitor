@@ -96,3 +96,11 @@ export async function selectImport(): Promise<string | null> {
   const { readTextFile } = await import("@tauri-apps/plugin-fs");
   return readTextFile(file);
 }
+export async function getAutostart(): Promise<boolean> {
+  if (!desktop) return false;
+  return invoke<boolean>("get_autostart");
+}
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  if (!desktop) return false;
+  return invoke<boolean>("set_autostart", { enabled });
+}

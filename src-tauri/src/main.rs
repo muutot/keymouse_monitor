@@ -161,6 +161,16 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 #[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    startup::autostart_enabled()
+}
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    startup::set_autostart(enabled)?;
+    // Read back so the switch reflects the registry, not just the request.
+    startup::autostart_enabled()
+}
+#[tauri::command]
 async fn open_overview_panel(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
     state.request(DesktopAction::OpenOverview).await
 }
@@ -494,6 +504,8 @@ fn main() {
             export_data,
             import_data,
             quit_app,
+            get_autostart,
+            set_autostart,
             open_overview_panel,
             hide_overview_panel,
             show_main_window,

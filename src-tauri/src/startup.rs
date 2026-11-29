@@ -33,3 +33,153 @@ pub(crate) fn diagnostics() -> serde_json::Value {
         "action": if allowed { "可正常启动；如保存仍失败，请检查数据库所在目录写权限。" } else { "先将 exe 复制到普通目录，再从普通终端启动；来源目录的 Low 标签也会导致降权。没有自动提权。" },
     })
 }
+
+/// Boot entries always start in tray mode: a login must not flash a window,
+/// and the collector only needs the tray until the user opens a surface.
+pub(crate) fn autostart_command(exe: &std::path::Path) -> String {
+    format!("\"{}\" --tray", exe.display())
+}
+
+#[cfg(windows)]
+mod autostart {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    };
+    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const VALUE_NAME: &str = "Keymouse";
+
+    fn read_value() -> Result<Option<String>, String> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(VALUE_NAME);
+        let mut buf = [0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != 0 {
+            // A missing Run key or value simply means autostart is off.
+            if status == ERROR_FILE_NOT_FOUND {
+                return Ok(None);
+            }
+            return Err(format!("读取自启动注册表失败（错误码 {status}）"));
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Ok(Some(String::from_utf16_lossy(&buf[..len])))
+    }
+
+    fn to_wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub(super) fn enabled() -> Result<bool, String> {
+        Ok(read_value()?.is_some())
+    }
+
+    pub(super) fn set(on: bool) -> Result<(), String> {
+        if !on {
+            let subkey = to_wide(RUN_SUBKEY);
+            let name = to_wide(VALUE_NAME);
+            let mut hkey: HKEY = std::ptr::null_mut();
+            let status = unsafe {
+                RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey)
+            };
+            if status != 0 {
+                // Nothing registered (or the key is gone) is already "off".
+                return if status == ERROR_FILE_NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(format!("打开自启动注册表失败（错误码 {status}）"))
+                };
+            }
+            let status = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+            unsafe { RegCloseKey(hkey) };
+            // An absent value also counts as disabled.
+            return if status == 0 || status == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!("删除自启动注册表失败（错误码 {status}）"))
+            };
+        }
+        let exe = std::env::current_exe().map_err(|e| format!("无法定位程序：{e}"))?;
+        let data = to_wide(&super::autostart_command(&exe));
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(VALUE_NAME);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            return Err(format!("打开自启动注册表失败（错误码 {status}）"));
+        }
+        let status = unsafe {
+            RegSetValueExW(
+                hkey,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr().cast::<u8>(),
+                (data.len() * 2) as u32,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        if status != 0 {
+            return Err(format!("写入自启动注册表失败（错误码 {status}）"));
+        }
+        Ok(())
+    }
+
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+}
+
+#[cfg(windows)]
+pub(crate) fn autostart_enabled() -> Result<bool, String> {
+    autostart::enabled()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_autostart(enabled: bool) -> Result<(), String> {
+    autostart::set(enabled)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn autostart_enabled() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_autostart(_enabled: bool) -> Result<(), String> {
+    Err("开机自启动目前仅支持 Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn autostart_entry_quotes_the_executable_and_boots_into_tray_mode() {
+        let command = super::autostart_command(std::path::Path::new(
+            "C:\\Program Files\\Keymouse\\keymouse-desktop.exe",
+        ));
+        assert_eq!(
+            command,
+            "\"C:\\Program Files\\Keymouse\\keymouse-desktop.exe\" --tray"
+        );
+    }
+}
