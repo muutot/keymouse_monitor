@@ -1,7 +1,7 @@
 import { useLiveKeyCounts } from "./useLiveKeyCounts";
 import type { LiveCountSnapshot } from "./types";
 import { useKeyFeedback } from "./useKeyFeedback";
-import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useId, useLayoutEffect, useRef } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   AreaChart,
@@ -481,7 +481,7 @@ function KeyboardMapImpl({
   animateInput?: boolean;
   formatCount?: (count: number) => string;
 }) {
-  const [selected, setSelected] = useState<string | null>(null);
+  // 纯展示热力图：键位不支持点击选中，但也不渲染成禁用/只读的样子。
   const frameRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const legendRef = useRef<HTMLDivElement>(null);
@@ -494,7 +494,7 @@ function KeyboardMapImpl({
     liveEnd,
     formatCount,
   );
-  const pulse = useKeyFeedback(stageRef, animateInput);
+  useKeyFeedback(stageRef, animateInput);
   const top = keyboardEntries(counts);
   const max = top[0]?.[1] ?? 0;
   const mouseMax = Math.max(
@@ -524,11 +524,11 @@ function KeyboardMapImpl({
   const renderKey = (item: KeyboardKeyDef, gridded = false) => {
     const n = counts[item.key] ?? 0;
     return (
-      <button
+      <div
         key={item.key}
         data-input-key={item.key}
         data-input-label={item.label}
-        className={"key " + (selected === item.key ? "selected" : "")}
+        className="key"
         style={
           {
             flex: gridded ? undefined : (item.size ?? 1),
@@ -538,10 +538,6 @@ function KeyboardMapImpl({
           } as CSSProperties
         }
         title={item.label + " · " + number(n) + " 次"}
-        onClick={() => {
-          setSelected(item.key);
-          pulse(item.key);
-        }}
         aria-label={item.label + " 键，" + number(n) + " 次"}
       >
         <span>{item.label}</span>
@@ -550,9 +546,10 @@ function KeyboardMapImpl({
             {n ? formatCount(n) : "—"}
           </small>
         )}
-      </button>
+      </div>
     );
   };
+  const selectedKey = top[0]?.[0];
   return (
     <>
       <div className="keyboard-scroll">
@@ -667,16 +664,16 @@ function KeyboardMapImpl({
       </div>
       <div className="heat-legend" ref={legendRef}>
         <span>
-          {selected ? (
+          {selectedKey ? (
             <>
-              <b>{selected.replaceAll("_", " ")}</b> ·{" "}
-              <span data-live-count={selected}>
-                {formatCount(counts[selected] ?? 0)}
+              <b>{selectedKey.replaceAll("_", " ")}</b> ·{" "}
+              <span data-live-count={selectedKey}>
+                {formatCount(counts[selectedKey] ?? 0)}
               </span>{" "}
               次
             </>
           ) : (
-            "点击键位查看计数"
+            "暂无键盘输入"
           )}
         </span>
         <span>
