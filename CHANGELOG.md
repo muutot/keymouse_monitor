@@ -27,6 +27,11 @@
 
 ## [Unreleased]
 
+- :sparkles: [desktop]: portable storage — config.json and logs now live beside
+  the executable and all databases (monitor.sqlite, activity.sqlite,
+  fallback.sqlite) live in the sibling `db` directory; on first run the old
+  `%APPDATA%/top.keymouse.monitor` databases are copied (never deleted) into
+  `db`, and crash.log moves there too.
 - :zap: [desktop]: destroy closed WebViews and recreate on demand; release UI report caches/subscriptions in tray mode; add `--tray` startup and limit async worker count.
 - :zap: [collector]: save only while dirty, skip clean database rewrites, avoid paused-input notifications, and read raw mouse packets with one system call.
 - :sparkles: [ui]: add optional press-based keyboard/mouse feedback, bounded IPC batches and per-key finite animations; preserve release-based statistics and reduced-motion preferences.

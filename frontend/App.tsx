@@ -1128,7 +1128,7 @@ export default function App() {
                   </div>
                 </dl>
                 <div className="path-box">
-                  {status?.data_dir ?? "桌面端使用系统应用数据目录"}
+                  {status?.data_dir ?? "桌面端数据保存在 exe 同级目录"}
                 </div>
                 <button
                   className="secondary-button"

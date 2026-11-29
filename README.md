@@ -91,7 +91,7 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 
 ### 本地数据与兼容
 
-桌面配置、默认 monitor.sqlite、activity.sqlite、日志保存在系统应用数据目录（Windows: %APPDATA%/top.keymouse.monitor）。首次运行会识别程序目录/工作目录的旧 config.json，并把相对数据库路径解析到原目录；已有裸 monitor.sqlite 也会继续使用，不会默默切到空库。可在设置页看到实际目录。
+便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录。首次运行会把旧版 `%APPDATA%/top.keymouse.monitor` 里的数据库复制（不删除）到 `db` 目录；识别程序目录/工作目录的旧 config.json 时，相对数据库路径也会解析到 `db` 目录；已有裸 monitor.sqlite 也会继续使用，不会默默切到空库。可在设置页看到实际目录。
 
 原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 仅本机保存，暂不参与 MongoDB 同步**；完整 JSON 备份包含日统计和活动明细。导入只替换文件中包含的日期/分钟-应用记录，不清空其他历史；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
 
@@ -117,7 +117,7 @@ cargo run -p keymouse-monitor --bin keymouse-service
 
 ## Configuration
 
-兼容 API 程序从工作目录读取 `config.json`（可选，所有字段都有默认值）。桌面端从系统应用数据目录读取配置，首次识别旧配置；参见上面的本地数据说明。
+兼容 API 程序从工作目录读取 `config.json`（可选，所有字段都有默认值）。桌面端从 exe 同级目录读取配置，数据库放在同级 `db` 目录；参见上面的本地数据说明。
 
 ```json
 {

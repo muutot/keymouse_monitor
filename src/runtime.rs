@@ -6,6 +6,7 @@ use crate::{
     data::MonitorData,
     database::{Database, ImportMode},
     listener,
+    tinfo,
 };
 use chrono::{Duration, Local};
 use parking_lot::{Mutex, RwLock};
@@ -86,17 +87,43 @@ impl Runtime {
         crate::security::current_integrity()?.require_desktop_access()?;
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let dir = data_dir.clone();
+        // config.json and logs live beside the executable; every database
+        // (monitor.sqlite, activity.sqlite, fallback.sqlite) lives in the
+        // dedicated sibling `db` directory.
+        let db_dir = dir.join("db");
+        // Logs always land in the sibling `logs` directory regardless of the
+        // configured relative filename, keeping the exe directory clean.
+        let log_dir = dir.join("logs");
         let (config, db, data, activity) = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+            // Only the desktop layout (data dir == exe dir) inherits data from
+            // the old per-user app-data directory. Smoke tests and the
+            // compatibility service must never pull in the desktop database.
+            let desktop_layout = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .as_deref()
+                == Some(dir.as_path());
+            if capture && desktop_layout {
+                migrate_legacy_databases(&db_dir);
+            }
             let mut config = if capture {
-                load_config(&dir)?
+                load_config(&dir, &db_dir)?
             } else {
                 Config::default()
             };
-            for file in [&mut config.database.sqlite.path, &mut config.log.file] {
-                resolve_path(file, &dir);
-            }
+            resolve_path(&mut config.database.sqlite.path, &db_dir);
             if let Some(f) = &mut config.database.mongodb.fallback {
-                resolve_path(&mut f.path, &dir);
+                resolve_path(&mut f.path, &db_dir);
+            }
+            // A relative log file is placed under the sibling `logs`
+            // directory; an absolute path from config keeps its location.
+            if Path::new(&config.log.file).is_relative() {
+                config.log.file = log_dir
+                    .join(&config.log.file)
+                    .to_string_lossy()
+                    .to_string();
             }
             if let Some(p) = Path::new(&config.log.file).parent() {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -104,7 +131,7 @@ impl Runtime {
             crate::log::init_logger(&config.log);
             let db = Database::connect(&config.database);
             let data = MonitorData::new(&db);
-            let activity = ActivityStore::open(&dir.join("activity.sqlite"))?;
+            let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
             Ok::<_, String>((config, db, data, activity))
         })
         .await
@@ -637,17 +664,47 @@ fn resolve_path(file: &mut String, dir: &Path) {
         *file = dir.join(&*file).to_string_lossy().to_string();
     }
 }
-fn load_config(dir: &Path) -> Result<Config, String> {
+
+/// Copy, never move, the old per-user app-data databases into the portable
+/// `db` directory on first run. The originals stay untouched so a rollback to
+/// a previous build keeps working, and an interrupted copy just retries.
+fn migrate_legacy_databases(db_dir: &Path) {
+    let Some(legacy_dir) = std::env::var_os("APPDATA").map(|root| {
+        std::path::PathBuf::from(root).join("top.keymouse.monitor")
+    }) else {
+        return;
+    };
+    let files = ["monitor.sqlite", "activity.sqlite", "monitor.sqlite-wal", "monitor.sqlite-shm", "activity.sqlite-wal", "activity.sqlite-shm"];
+    for file in files {
+        let source = legacy_dir.join(file);
+        if !source.exists() {
+            continue;
+        }
+        let target = db_dir.join(file);
+        // Never clobber data that is already newer here; a partially
+        // migrated run leaves both sides intact.
+        if target.exists() {
+            continue;
+        }
+        if std::fs::copy(&source, &target).is_ok() {
+            tinfo!("storage", "已从 {} 复制 {}", legacy_dir.display(), file);
+        }
+    }
+}
+
+fn load_config(dir: &Path, db_dir: &Path) -> Result<Config, String> {
     let target = dir.join("config.json");
     if !target.exists() {
-        // Preserve portable legacy installs by migrating only the executable's
-        // own directory. Never search the current working directory: launching
-        // from an unrelated folder that happens to contain a config.json would
+        // Config lives beside the executable; the database directory never
+        // holds a config. Only inherit from an old config found next to the
+        // executable itself, so launching from an unrelated folder cannot
         // silently bind this app to that folder's database.
-        let old = std::env::current_exe()
+        let exe_dir = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .filter(|p| p != dir && p.join("config.json").exists());
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let old = exe_dir
+            .as_deref()
+            .filter(|p| *p != dir && p.join("config.json").exists());
         let mut cfg = if let Some(ref old) = old {
             let mut cfg: Config = serde_json::from_str(
                 &std::fs::read_to_string(old.join("config.json")).map_err(|e| e.to_string())?,
@@ -668,6 +725,11 @@ fn load_config(dir: &Path) -> Result<Config, String> {
                     cfg.database.sqlite.path = cwd.join("monitor.sqlite").to_string_lossy().into();
                 }
             }
+        }
+        // Relative database paths belong in the sibling `db` directory.
+        resolve_path(&mut cfg.database.sqlite.path, db_dir);
+        if let Some(f) = &mut cfg.database.mongodb.fallback {
+            resolve_path(&mut f.path, db_dir);
         }
         std::fs::write(
             &target,

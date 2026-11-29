@@ -28,7 +28,8 @@ pub(crate) fn diagnostics() -> serde_json::Value {
         "integrity": integrity.as_ref().ok(),
         "permission_error": integrity.as_ref().err().cloned().or_else(|| integrity.as_ref().ok().and_then(|i| i.require_desktop_access().err())),
         "executable": std::env::current_exe().ok(),
-        "app_data_dir": std::env::var_os("APPDATA").map(std::path::PathBuf::from).map(|p|p.join("top.keymouse.monitor")),
+        "data_dir": std::env::current_exe().ok().and_then(|p| p.parent().map(|d|d.to_path_buf())),
+        "db_dir": std::env::current_exe().ok().and_then(|p| p.parent().map(|d|d.join("db"))),
         "action": if allowed { "可正常启动；如保存仍失败，请检查数据库所在目录写权限。" } else { "先将 exe 复制到普通目录，再从普通终端启动；来源目录的 Low 标签也会导致降权。没有自动提权。" },
     })
 }

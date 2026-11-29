@@ -33,11 +33,11 @@ fn webview_data_dir() -> std::path::PathBuf {
 /// Release builds hide the console, so a panic would otherwise be invisible.
 /// Mirror the panic message next to the app's other data for diagnosis.
 fn install_panic_logger() {
-    let path = std::env::var_os("APPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("top.keymouse.monitor")
-        .join("crash.log");
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir);
+    let path = exe_dir.join("db").join("crash.log");
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         use std::io::Write;
@@ -505,10 +505,15 @@ fn main() {
             is_smoke_test
         ])
         .setup(move |app| {
+            // Portable layout: config.json and logs live beside the
+            // executable, databases live in the sibling `db` directory.
             let dir = if smoke || resource_test {
                 std::env::temp_dir().join(format!("keymouse-smoke-{}", std::process::id()))
             } else {
-                app.path().app_data_dir()?
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                    .ok_or("无法定位可执行文件目录")?
             };
             let rt = tauri::async_runtime::block_on(Runtime::start_with_listener(dir, !smoke))
                 .map_err(std::io::Error::other)?;
