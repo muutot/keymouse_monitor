@@ -42,16 +42,31 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master (stable toolchain)
 
-      - name: Run tests
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend
+        run: npm ci
+
+      - name: Check frontend
+        run: npm run check
+
+      - name: Run Rust tests
         run: cargo test --workspace
 
-      - name: Build with Cargo
-        run: cargo build --release
+      - name: Build Tauri desktop and installer
+        run: npm run dist
+
+      - name: Verify native IPC
+        run: node scripts/smoke-desktop.mjs target/release/keymouse-desktop.exe
 
       - name: Generate checksums
         shell: pwsh
         run: |
-          $files = @('target/release/keymouse-monitor.exe', 'index.html')
+          $files = @('target/release/keymouse-desktop.exe') + @(Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -ExpandProperty FullName)
           $lines = foreach ($f in $files) { "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $f).Hash, (Split-Path $f -Leaf) }
           $lines | Out-File -FilePath sha256sums.txt -Encoding UTF8
 
@@ -62,6 +77,6 @@ jobs:
           name: Release v${{ steps.version.outputs.version }}
           body_path: release_notes.md
           files: |
-            target/release/keymouse-monitor.exe
-            index.html
+            target/release/keymouse-desktop.exe
+            target/release/bundle/nsis/*.exe
             sha256sums.txt
