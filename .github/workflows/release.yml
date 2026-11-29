@@ -62,6 +62,26 @@ jobs:
       - name: Build Tauri desktop and installer
         run: npm run dist
 
+      - name: Guard: disallow AVX-512 in binary
+        shell: pwsh
+        run: |
+          # Portable baseline (SSE2) must never emit zmm/k instructions. The
+          # runner CPU itself supports AVX-512, so the smoke test below can
+          # NOT catch this regression - only a disassembly scan can.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -find '**\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) {
+            $dumpbin = (Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio' -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $hits = & $dumpbin /disasm target\release\keymouse-desktop.exe 2>$null |
+            Select-String -Pattern '\bzmm[0-7]\b|\bk[0-7]\b' | Select-Object -First 10
+          if ($hits) {
+            $hits | ForEach-Object { $_.Line.Trim() }
+            throw 'AVX-512 (zmm/k) instructions found - binary would crash on CPUs without AVX-512 (e.g. Raptor Lake)'
+          }
+          'OK: no AVX-512 instructions, portable across any x86-64 CPU'
+
       - name: Verify native IPC
         run: node scripts/smoke-desktop.mjs target/release/keymouse-desktop.exe
 
