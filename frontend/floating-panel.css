@@ -219,7 +219,9 @@ html.panel-window #root {
   box-shadow: none;
 }
 /* The keyboard is rendered at 826px then scaled down: compensate its text
-   so the final on-screen label stays 12px rather than shrinking to 5-7px. */
+   so the final on-screen label stays 12px rather than shrinking to 5-7px.
+   Counts stay one step smaller than the key label: a 27px key face holds
+   about five 10px digits, so four-character compacts like 1.2K fit. */
 .floating-panel .floating-keymap-section .keyboard-main-area .key span {
   font-size: calc(12px / var(--keyboard-scale, 1));
   font-weight: 600;
@@ -227,7 +229,7 @@ html.panel-window #root {
   line-height: 1.1;
 }
 .floating-panel .floating-keymap-section .keyboard-main-area .key small {
-  font-size: calc(12px / var(--keyboard-scale, 1));
+  font-size: calc(10px / var(--keyboard-scale, 1));
   line-height: 1.1;
   color: var(--muted);
 }

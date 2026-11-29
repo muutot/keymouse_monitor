@@ -10,7 +10,7 @@ import { KeyboardMap, TrendChart } from "./components";
 import { appName, duration, keyboardEntries, number } from "./lib";
 import type { Report, Status } from "./types";
 import WindowDragRegion from "./WindowDragRegion";
-import { compactCount } from "./compactCount";
+import { compactCount, keyCapCount } from "./compactCount";
 
 type Props = {
   animateInput?: boolean;
@@ -231,7 +231,7 @@ export default function FloatingOverview({
                   mainOnly
                   hideFunctionRow
                   showMouseButtons
-                  formatCount={compactCount}
+                  formatCount={keyCapCount}
                 />
               </section>
 

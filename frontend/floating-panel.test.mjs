@@ -45,6 +45,16 @@ describe("悬浮面板排版", () => {
       );
     }
   });
+  it("键位计数比键名小一号，窄键位放得下四位缩写", () => {
+    const count = styles.match(
+      /\.floating-panel \.floating-keymap-section \.keyboard-main-area \.key small\s*\{([^}]+)\}/,
+    )?.[1];
+    expect(count).toContain("font-size: calc(10px / var(--keyboard-scale, 1))");
+    const label = styles.match(
+      /\.floating-panel \.floating-keymap-section \.keyboard-main-area \.key span\s*\{([^}]+)\}/,
+    )?.[1];
+    expect(label).toContain("font-size: calc(12px / var(--keyboard-scale, 1))");
+  });
   it("悬浮键盘和鼠标行去掉外框与底色，保留独立按键样式", () => {
     const zone = styles.match(
       /\.floating-panel \.floating-keymap-section \.heatmap-top-zone\s*\{([^}]+)\}/,

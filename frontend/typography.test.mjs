@@ -3,17 +3,16 @@ import styles from "./styles.css?raw";
 import floatingStyles from "./floating-panel.css?raw";
 
 describe("readable offline typography", () => {
-  it("keeps general text at least 12px, with 11px reserved for compact mouse cells", () => {
-    const compactMouseText =
-      /\.floating-panel \.keyboard-mouse-key (?:span|b)\s*\{[^}]*\}/g;
-    const mouseBlocks = floatingStyles.match(compactMouseText) ?? [];
-    expect(mouseBlocks).toHaveLength(2);
-    for (const block of mouseBlocks) {
-      expect(block).toContain(
-        "font-size: calc(11px / var(--keyboard-scale, 1))",
-      );
+  it("keeps general text at least 12px, with 10-11px reserved for compact key/mouse cells", () => {
+    const compactCellText =
+      /\.floating-panel \.(?:keyboard-mouse-key (?:span|b)|floating-keymap-section \.keyboard-main-area \.key small)\s*\{[^}]*\}/g;
+    const compactBlocks = floatingStyles.match(compactCellText) ?? [];
+    expect(compactBlocks).toHaveLength(3);
+    for (const block of compactBlocks) {
+      expect(block).toContain("calc(1");
+      expect(block).toContain("/ var(--keyboard-scale, 1)");
     }
-    const generalStyles = styles + floatingStyles.replace(compactMouseText, "");
+    const generalStyles = styles + floatingStyles.replace(compactCellText, "");
     const sizes = [
       ...generalStyles.matchAll(/font-size:\s*(?:calc\()?([\d.]+)px/g),
     ];

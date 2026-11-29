@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { compactCount } from "./compactCount";
+import { compactCount, keyCapCount } from "./compactCount";
 import { KeyboardMap } from "./components";
 
 describe("悬浮键位计数缩写", () => {
@@ -62,6 +62,17 @@ describe("悬浮键位计数缩写", () => {
   it("非法值不挤占布局", () => {
     expect(compactCount(NaN)).toBe("—");
     expect(compactCount(Infinity)).toBe("—");
+  });
+  it("键面缩写最多四个字符，逐级降低精度而不是截断", () => {
+    expect(keyCapCount(1010)).toBe("1K");
+    expect(keyCapCount(1099)).toBe("1.1K");
+    expect(keyCapCount(12345)).toBe("12K");
+    expect(keyCapCount(1234000)).toBe("1.2M");
+    expect(keyCapCount(12345000)).toBe("12M");
+    expect(keyCapCount(999500)).toBe("1M");
+    for (const n of [0, 999, 1010, 12345, 999499, 1234000, 12345000]) {
+      expect(keyCapCount(n).length).toBeLessThanOrEqual(4);
+    }
   });
   it("只有显式开启的悬浮键盘缩写，完整提示仍保留真实数值", () => {
     const props = {
