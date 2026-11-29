@@ -1,25 +1,123 @@
-# Key Monitor v2.3.0
+# Keymouse Desktop v3.0
 
-Real-time keyboard and mouse click statistics with a visual UI. Backend records input events via Windows hooks or rdev, stores counts in SQLite or MongoDB, and serves a live-updating HTML frontend.
+一个基于 **Tauri 2 + React + Rust** 的私密键鼠输入洞察工作台。默认启动原生桌面窗口，不再打开 localhost 网页。复用原有 Windows Raw Input / Hook、SQLite / MongoDB 日统计，新增本地分钟级活动分析。
 
-## Quick Start
+## 启动桌面端
 
-```bash
-cargo run --release
+Windows 构建环境：Node.js 22+、Rust stable MSVC、Visual Studio C++ Build Tools（含 Windows SDK）、WebView2 Runtime。
+
+```powershell
+npm install
+npm start
 ```
 
-Open `http://localhost:5000` in a browser.
+- 关闭窗口：收起到系统托盘，继续采集。
+- 托盘左键：打开悬浮总览；托盘菜单：打开主窗口、暂停 / 继续、保存并退出。
+- 单实例运行：重复启动只唤起已有窗口。
+- 已构建程序也可通过 start.bat 启动，脚本不会打开浏览器。
 
-## CLI Arguments
+### 低占用托盘与按键反馈
 
-| Argument | Platform | Description |
-|---|---|---|
-| `--console`, `-c` | Windows | Attach a console window (hidden by default) |
-| `--help`, `-h` | all | Print usage and exit (all binaries support this) |
+- 关闭主窗口或悬浮窗会**销毁对应 WebView**，不是只隐藏。全部界面关闭后仅保留原生采集器、托盘和数据库，重新打开时按需重建界面（比保留隐藏窗口略慢）。主窗口位置、大小和最大化状态会保留。
+- 可用 `keymouse-desktop.exe --tray` 直接启动到托盘，启动过程也不创建 WebView。
+- 自动保存按首次待保存事件开启固定窗口；没有新数据时没有周期性保存定时器，不重复写整天数据。连续输入仍按配置的 `save_interval_secs` 保存，失败会重试，退出前仍保存。
+- 偏好设置 → **按键反馈动画**：默认开启。按下键盘时对应键位即时回弹/点亮，鼠标按下和滚轮方向也有反馈。开关会记忆，并同步到悬浮窗；“减少动态效果”和系统减少动态偏好优先。
+- 动画只在热力图可见时订阅输入，使用有限时长的单键动画，不重绘整个 React 工作台；关闭、隐藏或最小化时停止。键盘计数仍按释放事件，不因长按重复动画而增加计数。
+- 键位数字独立于图表刷新：实体键释放后收到权威计数，经约 8ms 小批 IPC 直接更新对应数字、提示与无障碍标签，不等待整份报表，不在每次按键时重绘工作台。动画关闭或减少动态效果时数字仍更新。历史区间不混入今天的输入；报表基线与事件版本防止慢报表回退或重复计数。无可见键位界面时不保留实时数字订阅。
+- “几乎零”指尽量接近零的**空闲 CPU**，不是零内存或零采集成本：输入钩子、数据库、托盘和运行时必须保留；高回报率鼠标仍会产生系统输入消息。
+
+### 键盘为零 / 保存失败 / 托盘不见
+
+- 默认 `rawinput` 后端同时采集键盘与鼠标，不再依赖可能因回调超时被 Windows 静默移除的低级键盘 Hook。键盘按释放计数，按下只用于可关闭的动画；Menu 位于右 Win 与右 Ctrl 之间。
+- 如果三种问题同时出现，先检查**进程完整性级别**。低完整性进程可以读到数据库，但 Windows 的强制完整性控制会限制写入和桌面交互；文件的普通 ACL 看起来可写不代表该进程能写。**exe 本身或其来源目录继承的 Low 标签也会使普通终端启动的程序降为 Low**；应复制到普通目录部署，而不是降低数据库安全级别。
+- 程序启动时检查进程权限与两个 SQLite 数据库的实际可写性，失败会明确提示，而不是进入“正在采集”但无法保存的状态。不会自动管理员提权、修改 ACL、清空数据库或删除 WAL/SHM。
+- 用普通 PowerShell 对实际 exe 运行 `keymouse-desktop.exe --diagnose`，同时用 `icacls <exe路径>` 查看是否继承了 Low 标签。此命令只输出权限信息，不打开界面、不启动监听、不写数据库；`desktop_access: false` 时退出码为 2。设置页也会显示当前权限。
+- JSON 备份包含未保存的日统计、应用统计与分钟活动；保存失败仍尝试导出可恢复快照，并在备份中标明 `unflushed_snapshot` / `save_error`。该能力不能热更新到已运行的旧二进制；切换版本前请妥善处理旧进程中的未保存数据。
+- 托盘使用内嵌图标并保持应用级引用；冒烟测试会查询 Shell 返回的图标矩形，而不只判断 Rust 对象是否创建成功。Windows 是否把图标折叠到托盘溢出区仍由系统设置决定。
+
+## 构建与检查
+
+```powershell
+npm run check                 # TypeScript + 前端统计测试
+npm run build                 # 生产前端，打包进 Tauri
+cargo test --workspace        # Rust 采集/数据库/活动分析回归测试
+cargo build -p keymouse-desktop --features custom-protocol
+npm run test:desktop          # 真实 WebView2 -> IPC -> SQLite 冒烟测试
+npm run dist                  # 生产桌面程序与 Windows NSIS 安装包
+```
+
+输出：target/release/keymouse-desktop.exe 与 target/release/bundle/nsis/。
+
+WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免程序与默认 `%LOCALAPPDATA%` 位于不同磁盘时 WebView2 创建窗口失败（`0x800700AA` / `0x8000FFFF`）。如需改到与 exe 同盘的其它位置，启动前设置环境变量 `KEYMOUSE_WEBVIEW_DATA_DIR=<目录>`（请将 `<目录>` 替换为目标路径）；launcher 和托盘菜单启动的应用也会继承该变量。
+
+可复测托盘资源占用（使用独立临时数据库，测试结束后自动退出）：
+
+```powershell
+.\scripts\measure-desktop.ps1              # 采集开启、直接托盘启动
+.\scripts\measure-desktop.ps1 -AfterUi     # 销毁/重建界面验证 + 收起后采样，禁用采集
+```
+
+若构建目录带 Low 标签，请先把 exe 复制到普通目录，再用 `-Exe <复制后的exe路径>` 指定测量程序。
+
+结果保存在 `build/resource-native-tray.json` 和 `build/resource-after-ui.json`，分别记录 CPU 时间、工作集、私有提交内存、线程及子进程；短时空闲采样为 0% 不代表持续输入/保存期间也没有开销。
+
+内置浏览器只用于开发预览：npm run dev 后打开 [预览](http://127.0.0.1:1420/)。真实采集只在桌面端可用；[显式演示模式](http://127.0.0.1:1420/?demo=1) 使用标明的固定示例，不监听全局键鼠，不读真实数据库。
+
+## 工作台与统计
+
+| 页面     | 能力                                                                        |
+| -------- | --------------------------------------------------------------------------- |
+| 总览     | 键盘 / 点击 / 输入活跃秒数 / 峰值速率，等长时段比较，趋势与常用键、应用排行 |
+| 趋势分析 | 日趋势、24 小时分布、输入结构、覆盖日期、活跃分钟、会话数量                 |
+| 键鼠热力 | 全键盘、F 区、功能/导航区、数字小键盘、鼠标轮廓热区及完整键位排行        |
+| 应用洞察 | 前三大应用集中度、搜索与多指标排序、输入构成、活跃投入对比与每应用输入强度  |
+| 活动会话 | 会话时长分布、开始时段分布、平均/最长活跃时长及最近会话时间线              |
+| 偏好设置 | 深浅色、减少透明度与动态、立即保存、完整 JSON 备份 / 恢复、CSV 报表         |
+
+### 悬浮总览
+
+在总览或其他页面点击标题区的“悬浮总览”，或左键单击系统托盘图标，即可打开独立的置顶小窗。窗口默认 440×620、无原生边框和独立标题栏、可拖动和缩放，顶部以单行整合应用图标、软件名、今天/近 7 天/近 30 天切换、运行状态、完整工作台和关闭按钮。面板默认显示今天，包含键盘、点击、输入活跃、峰值速率、24 小时趋势、主键盘区热力图和主要应用；热力图去掉 F 区，并在同一行用方块显示左右中键、侧键与四向滚轮频次。指标卡与应用卡均为单行排列，各分区直接融入底层玻璃。右键托盘菜单可打开完整软件。
+
+### 统计口径（不要把计数当成生产力评分）
+
+- **键盘**：按释放事件计数，沿用原采集口径；峰值 KPS 是一秒窗口最大键数，不是 WPM。
+- **点击**：按鼠标按下事件计数，滚轮方向事件独立统计，不混入点击；不统计鼠标移动距离。
+- **鼠标移动**：移动包在应用归因和统计之前立即丢弃，不记录轨迹、距离、速度或坐标。
+- **输入活跃时长**：分钟内用 60 位秒位图记录有输入的秒；跨应用去重。不把无输入的阅读/观看时间视作活跃，也不称为专注时间。
+- **平均速率**：按键数 / 有输入的分钟数，不是按键数 / 全部经过时间。
+- **会话**：约五分钟无输入后分成新会话。边界显示到分钟，时长是活跃秒数，而非会话跨度。
+- **对比**：与前一个等长日期区间比较。基期为零时不生成虚假百分比。
+- **历史覆盖**：旧库只有日统计，无法回填分钟时段与活跃时长。界面显示分钟明细开始记录的日期。
+
+### 本地数据与兼容
+
+桌面配置、默认 monitor.sqlite、activity.sqlite、日志保存在系统应用数据目录（Windows: %APPDATA%/top.keymouse.monitor）。首次运行会识别程序目录/工作目录的旧 config.json，并把相对数据库路径解析到原目录；已有裸 monitor.sqlite 也会继续使用，不会默默切到空库。可在设置页看到实际目录。
+
+原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 仅本机保存，暂不参与 MongoDB 同步**；完整 JSON 备份包含日统计和活动明细。导入只替换文件中包含的日期/分钟-应用记录，不清空其他历史；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
+
+桌面端只通过受限 Tauri IPC 访问统计，不启动 HTTP API。文件读写权限只由用户打开/保存对话框选择的路径授权，不授予整盘权限。
+
+## 界面设计
+
+主窗口与悬浮面板均无系统标题栏；主窗口顶部将面包屑、状态和自定义最小化/最大化/关闭控制融入页面内容。界面品牌标记、favicon、托盘和安装包统一使用应用自带的紫青色键鼠图标。默认使用黑灰液态玻璃：深灰透明表面、分层环境色、边缘折射、细噪点与轻阴影；雾蓝、薄荷、雾紫、杏色和玫瑰色用于数字、图标、图表与热区。可切换白灰主题，浅色模式同样保留背景色彩、半透明填充与磨砂层次，不会退化为纯白卡片。提供 0–90% 连续透明度和独立的磨砂效果开关；关闭磨砂后移除全部背景模糊与噪点。日期、导出、恢复和退出弹窗统一使用居中的玻璃对话框，会话时间线使用面板内滚动；布局采用紧凑间距，窄窗口下自动换行或局部横向滚动。
+
+界面数据通过 Tauri 事件响应式更新：输入事件在后端合并节流后推送给窗口，状态即时刷新，报表延迟合并；窗口隐藏时停止更新，不再使用前端定时轮询。
+
+设计参考：[Glassmorphism](https://www.stylekit.top/zh/styles/glassmorphism)、[Liquid Glass](https://www.stylekit.top/zh/styles/liquid-glass)、[Solid Glass](https://github.com/deeplethe/solid-glass)。借鉴材质与层级原则，使用项目自己的 React 组件和 CSS，不引入完整 shadcn 主题依赖。
+
+## 可选兼容 API 服务
+
+仅在需要旧 HTTP API 时显式运行（不要与桌面端同时采集）：
+
+```powershell
+cargo run -p keymouse-monitor --bin keymouse-service
+```
+
+只对构建后的 dist/ 提供静态文件，不再将仓库根目录作为静态资源暴露。下面的配置与 HTTP API 文档用于此兼容模式；桌面端无需设置端口。
 
 ## Configuration
 
-Create a `config.json` next to the executable (optional — all fields have defaults):
+兼容 API 程序从工作目录读取 `config.json`（可选，所有字段都有默认值）。桌面端从系统应用数据目录读取配置，首次识别旧配置；参见上面的本地数据说明。
 
 ```json
 {
@@ -55,113 +153,113 @@ Create a `config.json` next to the executable (optional — all fields have defa
 
 ### `config.database`
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `backend` | string | `"sqlite"` | `"sqlite"` or `"mongodb"` |
-| `sqlite` | object | `{path: "monitor.sqlite", table: "daily_stats"}` | SQLite settings |
-| `mongodb` | object | (see below) | MongoDB connection settings |
+| Key       | Type   | Default                                          | Description                 |
+| --------- | ------ | ------------------------------------------------ | --------------------------- |
+| `backend` | string | `"sqlite"`                                       | `"sqlite"` or `"mongodb"`   |
+| `sqlite`  | object | `{path: "monitor.sqlite", table: "daily_stats"}` | SQLite settings             |
+| `mongodb` | object | (see below)                                      | MongoDB connection settings |
 
 #### `database.sqlite` fields
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `path` | string | `"monitor.sqlite"` | Database file path |
-| `table` | string | `"daily_stats"` | Table name |
+| Key     | Type   | Default            | Description        |
+| ------- | ------ | ------------------ | ------------------ |
+| `path`  | string | `"monitor.sqlite"` | Database file path |
+| `table` | string | `"daily_stats"`    | Table name         |
 
 #### `database.mongodb` fields
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `protocol` | string | `"mongodb"` | URI protocol (`mongodb` / `mongodb+srv`) |
-| `database` | string | `"keymouse_monitor"` | Database name |
-| `username` | string (nullable) | `null` | Auth username |
-| `password` | string (nullable) | `null` | Auth password |
-| `authSource` | string | `"admin"` | Auth source database |
-| `ssl` | bool | `true` | Use TLS |
-| `replicaSet` | string (nullable) | `null` | Replica set name |
-| `appName` | string (nullable) | `null` | Application name |
-| `hosts` | string array (nullable) | `null` | Host list, e.g. `["host:27017"]` |
-| `connectTimeoutMs` | number | `15000` | Connection timeout |
-| `serverSelectionTimeoutMs` | number | `30000` | Server selection timeout |
-| `collection` | string | `"daily_stats"` | Collection name |
+| Key                        | Type                    | Default              | Description                              |
+| -------------------------- | ----------------------- | -------------------- | ---------------------------------------- |
+| `protocol`                 | string                  | `"mongodb"`          | URI protocol (`mongodb` / `mongodb+srv`) |
+| `database`                 | string                  | `"keymouse_monitor"` | Database name                            |
+| `username`                 | string (nullable)       | `null`               | Auth username                            |
+| `password`                 | string (nullable)       | `null`               | Auth password                            |
+| `authSource`               | string                  | `"admin"`            | Auth source database                     |
+| `ssl`                      | bool                    | `true`               | Use TLS                                  |
+| `replicaSet`               | string (nullable)       | `null`               | Replica set name                         |
+| `appName`                  | string (nullable)       | `null`               | Application name                         |
+| `hosts`                    | string array (nullable) | `null`               | Host list, e.g. `["host:27017"]`         |
+| `connectTimeoutMs`         | number                  | `15000`              | Connection timeout                       |
+| `serverSelectionTimeoutMs` | number                  | `30000`              | Server selection timeout                 |
+| `collection`               | string                  | `"daily_stats"`      | Collection name                          |
 
 ### Other top-level fields
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `host` | string | `"127.0.0.1"` | HTTP bind address (use `"0.0.0.0"` only with care — the API is unauthenticated) |
-| `port` | number | `5000` | HTTP server port |
-| `listener` | string | `"rawinput"` (Windows)<br>`"rdev"` (other) | Input event backend |
-| `update_mode` | string | `"diff"` | DB save mode: `"diff"` (only changed keys) or `"full"` (snapshot) |
-| `save_interval_secs` | number | `60` | Periodic DB save interval |
-| `log` | object | (see below) | Logging configuration |
+| Key                  | Type   | Default                                    | Description                                                                     |
+| -------------------- | ------ | ------------------------------------------ | ------------------------------------------------------------------------------- |
+| `host`               | string | `"127.0.0.1"`                              | HTTP bind address (use `"0.0.0.0"` only with care — the API is unauthenticated) |
+| `port`               | number | `5000`                                     | HTTP server port                                                                |
+| `listener`           | string | `"rawinput"` (Windows)<br>`"rdev"` (other) | Input event backend                                                             |
+| `update_mode`        | string | `"diff"`                                   | DB save mode: `"diff"` (only changed keys) or `"full"` (snapshot)               |
+| `save_interval_secs` | number | `60`                                       | Periodic DB save interval                                                       |
+| `log`                | object | (see below)                                | Logging configuration                                                           |
 
 ### `database.sqlite.backup` fields
 
 Backs the local SQLite database up to MongoDB on every write.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `enable` | bool | `true` | Enable MongoDB backup |
-| `target` | string | `"mongodb"` | Backup backend (only `"mongodb"` supported) |
-| `sync_on_start` | bool | `false` | Full sync of all SQLite data to backup at startup |
-| `sync_mode` | string | `"immediate"` | `"immediate"` (sync dirty dates on reconnect) or `"tick"` |
+| Key             | Type   | Default       | Description                                               |
+| --------------- | ------ | ------------- | --------------------------------------------------------- |
+| `enable`        | bool   | `true`        | Enable MongoDB backup                                     |
+| `target`        | string | `"mongodb"`   | Backup backend (only `"mongodb"` supported)               |
+| `sync_on_start` | bool   | `false`       | Full sync of all SQLite data to backup at startup         |
+| `sync_mode`     | string | `"immediate"` | `"immediate"` (sync dirty dates on reconnect) or `"tick"` |
 
 ### `database.mongodb.fallback` fields
 
 Local SQLite fallback used when MongoDB (as primary) is unreachable.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `enable` | bool | `true` | Enable SQLite fallback |
-| `path` | string | `"fallback.sqlite"` | Fallback database file |
-| `table` | string | `"daily_stats"` | Fallback table name |
-| `sync_mode` | string | `"immediate"` | Sync fallback data back to primary on reconnect |
+| Key         | Type   | Default             | Description                                     |
+| ----------- | ------ | ------------------- | ----------------------------------------------- |
+| `enable`    | bool   | `true`              | Enable SQLite fallback                          |
+| `path`      | string | `"fallback.sqlite"` | Fallback database file                          |
+| `table`     | string | `"daily_stats"`     | Fallback table name                             |
+| `sync_mode` | string | `"immediate"`       | Sync fallback data back to primary on reconnect |
 
 ### `database.mongodb.sync` fields (E2E encryption)
 
 When `passphrase` is set, data pushed to MongoDB is encrypted with
 AES-256-GCM; the server only ever stores ciphertext.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `passphrase` | string (nullable) | `null` | E2E encryption passphrase (empty = plaintext storage). Windows only. |
-| `device_id` | string (nullable) | auto | Stable per-device id isolating each machine's data in a shared collection |
+| Key          | Type              | Default | Description                                                               |
+| ------------ | ----------------- | ------- | ------------------------------------------------------------------------- |
+| `passphrase` | string (nullable) | `null`  | E2E encryption passphrase (empty = plaintext storage). Windows only.      |
+| `device_id`  | string (nullable) | auto    | Stable per-device id isolating each machine's data in a shared collection |
 
 ### `log` fields
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `level` | string | `"info"` | Log level (`trace`, `debug`, `info`, `warn`, `error`) |
-| `file` | string | `"logs/monitor.log"` | Log file path (relative to exe) |
-| `rotation` | string | `"daily"` | Log rotation: `"daily"`, `"hourly"`, `"never"` |
-| `console` | bool | `true` | Whether to also log to terminal when `--console` is passed |
+| Key        | Type   | Default              | Description                                                |
+| ---------- | ------ | -------------------- | ---------------------------------------------------------- |
+| `level`    | string | `"info"`             | Log level (`trace`, `debug`, `info`, `warn`, `error`)      |
+| `file`     | string | `"logs/monitor.log"` | Log file path (relative to exe)                            |
+| `rotation` | string | `"daily"`            | Log rotation: `"daily"`, `"hourly"`, `"never"`             |
+| `console`  | bool   | `true`               | Whether to also log to terminal when `--console` is passed |
 
 ### `listener` values
 
-| Value | Platform | Keyboard | Mouse |
-|---|---|---|---|
-| `"rawinput"` | Windows | `WH_KEYBOARD_LL` hook | Raw Input (`WM_INPUT`) via hidden message-only window + `RIDEV_NOLEGACY` |
-| `"native"` | Windows | `WH_KEYBOARD_LL` hook | `WH_MOUSE_LL` hook |
-| `"rdev"` | All | rdev `listen()` | rdev `listen()` |
+| Value        | Platform | Keyboard              | Mouse                                                                    |
+| ------------ | -------- | --------------------- | ------------------------------------------------------------------------ |
+| `"rawinput"` | Windows  | `WH_KEYBOARD_LL` hook | Raw Input (`WM_INPUT`) via hidden message-only window + `RIDEV_NOLEGACY` |
+| `"native"`   | Windows  | `WH_KEYBOARD_LL` hook | `WH_MOUSE_LL` hook                                                       |
+| `"rdev"`     | All      | rdev `listen()`       | rdev `listen()`                                                          |
 
 On non-Windows only `"rdev"` is available and selected automatically. Unknown values fall back to `"rdev"`.
 
 ## API Endpoints
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/keycounts` | Current in-memory counts as JSON `{"key": count, ...}` |
-| `GET` | `/history?start=YYYY-MM-DD&end=YYYY-MM-DD` | Aggregated stats for a date range |
-| `GET` | `/api/daily-totals?start=…&end=…` | Per-day total keystrokes `[{date,total}]` (trend chart) |
-| `GET` | `/api/daily-summary?start=…&end=…` | Per-day peak KPS/CPS `[{date,peak_kps,peak_cps}]` |
-| `GET` | `/api/daily-app-stats?start=…&end=…` | Per-app keys/clicks ranking `[{app,keys,clicks,total}]` |
-| `GET` | `/events` | SSE stream — pushes delta JSON on each key/button press; first event per connection is a full snapshot |
-| `GET` | `/api/export?format=nested\|flat&start=YYYY-MM-DD&end=YYYY-MM-DD&session=<id>` | Full database export as JSON (SSE progress via session) |
-| `GET` | `/api/export/progress?session=<id>` | Polling endpoint: `{"current":N,"total":M,"done":bool}` |
-| `GET` | `/api/export/progress/stream?session=<id>` | SSE stream of export progress for the given session |
-| `POST` | `/api/import?mode=overwrite\|merge` | Import JSON data from export format |
-| `GET` | `/api/version` | `{"version": "2.3.0", "name": "keymouse-monitor"}` |
+| Method | Path                                                                           | Description                                                                                            |
+| ------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `GET`  | `/keycounts`                                                                   | Current in-memory counts as JSON `{"key": count, ...}`                                                 |
+| `GET`  | `/history?start=YYYY-MM-DD&end=YYYY-MM-DD`                                     | Aggregated stats for a date range                                                                      |
+| `GET`  | `/api/daily-totals?start=…&end=…`                                              | Per-day total keystrokes `[{date,total}]` (trend chart)                                                |
+| `GET`  | `/api/daily-summary?start=…&end=…`                                             | Per-day peak KPS/CPS `[{date,peak_kps,peak_cps}]`                                                      |
+| `GET`  | `/api/daily-app-stats?start=…&end=…`                                           | Per-app keys/clicks ranking `[{app,keys,clicks,total}]`                                                |
+| `GET`  | `/events`                                                                      | SSE stream — pushes delta JSON on each key/button press; first event per connection is a full snapshot |
+| `GET`  | `/api/export?format=nested\|flat&start=YYYY-MM-DD&end=YYYY-MM-DD&session=<id>` | Full database export as JSON (SSE progress via session)                                                |
+| `GET`  | `/api/export/progress?session=<id>`                                            | Polling endpoint: `{"current":N,"total":M,"done":bool}`                                                |
+| `GET`  | `/api/export/progress/stream?session=<id>`                                     | SSE stream of export progress for the given session                                                    |
+| `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
+| `GET`  | `/api/version`                                                                 | `{"version": "3.0.0", "name": "keymouse-monitor"}`                                                     |
 
 The server binds to `127.0.0.1` by default and has **no authentication** — set
 `"host"` in `config.json` only if you intentionally want LAN access.
@@ -179,15 +277,15 @@ connected).
 
 ### Export / Import JSON format
 
-Two output formats available via the UI export modal:
+兼容 HTTP API 支持以下两种旧日统计格式。它们不包含分钟活动明细，不能替代桌面端的完整 JSON 备份：
 
 ```json
 {
   "backend": "sqlite",
   "exported_at": "2026-06-23T12:34:56",
   "records": {
-    "2026-06-22": {"a": 100, "enter": 7},
-    "2026-06-23": {"a": 42, "m_left": 3}
+    "2026-06-22": { "a": 100, "enter": 7 },
+    "2026-06-23": { "a": 42, "m_left": 3 }
   }
 }
 ```
@@ -199,8 +297,8 @@ Flat format (same structure, `records` is an array of `{date, key, count}` objec
   "backend": "sqlite",
   "exported_at": "2026-06-23T12:34:56",
   "records": [
-    {"date": "2026-06-22", "key": "a", "count": 100},
-    {"date": "2026-06-22", "key": "enter", "count": 7}
+    { "date": "2026-06-22", "key": "a", "count": 100 },
+    { "date": "2026-06-22", "key": "enter", "count": 7 }
   ]
 }
 ```
@@ -216,60 +314,37 @@ curl http://localhost:5000/api/export > backup.json
 curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "Content-Type: application/json"
 ```
 
-## Data Persistence
+## 数据持久化与发布
 
-- Counts saved to SQLite/MongoDB every `save_interval_secs` (default 60).
-- Graceful shutdown via `Ctrl+C`: saves remaining in-memory data before exit.
-- DB schema (SQLite): table `daily_stats` with columns `date` (TEXT), `key` (TEXT), `count` (INTEGER), primary key `(date, key)`.
-- MongoDB: collection `daily_stats` with documents `{date, key, count}`.
+- 默认每 `save_interval_secs`（60 秒）保存日统计和分钟明细；桌面端“保存并退出”会等待保存成功，失败则提示并保留进程。
+- 日统计沿用 SQLite 宽表及旧表兼容读取，或旧 MongoDB 后端；新增分钟活动明细位于独立本地 activity.sqlite。
+- JSON 完整备份包含日键位、应用、峰值及分钟活动；恢复时暂停采集，按备份中的日期/分钟-应用覆盖，重复恢复不累加。两个数据库的恢复不是跨库原子事务，失败可重试。
+- 兼容 API 程序仍支持 Ctrl+C 保存退出；不要与桌面端同时采集同一份数据。
+- Windows 发布使用 npm run dist，产出桌面 exe 和 NSIS 安装包。桌面端需要 WebView2 Runtime，安装包会处理缺失的 Runtime；前端随程序内嵌，无需部署网站。
+- CI 在 main 分支 version 文件变更或手动触发时执行前端测试、Rust 工作区测试、Tauri 打包及原生 IPC 冒烟测试，发布 exe、安装包及 SHA-256 校验值。
 
-## Build Release
+## 项目结构
 
-```bash
-cargo build --release
-```
-
-Single binary at `target/release/keymouse-monitor` (`.exe` on Windows) with embedded icon. No runtime dependencies.  
-Statically linked C runtime (via `.cargo/config.toml`).
-
-CI (GitHub Actions) builds on push to `main` that modifies the `version` file; assets include binary + `index.html`.
-
-## Project Structure
-
-```
+```text
+├── frontend/                 # React + TypeScript 六页工作台、液态玻璃与图表
+├── public/                   # 前端静态资源
+├── src-tauri/                # Tauri 窗口、托盘、单实例与受限 IPC
 ├── src/
-│   ├── main.rs               # Entry point, timer, graceful shutdown
-│   ├── config.rs             # Config loading + serde structs
-│   ├── api.rs                # Axum router, SSE, all endpoints
-│   ├── app_monitor.rs        # Foreground-app tracker (per-app attribution)
-│   ├── data.rs               # In-memory MonitorData, save logic
-│   ├── log.rs                # Tracing-based logging (tinfo/terror/twarn/...)
-│   ├── database/
-│   │   ├── mod.rs            # Database enum, DatabaseBackend trait, ImportMode
-│   │   ├── sqlite.rs         # SQLite backend (rusqlite, wide table)
-│   │   └── mongodb.rs       # MongoDB backend (dedicated tokio runtime, optional E2E encryption)
-│   ├── maps.rs               # Key/Button → display string mapping (common/src/maps.rs)
-│   └── listener/
-│       ├── mod.rs            # Dispatch by kind (native/rawinput/rdev)
-│       ├── common.rs         # CallbackData, process_event
-│       ├── keyboard.rs       # VK → rdev::Key mapping
-│       ├── native.rs         # WH_KEYBOARD_LL + WH_MOUSE_LL
-│       ├── rawinput.rs       # WH_KEYBOARD_LL + Raw Input (stack buffer)
-│       └── rdev.rs           # Cross-platform rdev backend
-├── common/                   # Shared crate: config structs, key↔column slots,
-│                             # crypto (CNG E2E), Mongo URI building, label maps
-├── rawinput/                 # Windows Raw Input helper crate
-├── tools/
-│   ├── key_viewer/           # Live VK code inspector (--rawinput, -h)
-│   ├── mouse_bench/          # CPU benchmark of 3 mouse backends (--auto, -j, -h)
-│   └── db_check/             # Database connectivity checker [CONFIG_PATH] (-h)
-├── index.html                # SPA frontend (dark theme, grid layout)
-├── static/
-│   ├── svg/                  # SVG assets (logo)
-│   └── icon/                 # Auto-generated icon (app.ico, app.rc)
-├── scripts/build.rs          # Auto-generates app.ico from SVG
-├── CHANGELOG.md              # Version history
-├── config.json               # Optional config file
-├── version                   # Version string for CI (2.3.0)
-└── Cargo.toml
+│   ├── lib.rs                # 可复用 Rust 采集与数据库核心
+│   ├── runtime.rs            # 桌面运行时、保存、报表和备份恢复
+│   ├── analytics.rs          # 分钟活动库、秒位图、时段/应用/会话分析
+│   ├── main.rs               # 显式兼容 keymouse-service 入口
+│   ├── api.rs                # 旧 HTTP API（桌面端不启动）
+│   ├── data.rs               # 输入计数、跨日轮转与幂等保存快照
+│   ├── database/             # 旧 SQLite / MongoDB 后端
+│   ├── listener/             # Windows Hook / Raw Input / rdev
+│   └── app_monitor.rs        # 前台应用归属跟踪
+├── common/                   # 共享配置、键名映射与加密支持
+├── rawinput/                 # Windows Raw Input 辅助库
+├── tools/                    # key_viewer / mouse_bench / db_check
+├── scripts/smoke-desktop.mjs  # 隔离数据库的真实 WebView2 IPC 验证
+├── index.html                # Vite 入口（不再是旧单页应用）
+├── start.bat                 # 优先启动 release 桌面程序，否则启动 Tauri dev
+├── build-dist.bat            # 构建桌面程序与安装包
+└── version                   # 3.0.0
 ```

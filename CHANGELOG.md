@@ -1,6 +1,35 @@
+## [3.0.0]
+
+- Update per-key numbers on authoritative release counts through a separate bounded 8ms IPC stream and targeted text patches; keep chart refresh coalesced, animations optional, historical ranges isolated, slow reports revision-safe, and tray subscriptions dormant.
+
+- Default Raw Input now handles both keyboard and mouse; preserve release-based totals and press-based optional feedback without a timeout-prone keyboard LL hook.
+- Detect unsupported low-integrity launches and actual SQLite write failures before collection; add read-only `--diagnose` and permission status without auto-elevation or ACL changes.
+- Keep full JSON backup available after save failure by overlaying live full-day snapshots and pending minute deltas, without double-counting partially saved days or clearing pending input.
+- Embed and retain the tray icon explicitly; native smoke verification checks actual Shell registration. Add Menu after right Win and fix browser Backslash feedback mapping.
+
+- Desktop-first Tauri 2 application with local IPC, tray, single-instance wakeup, pause and graceful final save.
+- Rebuilt the six-screen workspace with compact charcoal and light glass themes with muted pastel accents, continuous glass-transparency control, reduced motion and explicit demo-only browser preview.
+- Minute-level local SQLite activity journal, deduplicated active seconds, hourly/daily distribution, equal-range comparisons and input sessions.
+- Full keyboard heatmap with Esc/F keys in the main area, a second navigation row, side-by-side numeric keypad and silhouette mouse, plus a compact two-row key ranking; searchable app rankings, full JSON backup/restore and CSV reports.
+- Upgraded application and session analytics with top-three concentration, per-app input fingerprints, active-time versus volume comparison, inputs-per-active-minute ranking, session-duration distribution and session start-hour distribution.
+- Added a frameless always-on-top overview panel with a dedicated read-only route, draggable glass title bar, compact live metrics, trend, a multi-hue main-keyboard heatmap, a single-row mouse-button and four-way scroll strip, top keys and top apps, plus launch entry points in the main window and tray menu.
+- Expanded the palette beyond blue/mint with peach, lavender and rose accents across charts, metrics and interactive states; strengthened light/dark frosted-glass fills, tinted ambient backgrounds, insets and edge highlights.
+- Refined the floating panel into a single-row integrated header with today/7-day/30-day switching, moved the full-workspace action into that row, and removed the redundant footer. Left-clicking the tray now opens the floating panel while the context menu still opens the full app.
+- Unified date/export/restore/quit dialogs with aligned close controls, glass backdrops and clearer form fields; capped long session timelines to an internal scroll region.
+- Reduced the floating panel from 640px to 440px wide with container-responsive two-column metrics and app cards while retaining the single-row mouse heat strip.
+- Removed the main window system title bar and merged breadcrumb, status, drag area and custom window controls into the dashboard surface; unified every in-app brand mark with the packaged purple/cyan keyboard-mouse application icon.
+- Replaced frontend polling with throttled Tauri change events, debounced report refresh, hidden-window suspension and panel teardown on close; movement-only raw input packets are discarded before attribution.
+- Added a persistent frosted-glass toggle that removes all backdrop blur and grain when disabled, and corrected the reduced-motion switch selected state.
+- Fixed unsaved input at midnight, application totals on restart, and save retry/acknowledgment without losing concurrent input.
+- Kept existing daily SQLite/MongoDB compatibility; new minute data remains local and is included in desktop backups.
+
 # Changelog
 
 ## [Unreleased]
+
+- :zap: [desktop]: destroy closed WebViews and recreate on demand; release UI report caches/subscriptions in tray mode; add `--tray` startup and limit async worker count.
+- :zap: [collector]: save only while dirty, skip clean database rewrites, avoid paused-input notifications, and read raw mouse packets with one system call.
+- :sparkles: [ui]: add optional press-based keyboard/mouse feedback, bounded IPC batches and per-key finite animations; preserve release-based statistics and reduced-motion preferences.
 
 - :memo: [docs]: document the three /api/daily-* endpoints, the
   backup/fallback/sync (E2E) config sections, the host bind option and the
