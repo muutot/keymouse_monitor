@@ -27,6 +27,10 @@ pub fn create_message_window(class_name: &[u8], wnd_proc: WNDPROC) -> Result<HWN
             return Err("Failed to register window class".into());
         }
 
+        // A message-only window (HWND_MESSAGE) never receives broadcast
+        // messages, including WM_POWERBROADCAST.  The listener relies on the
+        // resume broadcast to re-arm low-level hooks after sleep, so create a
+        // normal top-level window and keep it hidden instead.
         let hwnd = CreateWindowExA(
             0,
             class_name.as_ptr() as _,
@@ -36,13 +40,13 @@ pub fn create_message_window(class_name: &[u8], wnd_proc: WNDPROC) -> Result<HWN
             0,
             0,
             0,
-            HWND_MESSAGE,
+            null_mut(),
             null_mut(),
             hinst,
             null_mut(),
         );
         if hwnd.is_null() {
-            return Err("Failed to create message-only window".into());
+            return Err("Failed to create message window".into());
         }
 
         Ok(hwnd)

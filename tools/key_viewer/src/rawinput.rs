@@ -37,9 +37,12 @@ pub fn start() {
         println!("{}", "-".repeat(100));
 
         let mut msg = std::mem::zeroed();
-        while GetMessageA(&mut msg, null_mut(), 0, 0) != 0 {
+        while GetMessageA(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_INPUT {
                 process_raw_input(msg.lParam);
+                // Windows frees the RAWINPUT buffer in DefWindowProc; skipping
+                // this leaks input buffers under sustained mouse movement.
+                DefWindowProcA(msg.hwnd, msg.message, msg.wParam, msg.lParam);
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);

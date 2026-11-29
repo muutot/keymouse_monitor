@@ -18,3 +18,9 @@ __pycache__/
 
 logs/
 exe/
+node_modules/
+src-tauri/gen/
+activity.sqlite*
+.openidea
+build-tmp/
+webview2-data

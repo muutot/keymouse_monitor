@@ -1,7 +1,9 @@
 [workspace]
 resolver = "2"
+default-members = ["src-tauri"]
 members = [
     ".",
+    "src-tauri",
     "common",
     "rawinput",
     "tools/key_viewer",
@@ -12,9 +14,14 @@ members = [
 
 [package]
 name = "keymouse-monitor"
-version = "2.3.0"
+version = "3.0.0"
 edition = "2021"
 build = "scripts/build.rs"
+autobins = false
+
+[[bin]]
+name = "keymouse-service"
+path = "src/main.rs"
 
 [profile.release]
 opt-level = 3
@@ -28,7 +35,7 @@ panic = "unwind"
 
 [target.'cfg(windows)'.dependencies]
 keymouse-rawinput = { path = "rawinput" }
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Graphics_Gdi", "Win32_UI_Input", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Graphics_Gdi", "Win32_UI_Input", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Threading"] }
 
 [build-dependencies]
 embed-resource = "2"
