@@ -36,12 +36,35 @@ pub struct AppMonitor {
     /// focus switch, so every input event can take an `Arc` clone (one atomic
     /// increment) instead of copying the string.
     current: RwLock<Arc<str>>,
+    /// Subscribers notified (with the new app label) on each focus switch.
+    /// Used by the foreground usage-time sampler so it can seal/open sessions
+    /// immediately instead of polling `GetForegroundWindow` a second time.
+    subscribers: RwLock<Vec<Arc<dyn Fn(Arc<str>) + Send + Sync>>>,
 }
 
 impl AppMonitor {
     pub fn new() -> Self {
         AppMonitor {
             current: RwLock::new(Arc::from(Self::unknown())),
+            subscribers: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Register a callback invoked on every foreground app change. The current
+    /// value is passed so subscribers can act without reading back the cache.
+    /// Callbacks run on the hook thread — keep them short and non-blocking.
+    pub fn subscribe(&self, callback: Arc<dyn Fn(Arc<str>) + Send + Sync>) {
+        self.subscribers.write().push(callback);
+    }
+
+    /// Update the cached label and notify subscribers. Called by the OS hook
+    /// and by the initial seed; keeps cache updates and notifications atomic
+    /// with respect to each other.
+    pub(crate) fn set_current(&self, app: Arc<str>) {
+        *self.current.write() = Arc::clone(&app);
+        let subscribers = self.subscribers.read();
+        for callback in subscribers.iter() {
+            callback(Arc::clone(&app));
         }
     }
 
@@ -64,7 +87,9 @@ impl AppMonitor {
         let this = Arc::clone(self);
         thread::spawn(move || {
             // Seed with the current foreground window before tracking starts.
-            *this.current.write() = Arc::from(Self::query_foreground_app());
+            // No subscribers yet at this point, so this only primes the cache.
+            let seed = Arc::from(Self::query_foreground_app());
+            *this.current.write() = seed;
             #[cfg(windows)]
             unsafe {
                 let hook = SetWinEventHook(
@@ -224,7 +249,7 @@ unsafe extern "system" fn foreground_callback(
     _dwms_event_time: u32,
 ) {
     if let Some(inst) = INSTANCE.get() {
-        *inst.current.write() = Arc::from(AppMonitor::query_foreground_app());
+        inst.set_current(Arc::from(AppMonitor::query_foreground_app()));
     }
 }
 

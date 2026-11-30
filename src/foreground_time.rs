@@ -445,47 +445,130 @@ pub struct Sampler {
     /// Wall clock of the previous tick, for sleep-gap detection.
     prev_tick: Mutex<Option<i64>>,
     running: Arc<AtomicBool>,
+    /// The project's existing real-time foreground tracker. Focus changes are
+    /// delivered as WinEvent callbacks, so we never poll `GetForegroundWindow`
+    /// a second time — we only read this cached label.
+    app_monitor: Arc<crate::app_monitor::AppMonitor>,
 }
 
 impl Sampler {
-    pub fn new(path: &Path) -> Result<Arc<Self>, String> {
+    pub fn new(path: &Path, app_monitor: Arc<crate::app_monitor::AppMonitor>) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             store: UsageStore::open(path)?,
             open: Mutex::new(OpenSession::default()),
             row_id: Mutex::new(None),
             prev_tick: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
+            app_monitor,
         }))
     }
 
-    /// One tick. `now` is injected so the whole flow is testable; `app` and
-    /// `idle_secs` come from the OS adapter (or from tests).
+    /// Ignore placeholder labels: the OS adapter returns `None` on failure,
+    /// so a cached `unknown` must not create a bogus usage row.
+    fn usable(app: &str) -> Option<&str> {
+        if app.is_empty() || app == "unknown" {
+            None
+        } else {
+            Some(app)
+        }
+    }
+
+    /// Seal the current row and optionally open a new one. Locks on `open`,
+    /// `row_id` must already be held by the caller (consistent lock order).
+    fn seal_and_reopen(
+        &self,
+        seal_at: i64,
+        open_at: i64,
+        idle_secs: i64,
+        new_app: Option<&str>,
+        open: &mut OpenSession,
+        row_id: &mut Option<i64>,
+    ) -> Result<(), String> {
+        let snapshot = open.clone();
+        if let Some(id) = *row_id {
+            if !snapshot.app.is_empty() {
+                let secs = seal_at.saturating_sub(snapshot.started);
+                self.store.seal(id, seal_at, secs)?;
+            }
+        }
+        *row_id = None;
+        *open = OpenSession::default();
+        if let Some(name) = new_app.filter(|a| !a.is_empty()) {
+            if idle_secs < IDLE_AFTER_SECS {
+                let id = self.store.insert_open(name, open_at)?;
+                *row_id = Some(id);
+                *open = OpenSession {
+                    app: name.to_string(),
+                    started: open_at,
+                    last_active: open_at,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// Called from the foreground WinEvent subscription: the focused app just
+    /// changed, so end the old session and start the new one immediately.
+    /// `idle_secs` is injected for testability; the callback passes the real value.
+    pub fn on_focus_change(&self, app: Arc<str>, idle_secs: i64, now: i64) -> Result<(), String> {
+        let new_app = Self::usable(&app).map(|s| s.to_string());
+        let mut open = self.open.lock();
+        let mut row_id = self.row_id.lock();
+        let mut prev_tick = self.prev_tick.lock();
+        // Same clamp as tick: a focus event right after wake must not swallow
+        // the sleep gap into the previous session.
+        let slept = prev_tick
+            .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
+            .unwrap_or(false);
+        let seal_at = if slept {
+            prev_tick.unwrap_or(now)
+        } else {
+            now
+        };
+        *prev_tick = Some(now);
+        let snapshot = open.clone();
+        // A focus switch between windows of the same process is not a session
+        // boundary for a per-app metric — just refresh the activity stamp.
+        if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
+            open.last_active = now;
+            return Ok(());
+        }
+        self.seal_and_reopen(
+            seal_at,
+            now,
+            idle_secs,
+            new_app.as_deref(),
+            &mut open,
+            &mut row_id,
+        )
+    }
+
+    /// Periodic tick for time-based boundaries only: sleep gap, idle close and
+    /// 30s rollover. Focus switches are handled immediately by `on_focus_change`,
+    /// so this reads the cached app (passed in by `spawn`) rather than polling
+    /// the OS. `app`/`idle_secs` are injected for testability.
     pub fn tick(&self, app: Option<&str>, idle_secs: i64, now: i64) -> Result<(), String> {
         let mut open = self.open.lock();
         let mut row_id = self.row_id.lock();
         let mut prev_tick = self.prev_tick.lock();
 
+        let snapshot = open.clone();
+        let has_open = !snapshot.app.is_empty();
+
         // Sleep/suspend: seal at the PREVIOUS tick, not the post-wake clock.
         let slept = prev_tick
             .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
             .unwrap_or(false);
-        let snapshot = open.clone();
-        let has_open = !snapshot.app.is_empty();
         if slept {
-            if let Some(id) = *row_id {
-                if has_open {
-                    let seal_at = prev_tick.unwrap_or(snapshot.started);
-                    let secs = seal_at.saturating_sub(snapshot.started);
-                    self.store.seal(id, seal_at, secs)?;
-                }
-                *row_id = None;
-            }
-            *open = OpenSession::default();
+            let seal_at = prev_tick.unwrap_or(snapshot.started);
+            self.seal_and_reopen(seal_at, now, idle_secs, None, &mut open, &mut row_id)?;
             *prev_tick = Some(now);
             return Ok(());
         }
         *prev_tick = Some(now);
 
+        // Filter placeholders at the boundary; on_focus_change does the same.
+        let app = app.and_then(Self::usable);
         match decide(if has_open { Some(&snapshot) } else { None }, app, now, idle_secs) {
             Decision::Continue => {
                 if idle_secs < IDLE_AFTER_SECS {
@@ -494,43 +577,34 @@ impl Sampler {
                 Ok(())
             }
             Decision::SealOnly | Decision::StartNew => {
-                if let Some(id) = *row_id {
-                    if has_open {
-                        // If idle, seal at the last input instant rather than now.
-                        let seal_at = if idle_secs >= IDLE_AFTER_SECS {
-                            snapshot.last_active.max(snapshot.started)
-                        } else {
-                            now
-                        };
-                        let secs = seal_at.saturating_sub(snapshot.started);
-                        self.store.seal(id, seal_at, secs)?;
-                    }
-                }
-                *row_id = None;
-                *open = OpenSession::default();
-                if decide(None, app, now, idle_secs) == Decision::StartNew {
-                    let name = app.unwrap_or_default().to_string();
-                    let id = self.store.insert_open(&name, now)?;
-                    *row_id = Some(id);
-                    *open = OpenSession {
-                        app: name,
-                        started: now,
-                        last_active: now,
-                    };
-                }
-                Ok(())
+                // If idle, seal at the last input instant rather than now.
+                let seal_at = if idle_secs >= IDLE_AFTER_SECS {
+                    snapshot.last_active.max(snapshot.started)
+                } else {
+                    now
+                };
+                let reopen = if decide(None, app, now, idle_secs) == Decision::StartNew {
+                    app
+                } else {
+                    None
+                };
+                self.seal_and_reopen(seal_at, now, idle_secs, reopen, &mut open, &mut row_id)
             }
         }
     }
 
     /// Seal the still-open row on shutdown so the last segment is not lost.
     pub fn finish(&self) -> Result<(), String> {
+        self.finish_at(now_secs())
+    }
+
+    /// `finish` with an injected clock, for deterministic tests.
+    pub fn finish_at(&self, now: i64) -> Result<(), String> {
         let mut open = self.open.lock();
         let mut row_id = self.row_id.lock();
         let snapshot = open.clone();
         if let Some(id) = *row_id {
             if !snapshot.app.is_empty() {
-                let now = now_secs();
                 let secs = now.saturating_sub(snapshot.started);
                 self.store.seal(id, now, secs)?;
             }
@@ -540,10 +614,28 @@ impl Sampler {
         Ok(())
     }
 
-    /// Spawn a background 5-second sampler. Stops on the returned flag.
+    /// Subscribe to real-time focus changes and spawn the low-frequency timer
+    /// for time-based boundaries. Stops on the returned flag.
     pub fn spawn(self: &Arc<Self>) -> Arc<AtomicBool> {
         let flag = self.running.clone();
         flag.store(true, Ordering::Relaxed);
+        // Focus changes arrive immediately via the existing WinEvent hook.
+        // The callback must stay short: it takes the sampler locks briefly and
+        // writes one/two SQLite rows, same as a tick would.
+        let focus_sampler = self.clone();
+        let focus_running = flag.clone();
+        self.app_monitor.subscribe(Arc::new(move |app: Arc<str>| {
+            if !focus_running.load(Ordering::Relaxed) {
+                return;
+            }
+            let idle = idle_seconds();
+            if let Err(e) = focus_sampler.on_focus_change(app, idle, now_secs()) {
+                eprintln!("foreground_time focus change failed: {e}");
+            }
+        }));
+
+        // The timer only handles boundaries that have no event: idle close,
+        // 30s rollover, sleep gap. It reads the cached app — no OS polling.
         let sampler = self.clone();
         std::thread::spawn(move || {
             while sampler.running.load(Ordering::Relaxed) {
@@ -551,7 +643,8 @@ impl Sampler {
                 if !sampler.running.load(Ordering::Relaxed) {
                     break;
                 }
-                let app = foreground_app();
+                let cached = sampler.app_monitor.current_app();
+                let app = Self::usable(&cached).map(|s| s.to_string());
                 let idle = idle_seconds();
                 if let Err(e) = sampler.tick(app.as_deref(), idle, now_secs()) {
                     // Keep sampling; a single DB hiccup must not kill the loop.
@@ -582,51 +675,6 @@ impl Sampler {
 
 pub fn now_secs() -> i64 {
     chrono::Local::now().timestamp()
-}
-
-/// Sample the current foreground process basename. Off Windows there is no
-/// native hook here, so it returns `None` and no time is accumulated.
-#[cfg(windows)]
-pub fn foreground_app() -> Option<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
-    };
-    unsafe {
-        let hwnd: HWND = GetForegroundWindow();
-        if hwnd.is_null() {
-            return None;
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return None;
-        }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return None;
-        }
-        let mut buf = [0u16; 1024];
-        let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
-        CloseHandle(handle);
-        if ok == 0 || size == 0 {
-            return None;
-        }
-        let path = String::from_utf16_lossy(&buf[..size as usize]);
-        std::path::Path::new(&path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_string())
-    }
-}
-
-#[cfg(not(windows))]
-pub fn foreground_app() -> Option<String> {
-    None
 }
 
 /// Keyboard/mouse idle seconds via GetLastInputInfo. Returns a large value on
@@ -795,5 +843,61 @@ mod tests {
         let rows = store.report("0001-01-01", "9999-12-31").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].seconds, 60);
+    }
+
+    fn test_sampler() -> Arc<Sampler> {
+        Sampler::new(Path::new(":memory:"), Arc::new(crate::app_monitor::AppMonitor::new())).unwrap()
+    }
+
+    #[test]
+    fn focus_change_seals_old_and_opens_new_immediately() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        // A tick 10s later with the same app (idle low) must not re-seal.
+        s.tick(Some("code.exe"), 0, 110).unwrap();
+        s.on_focus_change(Arc::from("chrome.exe"), 0, 120).unwrap();
+        s.tick(Some("chrome.exe"), 0, 130).unwrap();
+        s.finish_at(130).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        assert_eq!(rows.len(), 2);
+        let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+        let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+        assert_eq!(code.seconds, 20); // 100..120
+        assert_eq!(chrome.seconds, 10); // 120..130
+    }
+
+    #[test]
+    fn unknown_focus_does_not_create_a_row() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("unknown"), 0, 100).unwrap();
+        s.tick(Some("unknown"), 0, 110).unwrap();
+        s.finish().unwrap();
+        assert!(s.report("0001-01-01", "9999-12-31").unwrap().is_empty());
+    }
+
+    #[test]
+    fn app_monitor_subscription_seals_on_focus_event() {
+        // Simulate the OS hook by calling set_current directly; a subscribed
+        // sampler must seal/open sessions immediately, with no polling tick.
+        let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+        let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
+        let running = sampler.running.clone();
+        running.store(true, Ordering::Relaxed);
+        // Wire the same subscription spawn() uses, but without the timer thread.
+        let s = sampler.clone();
+        let clock = Arc::new(std::sync::atomic::AtomicI64::new(100));
+        let c = clock.clone();
+        monitor.subscribe(Arc::new(move |app: Arc<str>| {
+            let now = c.fetch_add(10, Ordering::Relaxed);
+            let _ = s.on_focus_change(app, 0, now);
+        }));
+        monitor.set_current(Arc::from("code.exe"));
+        monitor.set_current(Arc::from("chrome.exe"));
+        let end = clock.load(Ordering::Relaxed);
+        sampler.finish_at(end).unwrap();
+        let rows = sampler.report("0001-01-01", "9999-12-31").unwrap();
+        // code.exe: 100..110 -> 10s; chrome.exe: 110..120 -> 10s.
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.seconds == 10));
     }
 }

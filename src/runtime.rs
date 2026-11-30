@@ -157,7 +157,10 @@ impl Runtime {
         if capture {
             app_monitor.start();
         }
-        let foreground = crate::foreground_time::Sampler::new(&foreground_store_path)?;
+        let foreground = crate::foreground_time::Sampler::new(
+            &foreground_store_path,
+            Arc::clone(&app_monitor),
+        )?;
         let fg_stop = if capture {
             Some(foreground.spawn())
         } else {
@@ -846,7 +849,11 @@ mod tests {
             db: Arc::new(Mutex::new(db)),
             activity: Mutex::new(ActivityStore::open(Path::new(":memory:")).unwrap()),
             app_monitor: Arc::new(AppMonitor::new()),
-            foreground: crate::foreground_time::Sampler::new(Path::new(":memory:")).unwrap(),
+            foreground: crate::foreground_time::Sampler::new(
+                Path::new(":memory:"),
+                Arc::new(AppMonitor::new()),
+            )
+            .unwrap(),
             fg_stop: Mutex::new(None),
             config: Config::default(),
             data_dir: PathBuf::new(),
