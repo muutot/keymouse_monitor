@@ -3644,13 +3644,14 @@ textarea { font-size: inherit; }
   .privacy-boundaries { grid-template-columns: 1fr; }
 }
 
-/* Mouse hot-zone grid: left/right buttons on the flanks, a full-height center
- * column of wheel-up / middle / wheel-down, then a wheel-left/right row and
- * two side-button rows. Replaces the old pixel绝对定位 so the middle button
- * keeps a comfortable size instead of being squeezed into a sliver. */
+/* Mouse hot-zone grid: left/right buttons flank a center wheel stack; the
+ * horizontal wheel row and both side-button rows share the same left/right
+ * halves, so no interior column is left empty and the two halves stay equal.
+ * The center stack is split into two 24px tracks (= 52px + one 4px gap) to
+ * keep the old wheel width while giving each lower row a clean 50/50 split. */
 .mouse-panel .mouse-device {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 52px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 24px 24px minmax(0, 1fr);
   grid-template-rows: repeat(3, 1fr) 1fr 1fr 1fr;
   gap: 4px;
   padding: 12px 8px 8px;
@@ -3667,22 +3668,24 @@ textarea { font-size: inherit; }
   transform: none;
   border-radius: 8px;
 }
-/* Columns 1 & 3: primary buttons span the whole center stack (3 rows). */
+/* Primary buttons flank the center stack (cols 1 and 4, rows 1-3). */
 .mouse-panel .mouse-left  { grid-column: 1; grid-row: 1 / 4; border-radius: 80px 8px 8px 8px; }
-.mouse-panel .mouse-right { grid-column: 3; grid-row: 1 / 4; border-radius: 8px 80px 8px 8px; }
-/* Center column: wheel-up / middle / wheel-down, same width as the old wheel zones.
+.mouse-panel .mouse-right { grid-column: 4; grid-row: 1 / 4; border-radius: 8px 80px 8px 8px; }
+/* Center column: wheel-up / middle / wheel-down (cols 2-3 = 52px).
  * The top cell inherits a rounded crown so its label is not clipped by the shell. */
-.mouse-panel .mouse-scroll-up   { grid-column: 2; grid-row: 1; border-radius: 24px 24px 8px 8px; }
-.mouse-panel .mouse-middle      { grid-column: 2; grid-row: 2; }
-.mouse-panel .mouse-scroll-down { grid-column: 2; grid-row: 3; }
-/* Row 4: horizontal wheel left/right across the full width. */
-.mouse-panel .mouse-scroll-left  { grid-column: 1 / 3; grid-row: 4; }
-.mouse-panel .mouse-scroll-right { grid-column: 2 / 4; grid-row: 4; }
-/* Rows 5-6: left/right side buttons in two columns. */
-.mouse-panel .mouse-side-one          { grid-column: 1; grid-row: 5; }
-.mouse-panel .mouse-side-two          { grid-column: 1; grid-row: 6; }
-.mouse-panel .mouse-right-side-one    { grid-column: 3; grid-row: 5; }
-.mouse-panel .mouse-right-side-two    { grid-column: 3; grid-row: 6; }
+.mouse-panel .mouse-scroll-up   { grid-column: 2 / 4; grid-row: 1; border-radius: 24px 24px 8px 8px; }
+.mouse-panel .mouse-middle      { grid-column: 2 / 4; grid-row: 2; }
+.mouse-panel .mouse-scroll-down { grid-column: 2 / 4; grid-row: 3; }
+/* Row 4: horizontal wheel left/right, same left/right halves as the side buttons.
+ * Outer edges echo the primary buttons' shell-hugging curve. */
+.mouse-panel .mouse-scroll-left  { grid-column: 1 / 3; grid-row: 4; border-radius: 8px 8px 40px 40px; }
+.mouse-panel .mouse-scroll-right { grid-column: 3 / 5; grid-row: 4; border-radius: 8px 8px 40px 40px; }
+/* Rows 5-6: side buttons in the same two equal halves, no empty middle cell.
+ * Outer edges echo the primary buttons' shell-hugging curve. */
+.mouse-panel .mouse-side-one          { grid-column: 1 / 3; grid-row: 5; border-radius: 8px 8px 40px 40px; }
+.mouse-panel .mouse-side-two          { grid-column: 1 / 3; grid-row: 6; border-radius: 8px 8px 40px 40px; }
+.mouse-panel .mouse-right-side-one    { grid-column: 3 / 5; grid-row: 5; border-radius: 8px 8px 40px 40px; }
+.mouse-panel .mouse-right-side-two    { grid-column: 3 / 5; grid-row: 6; border-radius: 8px 8px 40px 40px; }
 
 /* Preferences: top-level secondary tabs. One group is shown at a time, so
    unrelated settings never sit side by side with mismatched heights. */
