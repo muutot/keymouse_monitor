@@ -539,6 +539,24 @@ impl Database {
         }
     }
 
+    /// Copy one date's full record (day counts + peak summary + per-app stats)
+    /// from `src` to `dst`. All three are full-day values, so replace semantics
+    /// are correct and a retried sync cannot double count.
+    fn sync_date_to(src: &dyn DatabaseBackend, dst: &dyn DatabaseBackend, date: &str) -> Result<usize, String> {
+        let data = src.get_stats_for_day(date)?;
+        if !data.is_empty() {
+            dst.upsert_day_stats(date, &data)?;
+        }
+        if let Some(peaks) = src.get_daily_summary(date)? {
+            dst.upsert_daily_summary(date, peaks.0, peaks.1)?;
+        }
+        let apps = src.get_daily_app_stats_range(date, date)?;
+        if !apps.is_empty() {
+            dst.upsert_daily_app_stats(date, &apps)?;
+        }
+        Ok(data.len())
+    }
+
     fn on_reconnect(&mut self) {
         tinfo!("database", "Primary reconnected");
         self.disconnected = false;
@@ -547,29 +565,32 @@ impl Database {
         }
         match self.inner.backend_type() {
             BackendType::Sqlite => {
-                // Take dirty dates before borrowing fallback to satisfy borrow checker
+                // Take dirty dates so we can borrow the fallback mutably, but
+                // put unsynced dates back on ANY failure. Dropping them here
+                // would permanently lose data that only existed in the backup
+                // while the primary was offline.
                 let dirty = std::mem::take(&mut self.dirty_dates);
                 if dirty.is_empty() {
                     return;
                 }
-                tinfo!(
-                    "database",
-                    "Syncing {} dirty dates to backup...",
-                    dirty.len()
-                );
+                tinfo!("database", "Syncing {} dirty dates to backup...", dirty.len());
+                let mut pending = Vec::new();
+                let mut total = 0usize;
+                let mut failed = false;
                 if let Some(ref fb) = self.fallback {
-                    let mut total = 0usize;
                     for date in &dirty {
-                        if let Ok(data) = self.inner.get_stats_for_day(date) {
-                            if !data.is_empty() {
-                                if let Err(e) = fb.upsert_day_stats(date, &data) {
-                                    twarn!("database", "Backup sync failed for {}: {}", date, e);
-                                    return;
-                                }
-                                total += data.len();
+                        match Self::sync_date_to(self.inner.as_ref(), fb.as_ref(), date) {
+                            Ok(n) => total += n,
+                            Err(e) => {
+                                twarn!("database", "Backup sync failed for {}: {}", date, e);
+                                pending.push(date.clone());
+                                failed = true;
                             }
                         }
                     }
+                }
+                self.dirty_dates.extend(pending);
+                if !failed {
                     tinfo!(
                         "database",
                         "Backup sync complete: synced {} keys across {} dates",
@@ -589,24 +610,26 @@ impl Database {
                         }
                     };
                     let mut total = 0usize;
+                    let mut failed = false;
                     for date in &dates {
-                        if let Ok(data) = fb.get_stats_for_day(date) {
-                            if !data.is_empty() {
-                                if let Err(e) = self.inner.upsert_day_stats(date, &data) {
-                                    twarn!("database", "Sync failed for {}: {}", date, e);
-                                    return;
-                                }
-                                total += data.len();
+                        match Self::sync_date_to(fb.as_ref(), self.inner.as_ref(), date) {
+                            Ok(n) => total += n,
+                            Err(e) => {
+                                twarn!("database", "Sync failed for {}: {}", date, e);
+                                failed = true;
+                                break;
                             }
                         }
                     }
-                    tinfo!(
-                        "database",
-                        "Sync complete: synced {} keys across {} dates",
-                        total,
-                        dates.len()
-                    );
-                    let _ = fb.clear_all();
+                    // Only clear the fallback once EVERY date (including its
+                    // companion tables) reached the primary; otherwise the
+                    // unsynced dates would be lost forever.
+                    if !failed {
+                        if let Err(e) = fb.clear_all() {
+                            twarn!("database", "Failed to clear synced fallback: {}", e);
+                        }
+                        tinfo!("database", "Sync complete: synced {} keys across {} dates", total, dates.len());
+                    }
                 }
             }
         }
@@ -820,5 +843,62 @@ mod tests {
         let json = r#"{"records":{"2024-01-01":{"a":5}}}"#;
         db.import_from_json(json, ImportMode::Overwrite).unwrap();
         assert_eq!(db.get_stats_for_day("2024-01-01").get("a"), Some(&5));
+    }
+
+    /// In-memory backend that fails upserts for one configured date, so we can
+    /// verify a partially failed reconnect sync keeps the unsynced dates dirty.
+    struct FailingBackend {
+        fail_date: String,
+        data: std::sync::Mutex<HashMap<String, HashMap<String, u64>>>,
+    }
+    impl DatabaseBackend for FailingBackend {
+        fn get_stats_for_day(&self, date: &str) -> Result<HashMap<String, u64>, String> {
+            Ok(self.data.lock().unwrap().get(date).cloned().unwrap_or_default())
+        }
+        fn get_stats_for_range(&self, _s: &str, _e: &str) -> Result<HashMap<String, u64>, String> {
+            Ok(HashMap::new())
+        }
+        fn upsert_day_stats(&self, date: &str, data: &HashMap<String, u64>) -> Result<(), String> {
+            if date == self.fail_date {
+                return Err("simulated backup failure".into());
+            }
+            self.data.lock().unwrap().insert(date.to_string(), data.clone());
+            Ok(())
+        }
+        fn merge_incremental_stats(&self, _d: &str, _data: &HashMap<String, u64>) -> Result<(), String> { Ok(()) }
+        fn upsert_daily_summary(&self, _d: &str, _k: u64, _c: u64) -> Result<(), String> { Ok(()) }
+        fn export_to_json(&self, _f: &str, _s: Option<&str>, _e: Option<&str>, _p: &ExportProgress) -> Result<String, String> { Ok("{}".into()) }
+        fn import_from_json(&mut self, _j: &str, _m: ImportMode) -> Result<(), String> { Ok(()) }
+        fn try_ping(&self) -> Result<(), String> { Ok(()) }
+        fn backend_type(&self) -> BackendType { BackendType::Sqlite }
+    }
+
+    #[test]
+    fn reconnect_keeps_unsynced_dirty_dates() {
+        // Primary has two dirty dates; the backup fails on the second one.
+        let inner: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
+            path: ":memory:".into(), table: "daily_stats".into(), backup: None,
+        }));
+        inner.upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)])).unwrap();
+        inner.upsert_day_stats("2024-01-02", &HashMap::from([("a".into(), 2)])).unwrap();
+        let failing: Box<dyn DatabaseBackend> = Box::new(FailingBackend {
+            fail_date: "2024-01-02".into(),
+            data: std::sync::Mutex::new(HashMap::new()),
+        });
+        let mut db = Database {
+            inner,
+            fallback: Some(failing),
+            sync_mode: FallbackSyncMode::Immediate,
+            disconnected: true,
+            dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
+        };
+        db.on_reconnect();
+        // 2024-01-01 synced fine; 2024-01-02 failed and must stay dirty so a
+        // later reconnect retries it instead of silently dropping it.
+        assert_eq!(
+            db.dirty_dates,
+            HashSet::from(["2024-01-02".into()]),
+            "failed date must remain dirty for a later retry"
+        );
     }
 }

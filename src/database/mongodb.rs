@@ -1065,10 +1065,21 @@ impl DatabaseBackend for MongoBackend {
             return self.clear_all_secure();
         }
         let raw = self.raw_collection();
+        let summary = self.summary_collection();
+        let apps = self.app_stats_collection();
         self.rt.block_on(async {
+            // Clear main + companion collections; leaving stale peak/app docs
+            // would desync reports after a fallback-to-primary failover.
             raw.delete_many(doc! {})
                 .await
                 .map_err(|e| format!("clear all: {e}"))?;
+            summary
+                .delete_many(doc! {})
+                .await
+                .map_err(|e| format!("clear summary: {e}"))?;
+            apps.delete_many(doc! {})
+                .await
+                .map_err(|e| format!("clear app stats: {e}"))?;
             Ok::<(), String>(())
         })?;
         Ok(())
@@ -1525,10 +1536,14 @@ impl MongoBackend {
 
     fn clear_all_secure(&self) -> Result<(), String> {
         let col = self.secure_collection();
+        let apps = self.secure_app_collection();
         self.rt.block_on(async {
             col.delete_many(doc! {})
                 .await
                 .map_err(|e| format!("clear secure all: {e}"))?;
+            apps.delete_many(doc! {})
+                .await
+                .map_err(|e| format!("clear secure app stats: {e}"))?;
             Ok::<(), String>(())
         })?;
         Ok(())

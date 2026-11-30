@@ -1202,10 +1202,24 @@ impl DatabaseBackend for SqliteBackend {
     }
 
     fn clear_all(&self) -> Result<(), String> {
-        let sql = format!("DELETE FROM {}", self.table_name);
-        self.conn
-            .execute(&sql, [])
-            .map_err(|e| format!("clear fallback: {e}"))?;
+        // Clear the main table AND its companions. Leaving stale summary/app
+        // rows behind makes a fallback-to-primary failover report fresh counts
+        // with old peaks and app attribution.
+        for table in [self.table_name.clone(), self.summary_table(), self.app_stats_table()] {
+            let exists: bool = {
+                let mut stmt = self
+                    .conn
+                    .prepare_cached("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1")
+                    .map_err(|e| format!("clear fallback schema check: {e}"))?;
+                stmt.query_row([&table], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
+            };
+            if exists {
+                let sql = format!("DELETE FROM {}", table);
+                self.conn
+                    .execute(&sql, [])
+                    .map_err(|e| format!("clear fallback {}: {e}", table))?;
+            }
+        }
         Ok(())
     }
 }
