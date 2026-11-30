@@ -411,11 +411,14 @@ impl Database {
             self.inner.backend_type() == BackendType::Sqlite && self.fallback.is_some();
 
         if is_backup_mode {
-            // Backup mode: SQLite primary (always works) + MongoDB backup (best-effort)
-            let mut first_err: Option<String> = None;
-            if let Err(e) = primary(self.inner.as_ref()) {
+            // Backup mode: SQLite primary + MongoDB backup (best-effort).
+            // Per this function's contract, Err means the data reached NO
+            // backend. A backup failure alone must NOT be reported as Err:
+            // the primary already has the data, so marking dirty/disconnected
+            // for a later sync is enough and avoids a false save-error banner.
+            let primary_result = primary(self.inner.as_ref());
+            if let Err(e) = &primary_result {
                 twarn!("database", "Primary {} failed: {}", op_name, e);
-                first_err = Some(e);
             }
             if let Some(ref fb) = self.fallback {
                 if let Err(e) = primary(fb.as_ref()) {
@@ -426,15 +429,11 @@ impl Database {
                     if let Some(d) = date {
                         self.dirty_dates.insert(d.to_string());
                     }
-                    first_err.get_or_insert(e);
-                } else if self.disconnected {
+                } else if self.disconnected && primary_result.is_ok() {
                     self.on_reconnect();
                 }
             }
-            match first_err {
-                Some(e) => Err(e),
-                None => Ok(()),
-            }
+            primary_result
         } else {
             // Fallback mode: try primary (MongoDB), fallback to secondary (SQLite) on failure
             match primary(self.inner.as_ref()) {
