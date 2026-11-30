@@ -7,7 +7,7 @@ use parking_lot::RwLock;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetMessageA, MSG, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    GetMessageA, MSG, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
 };
 
 use crate::terror;
@@ -26,6 +26,12 @@ use crate::terror;
 /// focus switch and almost no CPU cost (the callback only runs on actual
 /// switches).  Off Windows there is no such hook, so the label stays
 /// `"unknown"` — no polling loop is used.
+///
+/// The hook deliberately does NOT set `WINEVENT_SKIPOWNPROCESS`: when this app's
+/// own window takes focus we still resolve it (to `keymouse-desktop.exe`), so
+/// usage of this app is attributed to itself and input sent while its UI is
+/// focused is not misattributed to the previously focused app. This mirrors
+/// how ordinary screen-time trackers count the app itself.
 ///
 /// Every input event reads the cached foreground window via `current_app()`.
 ///
@@ -99,7 +105,7 @@ impl AppMonitor {
                     Some(foreground_callback),
                     0,
                     0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    WINEVENT_OUTOFCONTEXT,
                 );
                 if hook.is_null() {
                     terror!("app_monitor", "Failed to install foreground hook; attribution stays unknown");
