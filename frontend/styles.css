@@ -90,7 +90,6 @@ h1,h2,h3,p { margin: 0; }
 svg { flex-shrink: 0; }
 input, select { min-height: 42px; color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 14px; background: var(--glass-soft); }
 input::placeholder { color: var(--faint); }
-.optics { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 
 /* Scene: soft depth instead of a flat black canvas */
 .app-shell {

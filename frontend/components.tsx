@@ -574,6 +574,7 @@ function KeyboardMapImpl({
                 {showMouseButtons && (
                   <div
                     className="keyboard-mouse-panel"
+                    role="group"
                     aria-label="鼠标输入频次"
                   >
                     <div className="keyboard-mouse-row">
@@ -638,6 +639,7 @@ function KeyboardMapImpl({
                   <div className="mouse-device-layout">
                     <div
                       className="mouse-device"
+                      role="group"
                       aria-label="鼠标按键与滚动热区"
                     >
                       {mouseZones.map((zone) => {
