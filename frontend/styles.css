@@ -1616,10 +1616,12 @@ body::after { opacity: var(--glass-noise); }
   gap: 6px; flex-wrap: wrap; min-width: 0;
 }
 .app-panel-tools .search-box { width: 190px; }
-/* Themed sort dropdown: in-app popup styled like the range control, opening
-   upward inside the panel's clipping context. */
+/* Themed sort dropdown: in-app popup styled like the range control. The menu
+   renders through a portal into document.body with position:fixed viewport
+   coordinates, so the panel's overflow:hidden / backdrop-filter clipping
+   context cannot cut it off; it opens downward whenever there is room. */
 .app-panel-tools { position: relative; z-index: 3; }
-.app-sort-box { position: relative; }
+.app-sort-box { position: relative; display: inline-flex; }
 .app-sort-trigger {
   display: inline-flex; align-items: center; justify-content: space-between; gap: 7px;
   min-width: 86px; min-height: 34px; height: 34px; padding: 0 10px;
@@ -1636,13 +1638,9 @@ body::after { opacity: var(--glass-noise); }
   background: rgb(var(--glass-rgb) / var(--glass-fill));
 }
 .app-sort-box.open .app-sort-trigger svg { transform: rotate(180deg); }
-.app-sort-box.open .app-sort-trigger { border-radius: 14px 14px 8px 8px; }
 .app-sort-menu {
-  position: absolute;
-  /* The trigger sits near the panel heading, so every option is guaranteed to
-     fit above it; this also keeps the menu under the panel's overflow clip. */
-  bottom: calc(100% + 4px);
-  left: 0; right: 0;
+  position: fixed;
+  z-index: 1000;
   margin: 0; padding: 4px;
   list-style: none;
   display: grid; gap: 1px;

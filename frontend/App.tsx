@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   LayoutDashboard,
@@ -31,6 +31,7 @@ import {
   Minus,
   Maximize2,
 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ForegroundReport, Page, Report, Status } from "./types";
@@ -72,6 +73,7 @@ import {
   Note,
   ViewLink,
   AppComposition,
+  DropdownSelect,
   AppIntensity,
   SessionDuration,
   SessionHours,
@@ -84,6 +86,9 @@ const sortOptions: { value: SortKey; label: string }[] = [
   { value: "active", label: "活跃时长" },
   { value: "intensity", label: "输入强度" },
 ];
+const limitOptions = [5, 10, 20, 50, 0] as const;
+type LimitValue = (typeof limitOptions)[number];
+const limitLabel = (value: LimitValue) => (value ? `前 ${value} 个` : "全部");
 const settingsTabs = [
   { key: "appearance", label: "外观" },
   { key: "startup", label: "启动" },
@@ -92,78 +97,6 @@ const settingsTabs = [
   { key: "privacy", label: "隐私" },
 ] as const;
 type SettingsTab = (typeof settingsTabs)[number]["key"];
-/**
- * Theme-native sort dropdown. The native <select> popup is drawn by the OS and
- * ignores the app theme entirely; this keeps every visual layer in-app. The
- * popup renders inside the panel's `overflow:hidden` clipping context, so it is
- * positioned with a static wrapper and forced upward — it can never drop below
- * the panel edge or outside the window.
- */
-function SortSelect({
-  value,
-  onChange,
-}: {
-  value: SortKey;
-  onChange: (next: SortKey) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
-  const current = sortOptions.find((option) => option.value === value);
-  return (
-    <div
-      className={"app-sort-box" + (open ? " open" : "")}
-      ref={rootRef}
-      data-window-drag-block
-    >
-      <button
-        type="button"
-        className="app-sort-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label="应用排序"
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        {current?.label ?? "总输入"}
-        <ChevronDown size={12} aria-hidden="true" />
-      </button>
-      {open && (
-        <ul className="app-sort-menu" role="listbox" aria-label="应用排序">
-          {sortOptions.map((option) => (
-            <li key={option.value}>
-              <button
-                type="button"
-                role="option"
-                aria-selected={option.value === value}
-                className={option.value === value ? "selected" : ""}
-                onClick={() => {
-                  onChange(option.value);
-                  setOpen(false);
-                }}
-              >
-                {option.label}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
 const navigation = [
   { id: "overview", label: "总览", en: "Overview", icon: LayoutDashboard },
   {
@@ -272,6 +205,7 @@ export default function App() {
   const [importText, setImportText] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("total");
+  const [limit, setLimit] = useState<LimitValue>(5);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [theme, setTheme] = useState(
     () => localStorage.getItem("keymouse-theme-v3") ?? "dark",
@@ -768,6 +702,19 @@ export default function App() {
         app.app.toLowerCase().includes(needle),
     );
   }, [insightApps, search]);
+  // Ranked view for the ranking list only: sort a copy (never mutate the
+  // memoized array in render) then apply the "top N" limit. Charts keep the
+  // full search subset.
+  const rankedApps = useMemo(() => {
+    const apps = [...visibleApps];
+    apps.sort((a, b) => {
+      if (sort === "active") return b.active_seconds - a.active_seconds;
+      if (sort === "intensity")
+        return b.inputs_per_minute - a.inputs_per_minute;
+      return b[sort] - a[sort];
+    });
+    return limit ? apps.slice(0, limit) : apps;
+  }, [visibleApps, sort, limit]);
   if (panelMode)
     return (
       <FloatingOverview
@@ -1796,60 +1743,64 @@ export default function App() {
                             onChange={(e) => setSearch(e.target.value)}
                           />
                         </label>
-                        <SortSelect
+                        <DropdownSelect
+                          ariaLabel="显示数量"
+                          value={limit}
+                          options={limitOptions.map((value) => ({
+                            value,
+                            label: limitLabel(value),
+                          }))}
+                          onChange={setLimit}
+                          triggerLabel={limitLabel(limit)}
+                        />
+                        <DropdownSelect
+                          ariaLabel="应用排序"
                           value={sort}
+                          options={sortOptions}
                           onChange={setSort}
                         />
                       </div>
                     }
                   >
                     <div className="app-ranking">
-                      {visibleApps
-                        .sort((a, b) => {
-                          if (sort === "active")
-                            return b.active_seconds - a.active_seconds;
-                          if (sort === "intensity")
-                            return b.inputs_per_minute - a.inputs_per_minute;
-                          return b[sort] - a[sort];
-                        })
-                        .map((app, i) => (
-                          <article className="app-ranking-row" key={app.app}>
-                            <span className="app-rank-index">{i + 1}</span>
-                            <div className="app-rank-app">
-                              <span className={"app-avatar app-" + (i % 5)}>
-                                {appName(app.app).slice(0, 1).toUpperCase()}
-                              </span>
-                              <div>
-                                <b>{appName(app.app)}</b>
-                                <small>{app.app}</small>
-                              </div>
+                      {rankedApps.map((app, i) => (
+                        <article className="app-ranking-row" key={app.app}>
+                          <span className="app-rank-index">{i + 1}</span>
+                          <div className="app-rank-app">
+                            <span className={"app-avatar app-" + (i % 5)}>
+                              {appName(app.app).slice(0, 1).toUpperCase()}
+                            </span>
+                            <div>
+                              <b>{appName(app.app)}</b>
+                              <small>{app.app}</small>
                             </div>
-                            <div className="app-rank-stat">
-                              <span>键盘输入</span>
-                              <b>{number(app.keys)}</b>
+                          </div>
+                          <div className="app-rank-stat">
+                            <span>键盘输入</span>
+                            <b>{number(app.keys)}</b>
+                          </div>
+                          <div className="app-rank-stat">
+                            <span>鼠标点击</span>
+                            <b>{number(app.clicks)}</b>
+                          </div>
+                          <div className="app-rank-share">
+                            <div>
+                              <span>输入占比</span>
+                              <b>{app.share.toFixed(1)}%</b>
                             </div>
-                            <div className="app-rank-stat">
-                              <span>鼠标点击</span>
-                              <b>{number(app.clicks)}</b>
+                            <div className="app-bar">
+                              <i style={{ width: app.share + "%" }} />
                             </div>
-                            <div className="app-rank-share">
-                              <div>
-                                <span>输入占比</span>
-                                <b>{app.share.toFixed(1)}%</b>
-                              </div>
-                              <div className="app-bar">
-                                <i style={{ width: app.share + "%" }} />
-                              </div>
-                            </div>
-                            <div className="app-rank-stat app-rank-time">
-                              <span>输入活跃</span>
-                              <b>{duration(app.active_seconds)}</b>
-                              <small>
-                                {app.inputs_per_minute.toFixed(1)} 次/分
-                              </small>
-                            </div>
-                          </article>
-                        ))}
+                          </div>
+                          <div className="app-rank-stat app-rank-time">
+                            <span>输入活跃</span>
+                            <b>{duration(app.active_seconds)}</b>
+                            <small>
+                              {app.inputs_per_minute.toFixed(1)} 次/分
+                            </small>
+                          </div>
+                        </article>
+                      ))}
                     </div>
                     {!visibleApps.length && <Empty text="没有匹配的应用记录" />}
                     <Note>

@@ -1,7 +1,9 @@
+import { createPortal } from "react-dom";
+import { ChevronDown } from "lucide-react";
 import { useLiveKeyCounts } from "./useLiveKeyCounts";
 import type { LiveCountSnapshot } from "./types";
 import { useKeyFeedback } from "./useKeyFeedback";
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState, useEffect, useCallback } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   AreaChart,
@@ -35,6 +37,134 @@ import {
   heatRgb,
 } from "./lib";
 import type { AppInsight, SessionBucket } from "./lib";
+/**
+ * Theme-native dropdown. The native <select> popup is drawn by the OS and
+ * ignores the app theme entirely; this keeps every visual layer in-app.
+ * The menu renders through a portal into document.body so it escapes the
+ * panel's `overflow:hidden` clipping context (which also clips fixed
+ * descendants because `.panel` carries `backdrop-filter`), is anchored to the
+ * trigger with viewport coordinates, and opens downward unless there is no
+ * room below in the viewport.
+ */
+export function DropdownSelect<T extends string | number>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  triggerLabel,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (next: T) => void;
+  ariaLabel: string;
+  triggerLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
+  const [menuPos, setMenuPos] = useState<{
+    left: number;
+    top: number;
+    minWidth: number;
+    up: boolean;
+  } | null>(null);
+  const place = useCallback(() => {
+    const box = triggerRef.current?.getBoundingClientRect();
+    if (!box) return;
+    const menuHeight = options.length * 30 + 10;
+    const up = box.bottom + 8 + menuHeight > window.innerHeight;
+    setMenuPos({
+      left: box.left,
+      top: up ? box.top - 6 - menuHeight : box.bottom + 6,
+      minWidth: box.width,
+      up,
+    });
+  }, [options.length]);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      // The portaled menu lives outside rootRef in document.body; count
+      // pointerdowns inside it as "inside" or the click would close the
+      // menu before the option's onClick fires.
+      if (
+        !rootRef.current?.contains(target) &&
+        !menuRef.current?.contains(target)
+      )
+        setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, place]);
+  useEffect(() => {
+    if (open) place();
+  }, [open, place]);
+  const current = options.find((option) => option.value === value);
+  const menu = open ? (
+    <ul
+      ref={menuRef}
+      className="app-sort-menu portal"
+      role="listbox"
+      aria-label={ariaLabel}
+      style={{
+        left: menuPos?.left ?? 0,
+        top: menuPos?.top ?? 0,
+        minWidth: menuPos?.minWidth,
+      }}
+    >
+      {options.map((option) => (
+        <li key={option.value}>
+          <button
+            type="button"
+            role="option"
+            aria-selected={option.value === value}
+            className={option.value === value ? "selected" : ""}
+            onClick={() => {
+              onChange(option.value);
+              setOpen(false);
+            }}
+          >
+            {option.label}
+          </button>
+        </li>
+      ))}
+    </ul>
+  ) : null;
+  return (
+    <div
+      className={"app-sort-box" + (open ? " open" : "")}
+      ref={rootRef}
+      data-window-drag-block
+    >
+      <button
+        type="button"
+        ref={triggerRef}
+        className="app-sort-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        {triggerLabel ?? current?.label ?? ""}
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {menu && createPortal(menu, document.body)}
+    </div>
+  );
+}
+
 export function Panel({
   title,
   eyebrow,

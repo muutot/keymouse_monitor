@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DropdownSelect } from "./components.jsx";
+
+const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const componentSource = readFileSync(
+  new URL("./components.tsx", import.meta.url),
+  "utf8",
+);
+const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+
+describe("应用排序/数量下拉", () => {
+  it("组件在 components.tsx 中经 portal 挂到 body，逃出面板 overflow 裁剪", () => {
+    expect(componentSource).toContain("createPortal(menu, document.body)");
+    const menuRule = styles.match(/\.app-sort-menu\s*\{([^}]+)\}/)?.[1];
+    expect(menuRule).toContain("position: fixed");
+    // 面板容器仍是裁剪上下文，菜单绝不能留在里面
+    expect(menuRule).not.toContain("position: absolute");
+    // portal 菜单带 .portal 类，可与旧静态定位区分
+    expect(componentSource).toContain('"app-sort-menu portal"');
+  });
+  it("默认向下打开，向上仅作为视口兜底", () => {
+    expect(componentSource).toContain(
+      "const up = box.bottom + 8 + menuHeight > window.innerHeight;",
+    );
+    expect(componentSource).toContain("top: up ? box.top - 6 - menuHeight");
+    expect(componentSource).toContain("box.bottom + 6");
+  });
+  it("排行支持前 N 个限制，图表仍用全量筛选结果", () => {
+    expect(appSource).toContain(
+      "const [limit, setLimit] = useState<LimitValue>(5);",
+    );
+    expect(appSource).toContain("const limitOptions = [5, 10, 20, 50, 0]");
+    // 排行吃 rankedApps（排序副本 + slice），构成/强度图保持 visibleApps
+    expect(appSource).toContain("return limit ? apps.slice(0, limit) : apps;");
+    expect(appSource).toContain("{rankedApps");
+    expect(appSource).toContain("<AppComposition apps={visibleApps} />");
+    expect(appSource).toContain("<AppIntensity apps={visibleApps} />");
+    // 不再原地 sort 污染 memo 数组
+    expect(appSource).not.toContain("visibleApps\n.sort(");
+    expect(appSource).not.toContain("visibleApps.sort(");
+  });
+  it("触发器渲染选项标签与展开标记", () => {
+    const html = renderToStaticMarkup(
+      createElement(DropdownSelect, {
+        value: 10,
+        options: [
+          { value: 5, label: "前 5 个" },
+          { value: 10, label: "前 10 个" },
+          { value: 0, label: "全部" },
+        ],
+        onChange: () => {},
+        ariaLabel: "显示数量",
+      }),
+    );
+    expect(html).toContain('aria-label="显示数量"');
+    expect(html).toContain("前 10 个");
+    expect(html).toContain('aria-haspopup="listbox"');
+    expect(html).not.toContain("app-sort-menu");
+  });
+});
