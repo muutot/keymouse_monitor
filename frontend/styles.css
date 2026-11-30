@@ -3553,7 +3553,10 @@ textarea { font-size: inherit; }
 .chart-legend, .button-row { flex-wrap: wrap; }
 .storage-info dd, .path-box { overflow-wrap: anywhere; word-break: normal; }
 .path-box { color: var(--muted); line-height: 1.65; }
-.settings-grid { gap: 16px; align-items: stretch; }
+/* Preferences: keep each card at its natural height so a short card no longer
+   stretches into a large empty half alongside a tall one. Column count is
+   owned by the responsive rules above — do not override it here. */
+.settings-grid { gap: 16px; align-items: start; }
 .settings-grid .panel { min-width: 0; padding: 20px 22px; }
 .settings-grid .panel-heading { margin-bottom: 16px; }
 .settings-grid .panel h2 { font-size: 18px; line-height: 1.4; }
@@ -3595,6 +3598,9 @@ textarea { font-size: inherit; }
 }
 .privacy-footer p { flex: 1 1 220px; color: var(--muted); font-size: var(--font-caption); line-height: 1.7; }
 .privacy-footer .danger-button { flex: 0 0 auto; margin-left: auto; }
+@media (min-width: 920px) {
+  .settings-grid .privacy-panel { grid-column: 1 / -1; }
+}
 
 /* Floating view stays readable too: use two columns when four cannot fit. */
 .floating-top-row { flex-wrap: wrap; row-gap: 8px; }
