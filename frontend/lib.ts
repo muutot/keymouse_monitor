@@ -1,11 +1,4 @@
-import type {
-  Report,
-  Period,
-  Totals,
-  Point,
-  AppStat,
-  Session,
-} from "./types";
+import type { Report, Period, Totals, Point, AppStat, Session } from "./types";
 // Constructing Intl.NumberFormat is expensive and `number` is called hundreds
 // of times per render; a single cached formatter is safe (it is immutable).
 const numberFormatter = new Intl.NumberFormat("zh-CN");
@@ -31,9 +24,85 @@ export const startOfWeek = (date: string) => {
 /** 本月起始（1 号，本机时区）。date 为 YYYY-MM-DD。 */
 export const startOfMonth = (date: string) => date.slice(0, 7) + "-01";
 
+/** 前台时长页专属的日/周/月/年四维时段（与全局快捷筛选器相互独立）。 */
+export type FgPreset = "day" | "week" | "month" | "year";
+export const FG_PRESETS: FgPreset[] = ["day", "week", "month", "year"];
+export const fgPresetLabel = (preset: FgPreset) =>
+  ({ day: "日", week: "周", month: "月", year: "年" })[preset];
+
+const endOfMonth = (date: string) => {
+  const d = new Date(date + "T12:00:00");
+  return dateKey(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+};
+const clampFuture = (date: string, today: string) =>
+  date > today ? today : date;
+
+/** 前台页时段区间：周一周起始、月初 1 号、年初 1 号，结尾不超过今天。 */
+export const fgPresetRange = (
+  preset: FgPreset,
+  date: string,
+  today: string,
+): { start: string; end: string } => {
+  switch (preset) {
+    case "day":
+      return { start: date, end: date };
+    case "week": {
+      const start = startOfWeek(date);
+      return { start, end: clampFuture(shiftDate(start, 6), today) };
+    }
+    case "month":
+      return {
+        start: startOfMonth(date),
+        end: clampFuture(endOfMonth(date), today),
+      };
+    case "year":
+      return {
+        start: date.slice(0, 4) + "-01-01",
+        end: clampFuture(date.slice(0, 4) + "-12-31", today),
+      };
+  }
+};
+
+/** 前台页时段平移：anchor 平移一个周期（月按日历平移并钳制月末）。 */
+export const shiftFgAnchor = (
+  preset: FgPreset,
+  date: string,
+  steps: number,
+): string => {
+  const d = new Date(date + "T12:00:00");
+  if (preset === "day") d.setDate(d.getDate() + steps);
+  else if (preset === "week") d.setDate(d.getDate() + 7 * steps);
+  else if (preset === "month") {
+    const day = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + steps);
+    d.setDate(
+      Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()),
+    );
+  } else d.setFullYear(d.getFullYear() + steps);
+  return dateKey(d);
+};
+
+/** 前台页当前时段的可读标签（周标签同年省略年份）。 */
+export const fgRangeLabel = (preset: FgPreset, start: string, end: string) => {
+  const dot = (d: string) => d.replaceAll("-", ".");
+  if (preset === "day") return dot(start);
+  if (preset === "month") return start.slice(0, 7).replace("-", ".");
+  if (preset === "year") return start.slice(0, 4) + " 年";
+  return start.slice(0, 4) === end.slice(0, 4)
+    ? `${dot(start).slice(5)} – ${dot(end).slice(5)}`
+    : `${dot(start)} – ${dot(end)}`;
+};
+
 /** 统计时段快捷筛选器。preset 存标识而非天数，避免与固定天数混淆。 */
 export type RangePreset = "day" | "week" | "month" | "7d" | "30d" | "custom";
-export const RANGE_PRESETS: RangePreset[] = ["day", "week", "month", "7d", "30d"];
+export const RANGE_PRESETS: RangePreset[] = [
+  "day",
+  "week",
+  "month",
+  "7d",
+  "30d",
+];
 export const presetLabel = (preset: RangePreset) =>
   ({
     day: "今天",
@@ -154,9 +223,7 @@ export function appInsights(period: Period): AppInsight[] {
         active_seconds: activeSeconds,
         journal_inputs: journalInputs,
         share: inputTotal ? (app.total / inputTotal) * 100 : 0,
-        active_share: activeTotal
-          ? (activeSeconds / activeTotal) * 100
-          : 0,
+        active_share: activeTotal ? (activeSeconds / activeTotal) * 100 : 0,
         inputs_per_minute: activeSeconds
           ? (journalInputs / activeSeconds) * 60
           : 0,

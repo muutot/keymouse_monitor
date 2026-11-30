@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  compactCount,
-  floatingKeyCapCount,
-  keyCapCount,
-} from "./compactCount";
+import { compactCount, floatingKeyCapCount, keyCapCount } from "./compactCount";
 import { KeyboardMap } from "./components";
 
 describe("悬浮键位计数缩写", () => {

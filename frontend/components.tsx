@@ -1,9 +1,27 @@
 import { createPortal } from "react-dom";
-import { ChevronDown } from "lucide-react";
+import {
+  ChevronDown,
+  Code2,
+  Globe,
+  FileText,
+  MessageCircle,
+  Palette,
+  Clapperboard,
+  Gamepad2,
+  LayoutGrid,
+} from "lucide-react";
 import { useLiveKeyCounts } from "./useLiveKeyCounts";
 import type { LiveCountSnapshot } from "./types";
 import { useKeyFeedback } from "./useKeyFeedback";
-import { memo, useId, useLayoutEffect, useRef, useState, useEffect, useCallback } from "react";
+import {
+  memo,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useEffect,
+  useCallback,
+} from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   AreaChart,
@@ -267,7 +285,19 @@ export function Metrics({ report }: { report: Report }) {
       {items.map((m) => (
         <article className={"metric " + m.color} key={m.label}>
           <div className="metric-top">
-            <span>{m.label}</span>
+            <span className="metric-label">
+              {m.label}
+              <button
+                type="button"
+                className="metric-help"
+                aria-label={`${m.label}说明`}
+              >
+                <Info size={12} />
+                <span className="metric-help-tip" role="tooltip">
+                  {m.foot}
+                </span>
+              </button>
+            </span>
             <span className="metric-icon">
               <m.icon size={17} />
             </span>
@@ -277,7 +307,6 @@ export function Metrics({ report }: { report: Report }) {
             <small>{m.unit}</small>
           </div>
           <Change value={m.raw} previous={m.previous} />
-          <p>{m.foot}</p>
         </article>
       ))}
     </div>
@@ -1132,9 +1161,94 @@ export function ViewLink({
 import { fgColor, fgLabel } from "./fgTheme";
 import type { ForegroundApp, ForegroundHour, ForegroundDay } from "./types";
 
-type Cat = { category: string; seconds: number };
+export type Cat = { category: string; seconds: number };
 
-/** 24h stacked bar: one column per hour, category segments from the bottom. */
+/** Compact axis tick: 45m / 1h / 1.25h style (whole-hour steps stay exact). */
+export const fgAxisTick = (seconds: number): string => {
+  const m = Math.round(seconds / 60);
+  if (m === 0) return "0";
+  // Keep labels short enough for the narrow axis: only whole hours use h,
+  // everything below 2h stays in minutes (no decimals like 1.5h).
+  if (m < 120 || m % 60 !== 0) return `${m}m`;
+  return `${m / 60}h`;
+};
+
+/** Shared plot skeleton: Y axis ticks + gridlines + columns + X labels.
+ *  One renderer for the 24h day view and the per-day week/month view. */
+function FgBarPlot({
+  columns,
+  yMax,
+  xLabels,
+}: {
+  columns: { key: string; label: string; title: string; categories: Cat[]; sum: number }[];
+  yMax: number;
+  xLabels: { key: string; label: string; at: number }[];
+}) {
+  const ticks = [0.25, 0.5, 0.75, 1];
+  return (
+    <div className="fg-plot">
+      <div className="fg-plot-area">
+        <div className="fg-y-axis">
+          {ticks.map((t) => (
+            <span
+              key={t}
+              style={{ bottom: `${t * 100}%` }}
+            >
+              {fgAxisTick(Math.round(yMax * t))}
+            </span>
+          ))}
+        </div>
+        <div className="fg-plot-canvas">
+          {ticks.map((t) => (
+            <i
+              key={t}
+              className="fg-gridline"
+              style={{ bottom: `${t * 100}%` }}
+              aria-hidden="true"
+            />
+          ))}
+          <div className="fg-bars">
+            {columns.map((col) => {
+              const sum = Math.max(1, col.sum);
+              return (
+                <div
+                  className="fg-bar-col"
+                  key={col.key}
+                  title={col.title}
+                >
+                  <div
+                    className={"fg-bar" + (col.sum === 0 ? " empty" : "")}
+                    style={{ height: `${(col.sum / yMax) * 100}%` }}
+                  >
+                    {col.sum > 0 &&
+                      col.categories.map((c) => (
+                        <i
+                          key={c.category}
+                          style={{
+                            height: `${(c.seconds / sum) * 100}%`,
+                            background: fgColor(c.category),
+                          }}
+                        />
+                      ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      <div className="fg-x-axis">
+        {xLabels.map((l) => (
+          <span key={l.key} style={{ left: `${l.at * 100}%` }}>
+            {l.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Day view: 24 hourly stacked columns, X labels every 4 hours (00 06 12 18 24). */
 export function HourStackChart({
   hours,
   total,
@@ -1142,98 +1256,308 @@ export function HourStackChart({
   hours: ForegroundHour[];
   total: number;
 }) {
-  const max = Math.max(
-    1,
+  const peak = Math.max(
+    0,
     ...hours.map((h) => h.categories.reduce((s, c) => s + c.seconds, 0)),
   );
-  const ticks = [1, 0.66, 0.33, 0];
+  // 1h baseline, snapped up to the next whole hour once the peak passes it
+  const yMax = peak <= 3600 ? 3600 : Math.ceil(peak / 3600) * 3600;
+  const columns = hours.map((h) => {
+    const sum = h.categories.reduce((s, c) => s + c.seconds, 0);
+    return {
+      key: String(h.hour),
+      label: "",
+      title: `${String(h.hour).padStart(2, "0")}:00 · ${duration(sum)}`,
+      categories: h.categories,
+      sum,
+    };
+  });
+  const xLabels = [0, 6, 12, 18, 24].map((h) => ({
+    key: String(h),
+    label: String(h).padStart(2, "0"),
+    at: h / 24,
+  }));
   return (
-    <div className="fg-chart-shell">
-      <div className="fg-chart-body">
-        <div className="fg-y-axis">
-          {ticks.map((t) => (
-            <span key={t} style={{ bottom: `${t * 100}%` }}>
-              {duration(Math.round(max * t))}
-            </span>
-          ))}
-        </div>
-        <div className="fg-columns">
-          {hours.map((h) => {
-            const sum = h.categories.reduce((s, c) => s + c.seconds, 0);
+    <FgBarPlot columns={columns} yMax={yMax} xLabels={xLabels} />
+  );
+}
+
+/** Week/month view: one stacked column per calendar day of the selected range.
+ *  Y max snaps to a nice whole-hour step; X labels sparse (Mondays for weeks,
+ *  day 1 / every 7th / last for months) so dense months stay readable. */
+export function DayStackChart({
+  days,
+  start,
+  end,
+  labelMode,
+}: {
+  days: ForegroundDay[];
+  start: string;
+  end: string;
+  labelMode: "weekday" | "date";
+}) {
+  const byDate = new Map(days.map((d) => [d.date, d.categories]));
+  const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+  const columns: {
+    key: string;
+    label: string;
+    title: string;
+    categories: Cat[];
+    sum: number;
+  }[] = [];
+  for (
+    let d = new Date(start + "T12:00:00");
+    d <= new Date(end + "T12:00:00");
+    d.setDate(d.getDate() + 1)
+  ) {
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const categories = byDate.get(key) ?? [];
+    const sum = categories.reduce((s, c) => s + c.seconds, 0);
+    columns.push({
+      key,
+      label: labelMode === "weekday" ? WEEKDAYS[(d.getDay() + 6) % 7] : String(d.getDate()),
+      title: `${key} · ${duration(sum)}`,
+      categories,
+      sum,
+    });
+  }
+  const peak = Math.max(0, ...columns.map((c) => c.sum));
+  const hour = 3600;
+  const steps = [hour, 2 * hour, 3 * hour, 4 * hour, 6 * hour, 8 * hour, 10 * hour, 12 * hour];
+  const yMax =
+    peak <= 0 ? 4 * hour : steps.find((s) => peak <= s) ?? Math.ceil(peak / hour) * hour;
+  const xLabels = columns
+    .map((col, i) => ({ col, i }))
+    .filter(({ col, i }) => {
+      if (i === columns.length - 1) return true;
+      if (labelMode === "weekday") return col.label === "一";
+      const day = Number(col.label);
+      return day === 1 || day % 7 === 0;
+    })
+    .map(({ col, i }) => ({
+      key: col.key,
+      label: col.label,
+      at: (i + 0.5) / columns.length,
+    }));
+  return <FgBarPlot columns={columns} yMax={yMax} xLabels={xLabels} />;
+}
+/** Category share donut. One filled path per category with pill-shaped ends
+ *  (corner radius clamped to half the ring width, so neighbouring segments
+ *  never overlap) and a small angular gap between segments. */
+export function CategoryDonut({
+  categories,
+  total,
+}: {
+  categories: Cat[];
+  total: number;
+}) {
+  const size = 168;
+  const thickness = 26;
+  const cx = size / 2;
+  const cy = size / 2;
+  const outerR = size / 2 - 2;
+  const innerR = outerR - thickness;
+  const midR = (outerR + innerR) / 2;
+  const sum = Math.max(
+    1,
+    total || categories.reduce((s, c) => s + c.seconds, 0),
+  );
+  const PAD = 0.035; // radians between segments
+
+  const polar = (r: number, a: number) => ({
+    x: cx + r * Math.cos(a),
+    y: cy + r * Math.sin(a),
+  });
+
+  /** Rounded annular sector path (12 o'clock start, clockwise). */
+  const arcPath = (
+    startRad: number,
+    endRad: number,
+  ): string => {
+    const da = endRad - startRad;
+    if (da <= 0) return "";
+    const rc = thickness / 2;
+    const sinHalf = Math.sin(Math.min(da / 2, Math.PI / 2 - 0.001));
+    const rcMax = (innerR * sinHalf) / Math.max(1 - sinHalf, 0.0001);
+    const r = Math.max(0, Math.min(rc, (outerR - innerR) / 2, rcMax));
+    const f = (v: number) => v.toFixed(3);
+    if (r < 0.5) {
+      const o0 = polar(outerR, startRad);
+      const o1 = polar(outerR, endRad);
+      const i0 = polar(innerR, startRad);
+      const i1 = polar(innerR, endRad);
+      const large = da > Math.PI ? 1 : 0;
+      return (
+        `M${f(o0.x)} ${f(o0.y)}` +
+        `A${outerR} ${outerR} 0 ${large} 1 ${f(o1.x)} ${f(o1.y)}` +
+        `L${f(i1.x)} ${f(i1.y)}` +
+        `A${innerR} ${innerR} 0 ${large} 0 ${f(i0.x)} ${f(i0.y)}` +
+        `Z`
+      );
+    }
+    const thO = Math.asin(r / (outerR - r));
+    const thI = Math.asin(r / (innerR + r));
+    const oS = polar(outerR, startRad + thO);
+    const oE = polar(outerR, endRad - thO);
+    const iS = polar(innerR, startRad + thI);
+    const iE = polar(innerR, endRad - thI);
+    const dO = (outerR - r) * Math.cos(thO);
+    const dI = (innerR + r) * Math.cos(thI);
+    const rEO = polar(dO, endRad);
+    const rEI = polar(dI, endRad);
+    const rSI = polar(dI, startRad);
+    const rSO = polar(dO, startRad);
+    const lgO = da - 2 * thO > Math.PI ? 1 : 0;
+    const lgI = da - 2 * thI > Math.PI ? 1 : 0;
+    return (
+      `M${f(oS.x)} ${f(oS.y)}` +
+      `A${outerR} ${outerR} 0 ${lgO} 1 ${f(oE.x)} ${f(oE.y)}` +
+      `A${r} ${r} 0 0 1 ${f(rEO.x)} ${f(rEO.y)}` +
+      `L${f(rEI.x)} ${f(rEI.y)}` +
+      `A${r} ${r} 0 0 1 ${f(iE.x)} ${f(iE.y)}` +
+      `A${innerR} ${innerR} 0 ${lgI} 0 ${f(iS.x)} ${f(iS.y)}` +
+      `A${r} ${r} 0 0 1 ${f(rSI.x)} ${f(rSI.y)}` +
+      `L${f(rSO.x)} ${f(rSO.y)}` +
+      `A${r} ${r} 0 0 1 ${f(oS.x)} ${f(oS.y)}` +
+      `Z`
+    );
+  };
+
+  let acc = -Math.PI / 2; // start at 12 o'clock
+  return (
+    <div className="fg-donut" style={{ width: size, height: size }}>
+      <svg viewBox={`0 0 ${size} ${size}`} role="img" aria-label="分类时长占比">
+        <circle
+          cx={cx}
+          cy={cy}
+          r={midR}
+          fill="none"
+          stroke="rgba(128,128,128,.18)"
+          strokeWidth={thickness}
+        />
+        {categories
+          .filter((c) => c.seconds > 0)
+          .map((c) => {
+            const span = (c.seconds / sum) * Math.PI * 2;
+            const segStart = acc;
+            const segEnd = acc + span;
+            acc = segEnd;
+            const usePad = span > PAD * 2.2;
+            const a0 = usePad ? segStart + PAD / 2 : segStart;
+            const a1 = usePad ? segEnd - PAD / 2 : segEnd;
+            const d = arcPath(a0, a1);
+            if (!d) return null;
             return (
-              <div
-                className="fg-col"
-                key={h.hour}
-                title={`${String(h.hour).padStart(2, "0")}:00 · ${duration(sum)}`}
-              >
-                <div className="fg-col-track">
-                  <div
-                    className="fg-col-bar"
-                    style={{ height: `${(sum / max) * 100}%` }}
-                  >
-                    {h.categories.map((c) => (
-                      <i
-                        key={c.category}
-                        style={{
-                          height: `${(c.seconds / Math.max(1, sum)) * 100}%`,
-                          background: fgColor(c.category),
-                        }}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <small>
-                  {h.hour % 4 === 0 ? String(h.hour).padStart(2, "0") : ""}
-                </small>
-              </div>
+              <path key={c.category} d={d} fill={fgColor(c.category)}>
+                <title>{`${fgLabel(c.category)} · ${duration(c.seconds)}`}</title>
+              </path>
             );
           })}
-        </div>
-      </div>
-      <div className="fg-gridlines">
-        {ticks.map((t) => (
-          <span key={t} style={{ bottom: `${t * 100}%` }} />
-        ))}
+      </svg>
+      <div className="fg-donut-center">
+        <strong>{duration(total)}</strong>
+        <span>前台总时长</span>
       </div>
     </div>
   );
 }
-
-/** Ranked list with category-tinted progress bars. */
+/** Ranked list with real app icons (letter-avatar fallback) and
+ * category-tinted progress bars — mirrors Hindsight's usage ranking. */
 export function ForegroundRanking({
   apps,
   total,
+  icons = {},
 }: {
   apps: ForegroundApp[];
   total: number;
+  icons?: Record<string, string>;
 }) {
   const denom = Math.max(1, total);
   return (
     <ol className="fg-rank-list">
-      {apps.map((app, i) => (
-        <li key={app.app} className="fg-rank-item">
+      {apps.map((app, i) => {
+        const icon = icons[app.app];
+        return (
+          <li key={app.app} className="fg-rank-item">
+            <span className="fg-rank-no">{i + 1}</span>
+            {icon ? (
+              <img className="fg-rank-icon" src={icon} alt="" draggable={false} />
+            ) : (
+              <span
+                className="fg-rank-icon"
+                style={{ background: fgColor(app.category) }}
+              >
+                {appName(app.app).slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <span className="fg-rank-meta">
+              <b>{appName(app.app)}</b>
+              <small>
+                {fgLabel(app.category)} · {app.app}
+              </small>
+              <span className="fg-rank-track">
+                <i
+                  style={{
+                    width: `${(app.seconds / denom) * 100}%`,
+                    background: fgColor(app.category),
+                  }}
+                />
+              </span>
+            </span>
+            <span className="fg-rank-secs">{duration(app.seconds)}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Category usage cards: icon chip, share bar and total seconds — mirrors
+ * Hindsight's "top categories" list. Consumed alongside ForegroundRanking. */
+export function ForegroundCategories({
+  categories,
+  total,
+}: {
+  categories: { category: string; seconds: number }[];
+  total: number;
+}) {
+  const denom = Math.max(1, total);
+  const ICONS: Record<string, ReactNode> = {
+    code: <Code2 size={15} />,
+    browse: <Globe size={15} />,
+    office: <FileText size={15} />,
+    talk: <MessageCircle size={15} />,
+    design: <Palette size={15} />,
+    video: <Clapperboard size={15} />,
+    game: <Gamepad2 size={15} />,
+    other: <LayoutGrid size={15} />,
+  };
+  return (
+    <ol className="fg-cat-list">
+      {categories.map((cat, i) => (
+        <li key={cat.category} className="fg-cat-item">
           <span className="fg-rank-no">{i + 1}</span>
           <span
-            className="fg-rank-icon"
-            style={{ background: fgColor(app.category) }}
+            className="fg-cat-icon"
+            style={{ background: fgColor(cat.category) }}
           >
-            {appName(app.app).slice(0, 1).toUpperCase()}
+            {ICONS[cat.category] ?? ICONS.other}
           </span>
           <span className="fg-rank-meta">
-            <b>{appName(app.app)}</b>
-            <small>
-              {fgLabel(app.category)} · {app.app}
-            </small>
+            <b>{fgLabel(cat.category)}</b>
             <span className="fg-rank-track">
               <i
                 style={{
-                  width: `${(app.seconds / denom) * 100}%`,
-                  background: fgColor(app.category),
+                  width: `${(cat.seconds / denom) * 100}%`,
+                  background: fgColor(cat.category),
                 }}
               />
             </span>
           </span>
-          <span className="fg-rank-secs">{duration(app.seconds)}</span>
+          <span className="fg-rank-secs">
+            {Math.round((cat.seconds / denom) * 100)}%
+            <small>{duration(cat.seconds)}</small>
+          </span>
         </li>
       ))}
     </ol>
@@ -1267,7 +1591,10 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
     }
   }
   if (cur.some(Boolean)) weeks.push([...cur]);
-  const shades = ["transparent", "#c7d2e8", "#9fb3d9", "#6f8fc9", "#3f5f9f"];
+  // Level 0 keeps a visible faint base (Hindsight style) — `transparent`
+  // as an inline background would erase the CSS cell底色 and leave the whole
+  // year looking empty.
+  const shades = ["", "#c7d2e8", "#9fb3d9", "#6f8fc9", "#3f5f9f"];
   return (
     <div className="fg-heatmap">
       <div className="fg-heat-grid">
@@ -1277,7 +1604,11 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
               <span
                 key={di}
                 className={`fg-heat-cell${cell ? "" : " empty"}`}
-                style={cell ? { background: shades[cell.level] } : undefined}
+                style={
+                  cell && cell.level > 0
+                    ? { background: shades[cell.level] }
+                    : undefined
+                }
                 title={
                   cell ? `${cell.date} · ${duration(cell.secs)}` : undefined
                 }

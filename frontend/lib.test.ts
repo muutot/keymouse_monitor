@@ -16,6 +16,11 @@ import {
   presetRange,
   presetLabel,
   RANGE_PRESETS,
+  FG_PRESETS,
+  fgPresetRange,
+  fgPresetLabel,
+  fgRangeLabel,
+  shiftFgAnchor,
 } from "./lib";
 describe("统计口径", () => {
   it("appName 只去掉真正的 .exe 后缀", () => {
@@ -55,7 +60,12 @@ describe("统计口径", () => {
     expect(insights[0].app).toBe("code.exe");
     expect(insights.reduce((sum, app) => sum + app.share, 0)).toBeCloseTo(100);
     expect(insights.every((app) => app.inputs_per_minute >= 0)).toBe(true);
-    expect(topShare(insights.map((app) => app.total), 3)).toBeCloseTo(88, 1);
+    expect(
+      topShare(
+        insights.map((app) => app.total),
+        3,
+      ),
+    ).toBeCloseTo(88, 1);
   });
   it("输入强度只使用分钟日志自身的计数与秒数", () => {
     const period = demoReport("2026-11-22", "2026-11-28").current;
@@ -74,11 +84,31 @@ describe("统计口径", () => {
   });
   it("会话按活跃时长分桶并按开始小时聚合", () => {
     const sessions = [
-      { start: "2026-11-28T09:00:00", end: "2026-11-28T09:03:00", keys: 10, clicks: 2, active_seconds: 180 },
-      { start: "2026-11-28T16:00:00", end: "2026-11-28T16:10:00", keys: 20, clicks: 4, active_seconds: 600 },
-      { start: "2026-11-28T16:30:00", end: "2026-11-28T17:00:00", keys: 30, clicks: 6, active_seconds: 1500 },
+      {
+        start: "2026-11-28T09:00:00",
+        end: "2026-11-28T09:03:00",
+        keys: 10,
+        clicks: 2,
+        active_seconds: 180,
+      },
+      {
+        start: "2026-11-28T16:00:00",
+        end: "2026-11-28T16:10:00",
+        keys: 20,
+        clicks: 4,
+        active_seconds: 600,
+      },
+      {
+        start: "2026-11-28T16:30:00",
+        end: "2026-11-28T17:00:00",
+        keys: 30,
+        clicks: 6,
+        active_seconds: 1500,
+      },
     ];
-    expect(sessionBuckets(sessions).map((bucket) => bucket.count)).toEqual([1, 0, 1, 1]);
+    expect(sessionBuckets(sessions).map((bucket) => bucket.count)).toEqual([
+      1, 0, 1, 1,
+    ]);
     const hours = sessionHours(sessions);
     expect(hours[9].count).toBe(1);
     expect(hours[16]).toMatchObject({ count: 2, inputs: 60 });
@@ -96,6 +126,61 @@ describe("统计口径", () => {
   it("月起始固定在 1 号", () => {
     expect(startOfMonth("2026-11-30")).toBe("2026-11-01");
     expect(startOfMonth("2026-01-01")).toBe("2026-01-01");
+  });
+  it("前台四维筛选：日/周/月/年区间闭合且不越今天", () => {
+    const today = "2026-11-30"; // 周一
+    expect(FG_PRESETS).toEqual(["day", "week", "month", "year"]);
+    expect(fgPresetLabel("year")).toBe("年");
+    expect(fgPresetRange("day", today, today)).toEqual({
+      start: today,
+      end: today,
+    });
+    // 本周：周一至周日，结尾钳制到今天
+    expect(fgPresetRange("week", today, today)).toEqual({
+      start: "2026-11-30",
+      end: "2026-11-30",
+    });
+    expect(fgPresetRange("week", "2026-11-25", "2026-11-30")).toEqual({
+      start: "2026-11-23",
+      end: "2026-11-29",
+    });
+    // 本月：1 号至月末，年末钳制
+    expect(fgPresetRange("month", today, today)).toEqual({
+      start: "2026-11-01",
+      end: "2026-11-30",
+    });
+    expect(fgPresetRange("month", "2026-12-15", "2026-12-15")).toEqual({
+      start: "2026-12-01",
+      end: "2026-12-15",
+    });
+    // 年：1 月 1 日起，今年结尾钳制到今天，往年完整到 12 月 31 日
+    expect(fgPresetRange("year", today, today)).toEqual({
+      start: "2026-01-01",
+      end: "2026-11-30",
+    });
+    expect(fgPresetRange("year", "2024-05-20", "2026-11-30")).toEqual({
+      start: "2024-01-01",
+      end: "2024-12-31",
+    });
+  });
+  it("前台时段平移：周跨月、月钳制月末、年跨年", () => {
+    expect(shiftFgAnchor("day", "2026-12-01", -1)).toBe("2026-11-30");
+    expect(shiftFgAnchor("week", "2026-12-01", -1)).toBe("2026-11-24");
+    // 1 月平移 -1 到上一年 12 月
+    expect(shiftFgAnchor("month", "2026-01-15", -1)).toBe("2025-12-15");
+    // 3 月 31 日平移 -1 钳制到 2 月 28 日（2026 非闰年）
+    expect(shiftFgAnchor("month", "2026-03-31", -1)).toBe("2026-02-28");
+    expect(shiftFgAnchor("year", "2026-11-30", -6)).toBe("2020-11-30");
+    // 平移回来保持锚点语义（28 → 2/28 → 3/28 不回弹到 31）
+    expect(shiftFgAnchor("month", "2026-02-28", 1)).toBe("2026-03-28");
+  });
+  it("前台时段标签：日/周/月/年可读", () => {
+    expect(fgRangeLabel("day", "2026-11-30", "2026-11-30")).toBe("2026.11.30");
+    expect(fgRangeLabel("week", "2026-11-23", "2026-11-29")).toBe(
+      "11.23 – 11.29",
+    );
+    expect(fgRangeLabel("month", "2026-11-01", "2026-11-30")).toBe("2026.11");
+    expect(fgRangeLabel("year", "2026-01-01", "2026-12-31")).toBe("2026 年");
   });
   it("快捷筛选器含当日/本周/本月且区间闭合", () => {
     const today = "2026-11-30"; // 周一

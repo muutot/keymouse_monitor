@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod app_icons;
 mod desktop_actions;
 mod startup;
 mod stats_events;
@@ -180,6 +181,22 @@ async fn get_foreground_time(
     tauri::async_runtime::spawn_blocking(move || rt.foreground_report(&start, &end))
         .await
         .map_err(|e| e.to_string())?
+}
+/// Display icons for foreground apps, resolved from running processes. Keyed
+/// by exe name; unresolvable apps are simply absent (frontend keeps avatars).
+#[tauri::command]
+async fn get_app_icons(apps: Vec<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let icons: serde_json::Map<String, Value> = apps
+            .into_iter()
+            .filter_map(|app| {
+                app_icons::resolve(&app).map(|url| (app, Value::String(url)))
+            })
+            .collect();
+        Ok(Value::Object(icons))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
@@ -688,6 +705,7 @@ fn main() {
             sync_ui_events,
             get_report,
             get_foreground_time,
+            get_app_icons,
             get_status,
             set_paused,
             flush_data,

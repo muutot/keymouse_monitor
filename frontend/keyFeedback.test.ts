@@ -36,8 +36,7 @@ describe("按键反馈热路径", () => {
     const { animator, element } = fixture();
     animator.play("a");
     const call = element.animate.mock.calls[0] as unknown as
-      | [Keyframe[], KeyframeAnimationOptions]
-      | undefined;
+      [Keyframe[], KeyframeAnimationOptions] | undefined;
     // 滚轮/中键热区靠 translateX(-50%) 居中；replace 合成会在动画期间
     // 丢掉这个偏移，肉眼看就是"按钮向右跳一下"。
     expect(call?.[1].composite).toBe("add");

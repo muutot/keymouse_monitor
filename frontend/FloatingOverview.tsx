@@ -113,7 +113,11 @@ export default function FloatingOverview({
             />
             <h1>Keymouse</h1>
           </div>
-          <div className="floating-range-switch" role="group" aria-label="统计时段">
+          <div
+            className="floating-range-switch"
+            role="group"
+            aria-label="统计时段"
+          >
             {RANGE_PRESETS.map((preset) => (
               <button
                 key={preset}

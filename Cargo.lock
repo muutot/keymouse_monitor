@@ -2563,6 +2563,8 @@ dependencies = [
 name = "keymouse-desktop"
 version = "3.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "image",
  "keymouse-monitor",
  "serde_json",
  "tauri",

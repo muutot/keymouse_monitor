@@ -236,7 +236,6 @@ main { max-width:1560px; margin:auto; padding: 25px 32px 28px; }
   pointer-events: none;
 }
 .metric-help:hover .metric-help-tip, .metric-help:focus-visible .metric-help-tip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
-
 .metric-icon { display:grid; place-items:center; width:29px; height:29px; border-radius: var(--radius-sm); color:var(--gold); background:rgba(255,255,255,.09); box-shadow:inset 0 1px rgba(255,255,255,.32); }
 .metric.blue .metric-icon { color:var(--blue); } .metric.mint .metric-icon { color:var(--mint); } .metric.silver .metric-icon { color:#c9d8d8; }
 .metric-number { position:relative; margin-top:15px; font-size:34px; font-weight:500; letter-spacing:-.075em; line-height:1; }
@@ -255,7 +254,6 @@ main { max-width:1560px; margin:auto; padding: 25px 32px 28px; }
 .trend-summary strong { font-size:30px; font-weight:500; letter-spacing:-.05em; line-height:1; color:var(--gold); font-variant-numeric:tabular-nums; }
 .trend-summary span { color:var(--muted); font-size: var(--font-small); }
 .trend-summary small { margin-left:auto; color:var(--faint); font-size: var(--font-caption); }
-
 .insight-panel { background:radial-gradient(ellipse at 80% 0, rgba(151,201,194,.15), transparent 60%), linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.035)); }
 
 /* Data surfaces */
@@ -306,7 +304,6 @@ table { width:100%; border-collapse:collapse; font-size: var(--font-caption); } 
 .connection-icon { display:grid; place-items:center; width:64px; height:64px; border-radius:50%; color:var(--gold); border:1px solid rgba(255,255,255,.18); background:radial-gradient(circle at 30% 20%,rgba(255,255,255,.24),rgba(255,255,255,.04)); box-shadow:inset 0 1px rgba(255,255,255,.35),0 13px 25px rgba(0,0,0,.16); }
 .spinning { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-
 .text-button { display:inline-flex; align-items:center; gap:4px; min-height:30px; color:var(--muted); font-size: var(--font-caption); } .text-button:hover { color:var(--text); }
 .setting-row { position:relative; z-index:2; display:flex; justify-content:space-between; align-items:center; gap:18px; padding:12px 0; border-bottom:1px solid rgba(255,255,255,.1); } .setting-row:last-child { border-bottom:0; } .setting-row b { display:block; font-size: var(--font-caption); font-weight:500; } .setting-row small { display:block; margin-top:5px; color:var(--faint); font-size: var(--font-caption); line-height:1.45; }
 .theme-toggle { flex:0 0 auto; display:flex; gap:4px; padding:4px; border-radius: var(--radius-sm); background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12); } .theme-toggle button { display:flex; align-items:center; gap:4px; min-height:28px; padding:0 9px; border-radius: var(--radius-sm); color:var(--muted); font-size: var(--font-caption); white-space:nowrap; } .theme-toggle button.active { color:#25322e; background:var(--gold); }
@@ -1112,6 +1109,99 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
 main > .page-heading { margin-bottom: 14px; }
 .demo-banner, .error-banner { margin-bottom: 12px; }
 .range-bar { margin-bottom: 12px; }
+/* 前台时长页专属时段筛选（日/周/月/年），与全局 range-bar 相互独立 */
+.fg-range-bar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 14px; }
+/* Hindsight 式前台主图卡片：卡片头多行布局 + 时段/占比切换 + 周期 pill + 图例 */
+.fg-main-card .panel-heading { flex-wrap:wrap; gap:10px; }/* 年视图热力图需要 53 列并排，卡片没能被侧栏挤窄时格子会退化成小点。
+   宽屏下让热力图容器横向铺满可用宽度（格子由 aspect-ratio 自动放大）。 */
+@media (min-width:1100px) {
+  .fg-main-card:has(.fg-heatmap) { padding-right: 12px; }
+}
+.fg-card-actions { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.fg-view-toggle { display:inline-flex; padding:3px; gap:2px; border-radius:var(--radius-sm); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); border:1px solid rgb(var(--glass-rgb) / .16); }
+.fg-view-toggle button { display:inline-flex; align-items:center; gap:5px; min-height:27px; padding:0 10px; border-radius:var(--radius-sm); color:var(--muted); font-size:var(--font-caption); }
+.fg-view-toggle button:hover { color:var(--text); }
+.fg-view-toggle button.selected { color:var(--primary-text); background:var(--primary-bg); font-weight:600; }
+.fg-range-nav .fg-period-pill { min-width:110px; justify-content:center; font-weight:600; }
+.fg-legend { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-top:10px; padding:8px 2px 0; border-top:1px solid rgb(var(--glass-rgb) / .14); }
+.fg-legend span { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:var(--font-caption); }
+.fg-legend i { width:9px; height:9px; border-radius:3px; flex:none; }
+.fg-overview-cards { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+.fg-overview-card { display:flex; flex-direction:column; gap:6px; padding:14px 16px; border-radius:var(--radius-lg); border:1px solid rgb(var(--glass-rgb) / .16); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
+.fg-overview-card span { color:var(--faint); font-size:var(--font-caption); }
+.fg-overview-card strong { color:var(--text); font-size:var(--font-title); font-variant-numeric:tabular-nums; }
+.fg-overview-card strong small { margin-left:3px; color:var(--faint); font-size:var(--font-caption); }
+@media (max-width:760px) { .fg-overview-cards { grid-template-columns:1fr; } .fg-card-actions { gap:8px; } }
+.fg-range-control { display:flex; padding:3px; border:1px solid rgba(255,255,255,.17); border-radius: var(--radius-sm); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
+.fg-range-control button { min-width:40px; min-height:27px; padding:0 10px; border-radius: var(--radius-sm); color:var(--muted); font-size: var(--font-caption); }
+.fg-range-control button:hover { color:var(--text); background:rgba(255,255,255,.09); }
+.fg-range-control button.selected { color:var(--primary-text); background:var(--primary-bg); box-shadow:0 2px 8px rgba(42,46,52,.12), inset 0 1px rgba(255,255,255,.34); font-weight:600; }
+.fg-range-nav { display:flex; align-items:center; gap:6px; }
+.fg-range-nav button { display:inline-flex; align-items:center; justify-content:center; min-width:28px; min-height:27px; padding:0 6px; border-radius: var(--radius-sm); color:var(--muted); font-size: var(--font-caption); }
+.fg-range-nav button:hover:not(:disabled) { color:var(--text); background:rgba(255,255,255,.09); }
+.fg-range-nav button:disabled { opacity:.38; }
+.fg-range-nav button.selected { color:var(--primary-text); background:var(--primary-bg); font-weight:600; }
+.fg-range-nav .app-sort-trigger { min-height:27px; font-size: var(--font-caption); }
+.fg-range-label { display:flex; align-items:center; gap:7px; color:var(--muted); font-size: var(--font-caption); }
+.fg-range-label small { color:var(--faint); font-size: var(--font-caption); }
+:root[data-theme="dark"] .fg-range-control { border-color:rgba(226,237,240,.12); background:rgba(62,69,77,.14); }
+/* 前台排行双列卡片：应用列 + 分类列（对标 Hindsight 布局） */
+.fg-ranking-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; position:relative; z-index:2; }
+.fg-ranking-col { min-width:0; }
+.fg-list-title { display:flex; align-items:baseline; justify-content:space-between; margin:0 0 8px; color:var(--text); font-size:var(--font-body); font-weight:600; }
+.fg-list-title b { color:var(--faint); font-size:var(--font-caption); font-weight:500; font-variant-numeric:tabular-nums; }
+.fg-rank-item img.fg-rank-icon { object-fit:scale-down; padding:2px; background:rgba(255,255,255,.55); border-radius:8px; }
+:root[data-theme="dark"] .fg-rank-item img.fg-rank-icon { background:rgba(255,255,255,.88); }
+.fg-cat-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; position:relative; z-index:2; }
+.fg-cat-item { display:flex; align-items:center; gap:10px; padding:6px 8px; border-radius:var(--radius-sm); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
+.fg-cat-icon { width:26px; height:26px; flex:none; display:grid; place-items:center; border-radius:8px; color:#10151c; }
+.fg-rank-secs small { display:block; color:var(--faint); font-size:var(--font-caption); font-variant-numeric:tabular-nums; }
+.fg-donut { position:relative; display:grid; place-items:center; margin:0 auto; }
+.fg-donut svg { width:100%; height:100%; }
+.fg-donut-center { position:absolute; display:flex; flex-direction:column; align-items:center; gap:2px; text-align:center; }
+.fg-donut-center strong { color:var(--text); font-size:var(--font-title); font-variant-numeric:tabular-nums; }
+.fg-donut-center span { color:var(--faint); font-size:var(--font-caption); }
+.fg-donut-row { display:flex; align-items:center; gap:18px; flex-wrap:wrap; position:relative; z-index:2; }
+.fg-donut-legend { flex:1; min-width:150px; display:flex; flex-direction:column; gap:7px; }
+.fg-donut-legend .fg-cat-item { background:transparent; padding:2px 4px; }
+@media (max-width:760px) { .fg-donut-row { flex-direction:column; } }
+
+/* 前台图表骨架（Hindsight 结构）：Y 轴刻度 + 网格线 + 圆顶堆叠柱 + 稀疏 X 轴 */
+.fg-plot { padding: 6px 4px 0; position: relative; z-index: 2; }
+.fg-plot-area { position: relative; display: flex; align-items: stretch; height: 190px; }
+.fg-y-axis { position: relative; width: 68px; flex-shrink: 0; }
+.fg-y-axis span {
+  position: absolute; right: 4px; transform: translateY(50%);
+  color: var(--faint); font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right;
+}
+.fg-plot-canvas {
+  position: relative; flex: 1; min-width: 0;
+  border-bottom: 1px solid rgb(var(--glass-rgb) / .28);
+}
+.fg-gridline { position: absolute; left: 0; right: 0; height: 1px; background: rgb(var(--glass-rgb) / .14); pointer-events: none; }
+.fg-bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 3px; }
+.fg-bar-col {
+  flex: 1; height: 100%; min-width: 0;
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.fg-bar {
+  width: 100%; max-width: 34px;
+  display: flex; flex-direction: column-reverse;
+  border-radius: 4px 4px 0 0; overflow: hidden;
+  transition: filter 160ms ease-out, opacity 160ms ease-out;
+}
+.fg-bar-col:hover .fg-bar { filter: brightness(1.08) saturate(1.05); }
+.fg-bar.empty { background: rgb(var(--glass-rgb) / .10); }
+.fg-bar > i { display: block; width: 100%; flex-shrink: 0; }
+.fg-bar > i:not(:last-child) { box-shadow: inset 0 1px 0 rgb(var(--glass-rgb) / .35); }
+.fg-x-axis { position: relative; margin-left: 68px; height: 18px; margin-top: 6px; }
+.fg-x-axis span {
+  position: absolute; top: 0; transform: translateX(-50%);
+  color: var(--faint); font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+@media (max-width:760px) { .fg-ranking-grid { grid-template-columns:1fr; } }
 .metrics { margin-bottom: 14px; }
 .input-summary { margin-bottom: 14px; }
 .overview-grid, .analytics-grid { margin-top: 14px; gap: 12px; }
@@ -3733,6 +3823,12 @@ textarea { font-size: inherit; }
 /* Row 5: front side buttons, same centering nudge. */
 .mouse-panel .mouse-side-one          { grid-column: 1 / 3; grid-row: 5; padding-top: 10px; }
 .mouse-panel .mouse-right-side-one    { grid-column: 3 / 5; grid-row: 5; padding-top: 10px; }
+/* Wheel-left and front side buttons: pull content toward the center line
+ * by 12px, mirroring the back side buttons. */
+.mouse-panel .mouse-scroll-left > *,
+.mouse-panel .mouse-side-one > *          { transform: translateX(12px); }
+.mouse-panel .mouse-scroll-right > *,
+.mouse-panel .mouse-right-side-one > *    { transform: translateX(-12px); }
 /* Row 6: back side buttons reach the silhouette edges (the clip trims the
  * curve); content nudged toward the middle of the taller row. */
 /* Back side buttons span past the center tracks (negative margin over the
@@ -3745,10 +3841,10 @@ textarea { font-size: inherit; }
  * Only the LEFT cell crosses the 4px center gap (margin-right:-4px) so the
  * fills never stack; its crossing edge is borderless + radiusless, and the
  * right cell paints over that zone. */
-.mouse-panel .mouse-side-two          { grid-column: 1 / 3; grid-row: 6; margin-right: -4px; margin-bottom: -8px; padding-bottom: 8px; padding-top: 3px; border-bottom-right-radius: 0; border-right: 0; }
-.mouse-panel .mouse-side-two > *      { transform: translateX(12px); }
-.mouse-panel .mouse-right-side-two    { grid-column: 3 / 5; grid-row: 6; margin-bottom: -8px; padding-bottom: 8px; padding-top: 3px; border-bottom-left-radius: 0; }
-.mouse-panel .mouse-right-side-two > * { transform: translateX(-12px); }
+.mouse-panel .mouse-side-two          { grid-column: 1 / 3; grid-row: 6; margin-bottom: -8px; padding-bottom: 8px; padding-top: 3px; }
+.mouse-panel .mouse-side-two > *      { transform: translate(18px, -10px); }
+.mouse-panel .mouse-right-side-two    { grid-column: 3 / 5; grid-row: 6; margin-bottom: -8px; padding-bottom: 8px; padding-top: 3px; }
+.mouse-panel .mouse-right-side-two > * { transform: translate(-18px, -10px); }
 
 /* Preferences: top-level secondary tabs. One group is shown at a time, so
    unrelated settings never sit side by side with mismatched heights. */
@@ -3838,19 +3934,6 @@ textarea { font-size: inherit; }
 .fg-bar-track i { display: block; width: 100%; min-height: 1px; }
 .fg-bar-col small { color: var(--faint); font-size: var(--font-caption); white-space: nowrap; }
 
-/* Foreground rich visualizations (24h stack / ranking / heatmap) */
-.fg-chart-shell { position: relative; z-index: 2; padding: 10px 0 0 40px; height: 150px; }
-.fg-chart-body { position: relative; height: 100%; display: flex; }
-.fg-y-axis { position: absolute; left: -40px; top: 0; bottom: 18px; width: 38px; }
-.fg-y-axis span { position: absolute; right: 4px; transform: translateY(50%); color: var(--faint); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
-.fg-columns { display: flex; flex: 1; gap: 2px; height: 100%; }
-.fg-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; }
-.fg-col-track { flex: 1; width: 100%; display: flex; align-items: flex-end; border-radius: 4px 4px 0 0; overflow: hidden; background: rgba(255,255,255,.05); }
-.fg-col-bar { width: 100%; display: flex; flex-direction: column-reverse; border-radius: 4px 4px 0 0; overflow: hidden; }
-.fg-col-bar i { display: block; width: 100%; box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
-.fg-col small { height: 14px; color: var(--faint); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
-.fg-gridlines { position: absolute; left: 40px; right: 0; top: 10px; bottom: 18px; pointer-events: none; }
-.fg-gridlines span { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); opacity: .5; }
 .fg-rank-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; position: relative; z-index: 2; }
 .fg-rank-item { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius-sm); background: rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
 .fg-rank-no { width: 18px; color: var(--faint); font-size: var(--font-caption); font-variant-numeric: tabular-nums; text-align: center; }
@@ -3861,10 +3944,10 @@ textarea { font-size: inherit; }
 .fg-rank-track { display: block; height: 5px; border-radius: 999px; background: rgba(255,255,255,.09); overflow: hidden; }
 .fg-rank-track i { display: block; height: 100%; border-radius: 999px; opacity: .85; }
 .fg-rank-secs { color: var(--text); font-size: var(--font-body); font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
-.fg-heatmap { position: relative; z-index: 2; overflow-x: auto; padding: 4px 0; }
-.fg-heat-grid { display: flex; gap: 3px; }
-.fg-heat-week { display: grid; grid-template-rows: repeat(7, 12px); gap: 3px; }
-.fg-heat-cell { width: 12px; height: 12px; border-radius: 3px; background: rgba(255,255,255,.05); }
-.fg-heat-cell.empty { background: transparent; }
+.fg-heatmap { position: relative; z-index: 2; padding: 4px 0; min-width: 0; overflow: hidden; }
+.fg-heat-grid { display: flex; gap: 3px; justify-content: center; width: 100%; }
+.fg-heat-week { display: grid; grid-template-rows: repeat(7, 11px); gap: 3px; flex: none; }
+.fg-heat-cell { width: 11px; height: 11px; border-radius: 2px; background: rgba(255,255,255,.05); }
+.fg-heat-cell.empty { background: rgb(var(--glass-rgb) / .07); }
 .fg-heat-legend { display: flex; align-items: center; gap: 4px; margin-top: 8px; color: var(--faint); font-size: var(--font-caption); }
 .fg-heat-legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }

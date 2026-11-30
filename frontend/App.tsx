@@ -14,6 +14,8 @@ import {
   Pause,
   Play,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CalendarDays,
   RefreshCw,
   ArrowRight,
@@ -25,6 +27,8 @@ import {
   Check,
   Search,
   Activity,
+  BarChart3,
+  PieChart,
   Sun,
   Moon,
   PictureInPicture2,
@@ -36,7 +40,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ForegroundReport, Page, Report, Status } from "./types";
 import { fgColor, fgLabel } from "./fgTheme";
-import { HourStackChart, ForegroundRanking, YearHeatmap } from "./components";
+
+import {
+  HourStackChart,
+  DayStackChart,
+  CategoryDonut,
+  ForegroundRanking,
+  ForegroundCategories,
+  YearHeatmap,
+} from "./components";
 import {
   appName,
   dateKey,
@@ -50,6 +62,12 @@ import {
   presetRange,
   RANGE_PRESETS,
   type RangePreset,
+  FG_PRESETS,
+  fgPresetLabel,
+  fgPresetRange,
+  fgRangeLabel,
+  shiftFgAnchor,
+  type FgPreset,
 } from "./lib";
 import * as service from "./service";
 import {
@@ -89,6 +107,23 @@ const sortOptions: { value: SortKey; label: string }[] = [
 const limitOptions = [5, 10, 20, 50, 0] as const;
 type LimitValue = (typeof limitOptions)[number];
 const limitLabel = (value: LimitValue) => (value ? `前 ${value} 个` : "全部");
+/** 前台时段下拉选项：从今天往回枚举若干个周期（年最多回 5 年，月 24 个月，周 52 周，日 60 天）。 */
+const fgAnchorOptions = (
+  preset: FgPreset,
+  today: string,
+): { value: string; label: string }[] => {
+  const steps = { day: 60, week: 52, month: 24, year: 5 }[preset];
+  const options: { value: string; label: string }[] = [];
+  for (let i = 0; i < steps; i++) {
+    const anchor = shiftFgAnchor(preset, today, -i);
+    const r = fgPresetRange(preset, anchor, today);
+    options.push({
+      value: anchor,
+      label: fgRangeLabel(preset, r.start, r.end),
+    });
+  }
+  return options;
+};
 const settingsTabs = [
   { key: "appearance", label: "外观" },
   { key: "startup", label: "启动" },
@@ -273,16 +308,31 @@ export default function App() {
       // wrote a new value. Re-parse through the same readers used on mount
       // so migration and clamping stay consistent. `event.newValue === null`
       // means the other window cleared the key; fall back to defaults.
-      if (event.key === "keymouse-theme-v3")
-        setTheme(event.newValue ?? "dark");
+      if (event.key === "keymouse-theme-v3") setTheme(event.newValue ?? "dark");
       if (event.key === "keymouse-glass") {
         const saved = event.newValue === null ? null : Number(event.newValue);
-        setGlass(saved !== null && Number.isFinite(saved) ? Math.min(90, Math.max(0, saved)) : 70);
+        setGlass(
+          saved !== null && Number.isFinite(saved)
+            ? Math.min(90, Math.max(0, saved))
+            : 70,
+        );
       }
       if (event.key === "keymouse-blur-strength")
-        setBlur(readBlurStrength(event.newValue === null ? localStorage : { getItem: () => event.newValue }));
+        setBlur(
+          readBlurStrength(
+            event.newValue === null
+              ? localStorage
+              : { getItem: () => event.newValue },
+          ),
+        );
       if (event.key === "keymouse-frosted-strength")
-        setFrosted(readFrostedStrength(event.newValue === null ? localStorage : { getItem: () => event.newValue }));
+        setFrosted(
+          readFrostedStrength(
+            event.newValue === null
+              ? localStorage
+              : { getItem: () => event.newValue },
+          ),
+        );
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -403,7 +453,10 @@ export default function App() {
     setLoading(true);
     setError("");
     async function load() {
-      if (document.hidden) return;
+      // Demo data is generated locally and instant; skipping it while the
+      // document is hidden would leave `loading` stuck (no desktop events
+      // ever re-trigger the load in browser mode).
+      if (!demo && document.hidden) return;
       if (running) return;
       running = true;
       try {
@@ -426,16 +479,42 @@ export default function App() {
   }, [range.start, range.end, demo, revision]);
   // Foreground usage time is a separate dataset with its own SQLite store;
   // fetch it with the report so the apps page can show both metrics side by side.
+  // The foreground page has its own day/week/month/year picker, independent of
+  // the global range bar (different state, different fetch parameters).
+  const [fgPreset, setFgPreset] = useState<FgPreset>("day");
+  // Hindsight-style view switch: bars (time distribution) vs pie (share).
+  const [fgView, setFgView] = useState<"bars" | "pie">("bars");
+  const [fgAnchor, setFgAnchor] = useState(today);
+  const fgRange = useMemo(
+    () => fgPresetRange(fgPreset, fgAnchor, today),
+    [fgPreset, fgAnchor, today],
+  );
+  const fgIsCurrent = fgRange.end === today;
+  const [fgIcons, setFgIcons] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (!service.desktop || demo) {
+    if (!demo && !service.desktop) {
       setForeground(null);
       return;
     }
     let cancelled = false;
     service
-      .getForegroundTime(range.start, range.end, demo)
+      .getForegroundTime(fgRange.start, fgRange.end, demo)
       .then((r) => {
-        if (!cancelled) setForeground(r);
+        if (cancelled) return;
+        setForeground(r);
+        // Real app icons resolve only while the process is running; request
+        // them after the ranking arrives and keep previous results cached.
+        setFgIcons((prev) => {
+          const missing = r.apps
+            .map((a) => a.app)
+            .filter((app) => !(app in prev));
+          if (missing.length === 0) return prev;
+          service.getAppIcons(missing).then((icons) => {
+            if (!cancelled && Object.keys(icons).length > 0)
+              setFgIcons((cur) => ({ ...cur, ...icons }));
+          });
+          return { ...prev, ...Object.fromEntries(missing.map((m) => [m, ""])) };
+        });
       })
       .catch(() => {
         if (!cancelled) setForeground(null);
@@ -443,7 +522,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [range.start, range.end, demo, revision]);
+  }, [fgRange.start, fgRange.end, demo, revision]);
   useEffect(() => {
     let cancelled = false,
       running = false;
@@ -831,7 +910,11 @@ export default function App() {
                       ? "采集已暂停"
                       : "采集运行中"}
             </span>
-            <div className="main-window-controls" role="group" aria-label="窗口控制">
+            <div
+              className="main-window-controls"
+              role="group"
+              aria-label="窗口控制"
+            >
               <button
                 className="main-window-control"
                 aria-label="最小化"
@@ -886,8 +969,8 @@ export default function App() {
                         : page === "foreground"
                           ? "应用处于前台的时间——不要求输入，看完就读懂你的屏幕时间。"
                           : page === "sessions"
-                          ? "以输入活动划分会话，回看一天中的连续工作片段。"
-                          : "把工作台调整成你喜欢的样子。"}
+                            ? "以输入活动划分会话，回看一天中的连续工作片段。"
+                            : "把工作台调整成你喜欢的样子。"}
               </p>
             </div>
             <div className="heading-actions">
@@ -961,7 +1044,7 @@ export default function App() {
               </button>
             </div>
           )}
-          {page !== "settings" && (
+          {page !== "settings" && page !== "foreground" && (
             <div className="range-bar">
               <div className="range-control">
                 {RANGE_PRESETS.map((preset) => (
@@ -995,377 +1078,399 @@ export default function App() {
           )}
           {page === "settings" ? (
             <>
-            <div className="settings-tabs" role="tablist" aria-label="偏好设置分组">
-              {settingsTabs.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={settingsTab === tab.key}
-                  className={settingsTab === tab.key ? "selected" : ""}
-                  onClick={() => setSettingsTab(tab.key)}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <div className="settings-tab-panel" role="tabpanel">
-              {settingsTab === "appearance" && (
-              <Panel title="外观与体验" eyebrow="MAKE IT YOURS">
-                <div className="setting-row">
-                  <div>
-                    <b>界面主题</b>
-                    <p>黑灰或白灰浅色玻璃，保持一致的信息层级。</p>
-                  </div>
-                  <div className="theme-toggle">
-                    <button
-                      className={theme === "dark" ? "selected" : ""}
-                      onClick={() => setTheme("dark")}
-                    >
-                      <Moon size={14} />
-                      黑灰
-                    </button>
-                    <button
-                      className={theme === "light" ? "selected" : ""}
-                      onClick={() => setTheme("light")}
-                    >
-                      <Sun size={14} />
-                      白灰
-                    </button>
-                  </div>
-                </div>
-                <div className="setting-row glass-setting">
-                  <div>
-                    <b>玻璃透明度</b>
-                    <p>只调节玻璃表面的通透程度，不影响背景模糊与磨砂颗粒。</p>
-                  </div>
-                  <div className="glass-control">
-                    <output>{glass}%</output>
-                    <input
-                      className="glass-range"
-                      aria-label="玻璃透明度"
-                      type="range"
-                      min="0"
-                      max="90"
-                      step="5"
-                      value={glass}
-                      onChange={(e) => setGlass(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-                <div className="setting-row glass-setting">
-                  <div>
-                    <b>背景模糊</b>
-                    <p id="blur-hint">
-                      只调节玻璃背后内容的模糊程度；0% 完全关闭，不影响颗粒。
-                    </p>
-                  </div>
-                  <div className="glass-control">
-                    <output htmlFor="blur-strength">{blur}%</output>
-                    <input
-                      id="blur-strength"
-                      className="glass-range effect-range"
-                      aria-label="背景模糊"
-                      aria-describedby="blur-hint"
-                      aria-valuetext={blur === 0 ? "已关闭（0%）" : `${blur}%`}
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="1"
-                      value={blur}
-                      style={
-                        { "--range-progress": `${blur}%` } as CSSProperties
-                      }
-                      onChange={(e) => setBlur(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-                <div className="setting-row glass-setting">
-                  <div>
-                    <b>磨砂颗粒</b>
-                    <p id="frosted-hint">
-                      只调节表面颗粒纹理；0% 完全移除颗粒，不影响背景模糊。
-                    </p>
-                  </div>
-                  <div className="glass-control">
-                    <output htmlFor="frosted-strength">{frosted}%</output>
-                    <input
-                      id="frosted-strength"
-                      className="glass-range effect-range"
-                      aria-label="磨砂颗粒"
-                      aria-describedby="frosted-hint"
-                      aria-valuetext={
-                        frosted === 0 ? "已关闭（0%）" : `${frosted}%`
-                      }
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="1"
-                      value={frosted}
-                      style={
-                        { "--range-progress": `${frosted}%` } as CSSProperties
-                      }
-                      onChange={(e) => setFrosted(Number(e.target.value))}
-                    />
-                  </div>
-                </div>
-                <div className="setting-row">
-                  <div>
-                    <b>按键反馈动画</b>
-                    <p>
-                      按下键盘或鼠标时点亮对应键位；仅热力图可见时启用，托盘模式零动画开销。
-                    </p>
-                  </div>
+              <div
+                className="settings-tabs"
+                role="tablist"
+                aria-label="偏好设置分组"
+              >
+                {settingsTabs.map((tab) => (
                   <button
-                    className={"switch " + (keyAnimation ? "on" : "")}
-                    role="switch"
-                    aria-label="按键反馈动画"
-                    aria-checked={keyAnimation}
-                    onClick={() => setKeyAnimation(!keyAnimation)}
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={settingsTab === tab.key}
+                    className={settingsTab === tab.key ? "selected" : ""}
+                    onClick={() => setSettingsTab(tab.key)}
                   >
-                    <i />
+                    {tab.label}
                   </button>
-                </div>
-                <div className="setting-row">
-                  <div>
-                    <b>减少动态效果</b>
-                    <p>关闭过渡动效，同时尊重系统辅助偏好。</p>
-                  </div>
-                  <button
-                    className={"switch " + (still ? "on" : "")}
-                    role="switch"
-                    aria-label="减少动态效果"
-                    aria-checked={still}
-                    onClick={() => setStill(!still)}
-                  >
-                    <i />
-                  </button>
-                </div>
-                <div className="setting-row">
-                  <div>
-                    <b>悬浮面板记住位置与大小</b>
-                    <p>
-                      开启后保留上次拖动的位置和窗口尺寸；关闭则每次打开都固定在主窗口右侧。
-                    </p>
-                    {panelRemember && panelHasSaved && (
+                ))}
+              </div>
+              <div className="settings-tab-panel" role="tabpanel">
+                {settingsTab === "appearance" && (
+                  <Panel title="外观与体验" eyebrow="MAKE IT YOURS">
+                    <div className="setting-row">
+                      <div>
+                        <b>界面主题</b>
+                        <p>黑灰或白灰浅色玻璃，保持一致的信息层级。</p>
+                      </div>
+                      <div className="theme-toggle">
+                        <button
+                          className={theme === "dark" ? "selected" : ""}
+                          onClick={() => setTheme("dark")}
+                        >
+                          <Moon size={14} />
+                          黑灰
+                        </button>
+                        <button
+                          className={theme === "light" ? "selected" : ""}
+                          onClick={() => setTheme("light")}
+                        >
+                          <Sun size={14} />
+                          白灰
+                        </button>
+                      </div>
+                    </div>
+                    <div className="setting-row glass-setting">
+                      <div>
+                        <b>玻璃透明度</b>
+                        <p>
+                          只调节玻璃表面的通透程度，不影响背景模糊与磨砂颗粒。
+                        </p>
+                      </div>
+                      <div className="glass-control">
+                        <output>{glass}%</output>
+                        <input
+                          className="glass-range"
+                          aria-label="玻璃透明度"
+                          type="range"
+                          min="0"
+                          max="90"
+                          step="5"
+                          value={glass}
+                          onChange={(e) => setGlass(Number(e.target.value))}
+                        />
+                      </div>
+                    </div>
+                    <div className="setting-row glass-setting">
+                      <div>
+                        <b>背景模糊</b>
+                        <p id="blur-hint">
+                          只调节玻璃背后内容的模糊程度；0%
+                          完全关闭，不影响颗粒。
+                        </p>
+                      </div>
+                      <div className="glass-control">
+                        <output htmlFor="blur-strength">{blur}%</output>
+                        <input
+                          id="blur-strength"
+                          className="glass-range effect-range"
+                          aria-label="背景模糊"
+                          aria-describedby="blur-hint"
+                          aria-valuetext={
+                            blur === 0 ? "已关闭（0%）" : `${blur}%`
+                          }
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="1"
+                          value={blur}
+                          style={
+                            { "--range-progress": `${blur}%` } as CSSProperties
+                          }
+                          onChange={(e) => setBlur(Number(e.target.value))}
+                        />
+                      </div>
+                    </div>
+                    <div className="setting-row glass-setting">
+                      <div>
+                        <b>磨砂颗粒</b>
+                        <p id="frosted-hint">
+                          只调节表面颗粒纹理；0% 完全移除颗粒，不影响背景模糊。
+                        </p>
+                      </div>
+                      <div className="glass-control">
+                        <output htmlFor="frosted-strength">{frosted}%</output>
+                        <input
+                          id="frosted-strength"
+                          className="glass-range effect-range"
+                          aria-label="磨砂颗粒"
+                          aria-describedby="frosted-hint"
+                          aria-valuetext={
+                            frosted === 0 ? "已关闭（0%）" : `${frosted}%`
+                          }
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="1"
+                          value={frosted}
+                          style={
+                            {
+                              "--range-progress": `${frosted}%`,
+                            } as CSSProperties
+                          }
+                          onChange={(e) => setFrosted(Number(e.target.value))}
+                        />
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <b>按键反馈动画</b>
+                        <p>
+                          按下键盘或鼠标时点亮对应键位；仅热力图可见时启用，托盘模式零动画开销。
+                        </p>
+                      </div>
                       <button
-                        className="secondary-button"
-                        style={{ marginTop: 8, padding: "4px 10px" }}
-                        disabled={!panelReady}
+                        className={"switch " + (keyAnimation ? "on" : "")}
+                        role="switch"
+                        aria-label="按键反馈动画"
+                        aria-checked={keyAnimation}
+                        onClick={() => setKeyAnimation(!keyAnimation)}
+                      >
+                        <i />
+                      </button>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <b>减少动态效果</b>
+                        <p>关闭过渡动效，同时尊重系统辅助偏好。</p>
+                      </div>
+                      <button
+                        className={"switch " + (still ? "on" : "")}
+                        role="switch"
+                        aria-label="减少动态效果"
+                        aria-checked={still}
+                        onClick={() => setStill(!still)}
+                      >
+                        <i />
+                      </button>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <b>悬浮面板记住位置与大小</b>
+                        <p>
+                          开启后保留上次拖动的位置和窗口尺寸；关闭则每次打开都固定在主窗口右侧。
+                        </p>
+                        {panelRemember && panelHasSaved && (
+                          <button
+                            className="secondary-button"
+                            style={{ marginTop: 8, padding: "4px 10px" }}
+                            disabled={!panelReady}
+                            onClick={() =>
+                              void act(async () => {
+                                await service.resetPanelPlacement();
+                                setPanelHasSaved(false);
+                              }, "已重置悬浮面板位置，下次打开回到主窗口右侧")
+                            }
+                          >
+                            重置保存的位置
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        className={"switch " + (panelRemember ? "on" : "")}
+                        role="switch"
+                        aria-label="悬浮面板记住位置与大小"
+                        aria-checked={panelRemember}
+                        disabled={!service.desktop || !panelReady}
                         onClick={() =>
                           void act(
                             async () => {
-                              await service.resetPanelPlacement();
-                              setPanelHasSaved(false);
+                              const next = !panelRemember;
+                              await service.setPanelRemember(next);
+                              setPanelRemember(next);
+                              if (!next) setPanelHasSaved(false);
+                              return true;
                             },
-                            "已重置悬浮面板位置，下次打开回到主窗口右侧",
+                            panelRemember
+                              ? "已改为每次固定位置"
+                              : "已开启记住上次位置",
                           )
                         }
                       >
-                        重置保存的位置
+                        <i />
                       </button>
-                    )}
-                  </div>
-                  <button
-                    className={"switch " + (panelRemember ? "on" : "")}
-                    role="switch"
-                    aria-label="悬浮面板记住位置与大小"
-                    aria-checked={panelRemember}
-                    disabled={!service.desktop || !panelReady}
-                    onClick={() =>
-                      void act(async () => {
-                        const next = !panelRemember;
-                        await service.setPanelRemember(next);
-                        setPanelRemember(next);
-                        if (!next) setPanelHasSaved(false);
-                        return true;
-                      }, panelRemember ? "已改为每次固定位置" : "已开启记住上次位置")
-                    }
-                  >
-                    <i />
-                  </button>
-                </div>
-              </Panel>
-              )}
-              {settingsTab === "startup" && (
-              <Panel title="启动与系统" eyebrow="AT LOGIN">
-                <div className="setting-row">
-                  <div>
-                    <b>开机自动启动</b>
-                    <p>
-                      登录 Windows 后自动在系统托盘开始采集，不弹出窗口。写入当前用户注册表的
-                      Run 项，不需要管理员权限。
-                    </p>
-                  </div>
-                  <button
-                    className={"switch " + (autostart ? "on" : "")}
-                    role="switch"
-                    aria-label="开机自动启动"
-                    aria-checked={autostart}
-                    disabled={!service.desktop || !autostartReady}
-                    onClick={() =>
-                      void act(async () => {
-                        const enabled = await service.setAutostart(!autostart);
-                        setAutostart(enabled);
-                        return enabled === !autostart;
-                      }, autostart ? "已关闭开机自启动" : "已开启开机自启动")
-                    }
-                  >
-                    <i />
-                  </button>
-                </div>
-                {!service.desktop && (
-                  <Note>桌面端可用；浏览器预览无法修改系统启动项。</Note>
+                    </div>
+                  </Panel>
                 )}
-              </Panel>
-              )}
-              {settingsTab === "storage" && (
-              <Panel title="采集与存储" eyebrow="LOCAL FIRST">
-                <dl className="storage-info">
-                  <div>
-                    <dt>采集状态</dt>
-                    <dd>
-                      {!status
-                        ? "未连接"
-                        : status.paused
-                          ? "已暂停"
-                          : demo
-                            ? "演示模式"
-                            : "正在采集"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>监听方式</dt>
-                    <dd>{status?.listener ?? "Tauri 原生采集器未连接"}</dd>
-                  </div>
-                  <div>
-                    <dt>进程权限</dt>
-                    <dd>{status?.integrity?.label ?? "—"}</dd>
-                  </div>
-                  <div>
-                    <dt>日统计数据库</dt>
-                    <dd>{status?.backend ?? "—"}</dd>
-                  </div>
-                  <div>
-                    <dt>活动明细</dt>
-                    <dd>本地 SQLite · 分钟粒度</dd>
-                  </div>
-                  <div>
-                    <dt>保存周期</dt>
-                    <dd>{status?.save_interval_secs ?? 60} 秒</dd>
-                  </div>
-                  <div>
-                    <dt>最近保存</dt>
-                    <dd>
-                      {status?.last_saved
-                        ? new Date(status.last_saved).toLocaleTimeString(
-                            "zh-CN",
+                {settingsTab === "startup" && (
+                  <Panel title="启动与系统" eyebrow="AT LOGIN">
+                    <div className="setting-row">
+                      <div>
+                        <b>开机自动启动</b>
+                        <p>
+                          登录 Windows
+                          后自动在系统托盘开始采集，不弹出窗口。写入当前用户注册表的
+                          Run 项，不需要管理员权限。
+                        </p>
+                      </div>
+                      <button
+                        className={"switch " + (autostart ? "on" : "")}
+                        role="switch"
+                        aria-label="开机自动启动"
+                        aria-checked={autostart}
+                        disabled={!service.desktop || !autostartReady}
+                        onClick={() =>
+                          void act(
+                            async () => {
+                              const enabled =
+                                await service.setAutostart(!autostart);
+                              setAutostart(enabled);
+                              return enabled === !autostart;
+                            },
+                            autostart ? "已关闭开机自启动" : "已开启开机自启动",
                           )
-                        : "暂无保存记录"}
-                    </dd>
-                  </div>
-                </dl>
-                <div className="path-box">
-                  {status?.data_dir ?? "桌面端数据保存在 exe 同级目录"}
-                </div>
-                <button
-                  className="secondary-button"
-                  disabled={!service.desktop || busy}
-                  onClick={() =>
-                    void act(() => invoke("flush_data"), "已保存到本地数据库")
-                  }
-                >
-                  <HardDrive size={15} />
-                  立即保存
-                </button>
-              </Panel>
-              )}
-              {settingsTab === "backup" && (
-              <Panel title="数据备份" eyebrow="YOUR DATA, YOUR CONTROL">
-                <p className="body-copy">
-                  JSON
-                  完整备份包含历史记录与尚未保存的内存数据，数据库保存失败时仍可导出；CSV
-                  导出当前所选时段的日总量与键位计数。
-                </p>
-                <div className="button-row">
-                  <button
-                    className="secondary-button"
-                    disabled={!report || busy}
-                    onClick={() => setModal("export")}
+                        }
+                      >
+                        <i />
+                      </button>
+                    </div>
+                    {!service.desktop && (
+                      <Note>桌面端可用；浏览器预览无法修改系统启动项。</Note>
+                    )}
+                  </Panel>
+                )}
+                {settingsTab === "storage" && (
+                  <Panel title="采集与存储" eyebrow="LOCAL FIRST">
+                    <dl className="storage-info">
+                      <div>
+                        <dt>采集状态</dt>
+                        <dd>
+                          {!status
+                            ? "未连接"
+                            : status.paused
+                              ? "已暂停"
+                              : demo
+                                ? "演示模式"
+                                : "正在采集"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>监听方式</dt>
+                        <dd>{status?.listener ?? "Tauri 原生采集器未连接"}</dd>
+                      </div>
+                      <div>
+                        <dt>进程权限</dt>
+                        <dd>{status?.integrity?.label ?? "—"}</dd>
+                      </div>
+                      <div>
+                        <dt>日统计数据库</dt>
+                        <dd>{status?.backend ?? "—"}</dd>
+                      </div>
+                      <div>
+                        <dt>活动明细</dt>
+                        <dd>本地 SQLite · 分钟粒度</dd>
+                      </div>
+                      <div>
+                        <dt>保存周期</dt>
+                        <dd>{status?.save_interval_secs ?? 60} 秒</dd>
+                      </div>
+                      <div>
+                        <dt>最近保存</dt>
+                        <dd>
+                          {status?.last_saved
+                            ? new Date(status.last_saved).toLocaleTimeString(
+                                "zh-CN",
+                              )
+                            : "暂无保存记录"}
+                        </dd>
+                      </div>
+                    </dl>
+                    <div className="path-box">
+                      {status?.data_dir ?? "桌面端数据保存在 exe 同级目录"}
+                    </div>
+                    <button
+                      className="secondary-button"
+                      disabled={!service.desktop || busy}
+                      onClick={() =>
+                        void act(
+                          () => invoke("flush_data"),
+                          "已保存到本地数据库",
+                        )
+                      }
+                    >
+                      <HardDrive size={15} />
+                      立即保存
+                    </button>
+                  </Panel>
+                )}
+                {settingsTab === "backup" && (
+                  <Panel title="数据备份" eyebrow="YOUR DATA, YOUR CONTROL">
+                    <p className="body-copy">
+                      JSON
+                      完整备份包含历史记录与尚未保存的内存数据，数据库保存失败时仍可导出；CSV
+                      导出当前所选时段的日总量与键位计数。
+                    </p>
+                    <div className="button-row">
+                      <button
+                        className="secondary-button"
+                        disabled={!report || busy}
+                        onClick={() => setModal("export")}
+                      >
+                        <Download size={15} />
+                        导出备份
+                      </button>
+                      <button
+                        className="secondary-button"
+                        disabled={!service.desktop || busy}
+                        onClick={chooseImport}
+                      >
+                        <Upload size={15} />
+                        导入 JSON
+                      </button>
+                    </div>
+                    <Note>
+                      分钟活动明细保存在
+                      activity.sqlite，仅本机存储，暂不参与原有 MongoDB
+                      同步。恢复前会再次确认覆盖范围。
+                    </Note>
+                  </Panel>
+                )}
+                {settingsTab === "privacy" && (
+                  <Panel
+                    title="隐私边界"
+                    eyebrow="BUILT TO BE PRIVATE"
+                    className="privacy-panel"
                   >
-                    <Download size={15} />
-                    导出备份
-                  </button>
-                  <button
-                    className="secondary-button"
-                    disabled={!service.desktop || busy}
-                    onClick={chooseImport}
-                  >
-                    <Upload size={15} />
-                    导入 JSON
-                  </button>
-                </div>
-                <Note>
-                  分钟活动明细保存在 activity.sqlite，仅本机存储，暂不参与原有
-                  MongoDB 同步。恢复前会再次确认覆盖范围。
-                </Note>
-              </Panel>
-              )}
-              {settingsTab === "privacy" && (
-              <Panel
-                title="隐私边界"
-                eyebrow="BUILT TO BE PRIVATE"
-                className="privacy-panel"
-              >
-                <div className="privacy-summary">
-                  <span className="privacy-summary-icon" aria-hidden="true">
-                    <ShieldCheck size={24} />
-                  </span>
-                  <div>
-                    <h3>统计行为，不记录内容</h3>
-                    <p>只保留输入活动的统计，不读取你的私人内容。</p>
-                  </div>
-                </div>
-                <dl className="privacy-boundaries">
-                  <div className="privacy-allowed">
-                    <dt>
-                      <Check size={16} aria-hidden="true" />
-                      仅记录统计
-                    </dt>
-                    <dd>键名计数、点击次数</dd>
-                    <dd>滚动方向、应用名称</dd>
-                  </div>
-                  <div>
-                    <dt>
-                      <ShieldCheck size={16} aria-hidden="true" />
-                      不记录内容
-                    </dt>
-                    <dd>输入文本、密码</dd>
-                    <dd>窗口标题、剪贴板</dd>
-                  </div>
-                </dl>
-                <Note>
-                  活动明细仅保存在本机。若手动启用
-                  MongoDB，日统计会按你的配置同步。
-                </Note>
-                <div className="privacy-footer">
-                  <p>
-                    关闭窗口仅收起至托盘，继续采集。
-                    <br />
-                    保存并退出才会停止程序。
-                  </p>
-                  <button
-                    className="danger-button"
-                    disabled={!service.desktop}
-                    onClick={() => setModal("quit")}
-                  >
-                    <Power size={15} />
-                    保存并退出
-                  </button>
-                </div>
-              </Panel>
-              )}
-            </div>
+                    <div className="privacy-summary">
+                      <span className="privacy-summary-icon" aria-hidden="true">
+                        <ShieldCheck size={24} />
+                      </span>
+                      <div>
+                        <h3>统计行为，不记录内容</h3>
+                        <p>只保留输入活动的统计，不读取你的私人内容。</p>
+                      </div>
+                    </div>
+                    <dl className="privacy-boundaries">
+                      <div className="privacy-allowed">
+                        <dt>
+                          <Check size={16} aria-hidden="true" />
+                          仅记录统计
+                        </dt>
+                        <dd>键名计数、点击次数</dd>
+                        <dd>滚动方向、应用名称</dd>
+                      </div>
+                      <div>
+                        <dt>
+                          <ShieldCheck size={16} aria-hidden="true" />
+                          不记录内容
+                        </dt>
+                        <dd>输入文本、密码</dd>
+                        <dd>窗口标题、剪贴板</dd>
+                      </div>
+                    </dl>
+                    <Note>
+                      活动明细仅保存在本机。若手动启用
+                      MongoDB，日统计会按你的配置同步。
+                    </Note>
+                    <div className="privacy-footer">
+                      <p>
+                        关闭窗口仅收起至托盘，继续采集。
+                        <br />
+                        保存并退出才会停止程序。
+                      </p>
+                      <button
+                        className="danger-button"
+                        disabled={!service.desktop}
+                        onClick={() => setModal("quit")}
+                      >
+                        <Power size={15} />
+                        保存并退出
+                      </button>
+                    </div>
+                  </Panel>
+                )}
+              </div>
             </>
           ) : loading && !report ? (
             <div className="loading-state">
@@ -1423,7 +1528,10 @@ export default function App() {
                         <span>次输入事件</span>
                         <small>键盘 · 点击 · 滚动</small>
                       </div>
-                      <TrendChart report={report} daily={range.preset !== "day"} />
+                      <TrendChart
+                        report={report}
+                        daily={range.preset !== "day"}
+                      />
                     </Panel>
                     <Panel
                       className="insight-panel"
@@ -1819,62 +1927,171 @@ export default function App() {
               )}
               {page === "foreground" && (
                 <>
+                  {/* 主图卡片：Hindsight 式卡片头（标题 + 时段/占比切换 + 周期导航）+ 图表 + 图例 */}
                   <Panel
-                    className="wide-panel"
-                    title="前台占用时长"
+                    className="wide-panel fg-main-card"
+                    title={fgPreset === "year" ? "年度前台时长" : "前台时长"}
                     eyebrow="FOREGROUND SCREEN TIME"
-                  >
-                    {foreground && foreground.apps.length > 0 ? (
-                      <>
-                        <div className="fg-overview">
-                          <div>
-                            <span>前台总时长</span>
-                            <strong>{duration(foreground.total_seconds)}</strong>
+                    action={
+                      <div className="fg-card-actions">
+                        {fgPreset !== "year" && (
+                          <div className="fg-view-toggle" role="group" aria-label="图表视图">
+                            <button
+                              className={fgView === "bars" ? "selected" : ""}
+                              aria-pressed={fgView === "bars"}
+                              onClick={() => setFgView("bars")}
+                            >
+                              <BarChart3 size={14} /> 时段
+                            </button>
+                            <button
+                              className={fgView === "pie" ? "selected" : ""}
+                              aria-pressed={fgView === "pie"}
+                              onClick={() => setFgView("pie")}
+                            >
+                              <PieChart size={14} /> 占比
+                            </button>
                           </div>
-                          <div>
-                            <span>占用应用</span>
-                            <strong>
-                              {number(foreground.apps.length)}
-                              <small>个</small>
-                            </strong>
-                          </div>
+                        )}
+                        <div className="fg-range-control" role="group" aria-label="前台时长统计维度">
+                          {FG_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              className={fgPreset === preset ? "selected" : ""}
+                              aria-pressed={fgPreset === preset}
+                              onClick={() => {
+                                setFgPreset(preset);
+                                setFgAnchor(today);
+                              }}
+                            >
+                              {fgPresetLabel(preset)}
+                            </button>
+                          ))}
                         </div>
-                        <ForegroundRanking apps={foreground.apps} total={foreground.total_seconds} />
-                        {foreground.categories.length > 0 && (
-                          <div className="fg-category-legend">
+                        <div className="fg-range-nav" role="group" aria-label="周期导航">
+                          <button
+                            aria-label="上一时段"
+                            onClick={() => setFgAnchor((a) => shiftFgAnchor(fgPreset, a, -1))}
+                          >
+                            <ChevronLeft size={14} />
+                          </button>
+                          <button
+                            className="fg-period-pill"
+                            disabled={fgIsCurrent}
+                            title={fgIsCurrent ? undefined : "回到当前时段"}
+                            onClick={() => setFgAnchor(today)}
+                          >
+                            {fgRangeLabel(fgPreset, fgRange.start, fgRange.end)}
+                          </button>
+                          <button
+                            aria-label="下一时段"
+                            disabled={fgIsCurrent}
+                            onClick={() => setFgAnchor((a) => shiftFgAnchor(fgPreset, a, 1))}
+                          >
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    }
+                  >
+                    {foreground && foreground.total_seconds > 0 ? (
+                      <>
+                        {fgPreset === "year" ? (
+                          <YearHeatmap days={foreground.by_date} />
+                        ) : fgView === "pie" ? (
+                          <div className="fg-donut-row">
+                            <CategoryDonut
+                              categories={foreground.categories}
+                              total={foreground.total_seconds}
+                            />
+                            <div className="fg-donut-legend">
+                              <ForegroundCategories
+                                categories={foreground.categories}
+                                total={foreground.total_seconds}
+                              />
+                            </div>
+                          </div>
+                        ) : fgPreset === "day" ? (
+                          <HourStackChart
+                            hours={foreground.by_hour}
+                            total={foreground.total_seconds}
+                          />
+                        ) : (
+                          <DayStackChart
+                            days={foreground.by_date}
+                            start={fgRange.start}
+                            end={fgRange.end}
+                            labelMode={fgPreset === "week" ? "weekday" : "date"}
+                          />
+                        )}
+                        {fgPreset !== "year" && fgView === "bars" && (
+                          <div className="fg-legend" aria-label="分类图例">
                             {foreground.categories.map((cat) => (
                               <span key={cat.category}>
                                 <i style={{ background: fgColor(cat.category) }} />
                                 {fgLabel(cat.category)}
-                                <b>{duration(cat.seconds)}</b>
                               </span>
                             ))}
                           </div>
                         )}
-                        <div className="fg-chart-wrap">
-                          <div className="fg-chart-title">24 小时前台时长（按类别堆叠）</div>
-                          <HourStackChart hours={foreground.by_hour} total={foreground.total_seconds} />
-                        </div>
                       </>
                     ) : (
                       <Empty text="暂无前台占用记录（采集器启动后每 5 秒采样一次）" />
                     )}
-                    <Note>
-                      前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3
-                      分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。
-                    </Note>
                   </Panel>
-                  <Panel title="时段分布" eyebrow="ACTIVITY HEATMAP">
-                    {foreground && foreground.by_date.length > 0 ? (
-                      <YearHeatmap days={foreground.by_date} />
-                    ) : (
-                      <Empty text="暂无热力数据" />
-                    )}
-                    <Note>按当前所选时段着色，颜色越深表示该日前台时长越长。</Note>
-                  </Panel>
+
+                  {/* 总览小卡：总时长 / 应用数 / 天数 */}
+                  <div className="fg-overview-cards">
+                    <div className="fg-overview-card">
+                      <span>前台总时长</span>
+                      <strong>{duration(foreground?.total_seconds ?? 0)}</strong>
+                    </div>
+                    <div className="fg-overview-card">
+                      <span>占用应用</span>
+                      <strong>
+                        {number(foreground?.apps.length ?? 0)}
+                        <small>个</small>
+                      </strong>
+                    </div>
+                    <div className="fg-overview-card">
+                      <span>覆盖天数</span>
+                      <strong>
+                        {number(foreground?.by_date.length ?? 0)}
+                        <small>天</small>
+                      </strong>
+                    </div>
+                  </div>
+
+                  {/* 双列排行卡片：最常用应用 | 最常用分类 */}
+                  <div className="fg-ranking-grid">
+                    <Panel title="最常占用应用" eyebrow="TOP APPLICATIONS">
+                      {foreground && foreground.apps.length > 0 ? (
+                        <ForegroundRanking
+                          apps={foreground.apps}
+                          total={foreground.total_seconds}
+                          icons={fgIcons}
+                        />
+                      ) : (
+                        <Empty text="暂无应用记录" />
+                      )}
+                    </Panel>
+                    <Panel title="最常占用分类" eyebrow="TOP CATEGORIES">
+                      {foreground && foreground.categories.length > 0 ? (
+                        <ForegroundCategories
+                          categories={foreground.categories}
+                          total={foreground.total_seconds}
+                        />
+                      ) : (
+                        <Empty text="暂无分类记录" />
+                      )}
+                    </Panel>
+                  </div>
+
+                  <Note>
+                    前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3
+                    分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。
+                  </Note>
                 </>
-              )}
-              {page === "sessions" && (
+              )}              {page === "sessions" && (
                 <>
                   <div className="session-overview">
                     <div>

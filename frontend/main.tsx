@@ -8,7 +8,9 @@ import { isTauri } from "@tauri-apps/api/core";
 // Set transparent host styling before the first WebView paint.
 if (location.hash === "#panel") {
   document.documentElement.classList.add("panel-window");
-  document.documentElement.dataset.panelRuntime = isTauri() ? "tauri" : "browser";
+  document.documentElement.dataset.panelRuntime = isTauri()
+    ? "tauri"
+    : "browser";
 }
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

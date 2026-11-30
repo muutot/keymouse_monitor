@@ -43,7 +43,9 @@ describe("悬浮窗口固定顶部栏", () => {
     expect(panel.children.filter(ts.isJsxElement)).toEqual([header, scroll]);
     expect(findElements(scroll, "floating-top-row")).toHaveLength(0);
     const headerSource = header.getText(syntax);
-    expect(headerSource).toContain('className="floating-top-row" data-window-drag-blank');
+    expect(headerSource).toContain(
+      'className="floating-top-row" data-window-drag-blank',
+    );
     expect(headerSource).not.toContain("drag-handle");
     expect(headerSource).toContain("floating-live-state");
     expect(headerSource).toContain('aria-label="打开完整工作台"');

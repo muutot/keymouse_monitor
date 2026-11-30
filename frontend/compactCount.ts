@@ -13,7 +13,9 @@ function formatCompact(count: number, significant: number): string {
     Math.floor(Math.log10(compactMagnitude) / 3),
     units.length - 1,
   );
-  const value = Number((compactMagnitude / 1000 ** unit).toPrecision(significant));
+  const value = Number(
+    (compactMagnitude / 1000 ** unit).toPrecision(significant),
+  );
   return (rounded < 0 ? "-" : "") + String(value) + units[unit];
 }
 
