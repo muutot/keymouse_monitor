@@ -186,11 +186,21 @@ impl SqliteBackend {
     /// old column is redundant; leaving it `NOT NULL` would make every
     /// wide-table INSERT (live stats and JSON import) fail.
     fn drop_legacy_data_column(&self) {
-        let has_data = self
-            .table_columns()
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case("data"));
+        let columns = self.table_columns();
+        let has_data = columns.iter().any(|c| c.eq_ignore_ascii_case("data"));
         if !has_data {
+            return;
+        }
+        // Only drop the legacy blob when wide columns already exist. If the
+        // table has ONLY `data` (an old long-format DB), dropping it would
+        // irreversibly destroy all of the user's history. Keep it intact and
+        // warn that the data must be migrated through JSON import instead.
+        let has_wide = columns.iter().any(|c| is_data_column(c));
+        if !has_wide {
+            twarn!(
+                "sqlite",
+                "检测到旧版长格式数据库（含 data 列，无宽表列）；未删除任何数据。请通过 JSON 导入迁移后再使用新版。"
+            );
             return;
         }
         let sql = format!("ALTER TABLE {} DROP COLUMN data", self.table_name);
@@ -1237,6 +1247,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_data_column_is_preserved_when_no_wide_columns_exist() {
+        let dir = std::env::temp_dir().join(format!("km-legacy-col-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("legacy.sqlite");
+        // Simulate an old long-format DB: date + data blob, no c*/m* columns.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE daily_stats (date TEXT PRIMARY KEY, data TEXT NOT NULL); \
+             INSERT INTO daily_stats VALUES ('2024-01-01', 'legacy-blob-data');",
+        )
+        .unwrap();
+        drop(conn);
+        // Opening with the new backend must NOT drop the only data column.
+        let _backend = SqliteBackend::new(&test_cfg(path.to_str().unwrap()));
+        let conn = Connection::open(&path).unwrap();
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(daily_stats)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert!(cols.iter().any(|c| c.eq_ignore_ascii_case("data")), "legacy data column must be preserved");
+        let blob: String = conn
+            .query_row("SELECT data FROM daily_stats WHERE date='2024-01-01'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(blob, "legacy-blob-data", "legacy history must remain intact");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn wide_roundtrip() {
         let cfg = test_cfg(":memory:");
