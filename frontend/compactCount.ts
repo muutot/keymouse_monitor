@@ -32,8 +32,16 @@ export function compactCount(count: number, maxChars = Infinity): string {
   return formatCompact(count, 1);
 }
 
-/** Key faces only fit four characters next to their label; degrade precision
- * there instead of clipping, while tooltips keep the exact count. */
-export function keyCapCount(count: number): string {
-  return compactCount(count, 4);
+/** Heatmap key faces: spend a fixed significant-digit budget (at most four)
+ * with the integer part served first and decimals using whatever remains —
+ * 12305 → 12.31K, 1234567 → 1.235M, 123456 → 123.5K. Exact values stay in
+ * the tooltip. `digits` is clamped to 1–4. */
+export function keyCapCount(count: number, digits = 4): string {
+  if (!Number.isFinite(count)) return "—";
+  const significant = Math.min(4, Math.max(1, Math.floor(digits)));
+  return formatCompact(count, significant);
 }
+
+/** The floating panel scales its keyboard down, so its key faces only hold
+ * about four characters. Keep that surface at two significant digits. */
+export const floatingKeyCapCount = (count: number) => keyCapCount(count, 2);

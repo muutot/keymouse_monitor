@@ -57,6 +57,7 @@ import {
   readFrostedStrength,
 } from "./appearance";
 import FloatingOverview from "./FloatingOverview";
+import { keyCapCount } from "./compactCount";
 import WindowDragRegion from "./WindowDragRegion";
 import { createStatsRefresh } from "./statsRefresh";
 import {
@@ -1387,6 +1388,7 @@ export default function App() {
                         mainOnly
                         hideFunctionRow
                         showMouseButtons
+                        formatCount={keyCapCount}
                       />
                     </Panel>
                     <Panel
@@ -1561,6 +1563,7 @@ export default function App() {
                       liveStart={report.start}
                       liveEnd={report.end}
                       animateInput={keyAnimation && !still}
+                      formatCount={keyCapCount}
                     />
                   </Panel>
                   <div className="analytics-grid">

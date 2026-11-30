@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { compactCount, keyCapCount } from "./compactCount";
+import {
+  compactCount,
+  floatingKeyCapCount,
+  keyCapCount,
+} from "./compactCount";
 import { KeyboardMap } from "./components";
 
 describe("悬浮键位计数缩写", () => {
@@ -63,15 +67,33 @@ describe("悬浮键位计数缩写", () => {
     expect(compactCount(NaN)).toBe("—");
     expect(compactCount(Infinity)).toBe("—");
   });
-  it("键面缩写最多四个字符，逐级降低精度而不是截断", () => {
-    expect(keyCapCount(1010)).toBe("1K");
-    expect(keyCapCount(1099)).toBe("1.1K");
-    expect(keyCapCount(12345)).toBe("12K");
-    expect(keyCapCount(1234000)).toBe("1.2M");
-    expect(keyCapCount(12345000)).toBe("12M");
-    expect(keyCapCount(999500)).toBe("1M");
+  it("键面默认四位有效数字，整数优先、小数补足", () => {
+    expect(keyCapCount(12305)).toBe("12.31K");
+    expect(keyCapCount(1234567)).toBe("1.235M");
+    expect(keyCapCount(123456)).toBe("123.5K");
+    expect(keyCapCount(999)).toBe("999");
+    expect(keyCapCount(1000)).toBe("1K");
+    expect(keyCapCount(999500)).toBe("999.5K");
+    expect(keyCapCount(NaN)).toBe("—");
+  });
+  it("keyCapCount 支持 1–4 位有效数字，整数位优先", () => {
+    expect(keyCapCount(12345, 2)).toBe("12K");
+    expect(keyCapCount(12345, 3)).toBe("12.3K");
+    expect(keyCapCount(12345, 4)).toBe("12.35K");
+    expect(keyCapCount(12345, 0)).toBe("10K"); // clamped to 1 digit
+    expect(keyCapCount(12345, 9)).toBe("12.35K"); // clamped to 4
+    // 整数位占满预算时不再显示小数（如 1234K、123456M）
+    expect(keyCapCount(1234000, 4)).toBe("1.234M");
+    expect(keyCapCount(1234000, 2)).toBe("1.2M");
+  });
+  it("悬浮面板用两位有效数字，保持四字符键面", () => {
+    expect(floatingKeyCapCount(1010)).toBe("1K");
+    expect(floatingKeyCapCount(1099)).toBe("1.1K");
+    expect(floatingKeyCapCount(12345)).toBe("12K");
+    expect(floatingKeyCapCount(1234000)).toBe("1.2M");
+    expect(floatingKeyCapCount(12345000)).toBe("12M");
     for (const n of [0, 999, 1010, 12345, 999499, 1234000, 12345000]) {
-      expect(keyCapCount(n).length).toBeLessThanOrEqual(4);
+      expect(floatingKeyCapCount(n).length).toBeLessThanOrEqual(4);
     }
   });
   it("只有显式开启的悬浮键盘缩写，完整提示仍保留真实数值", () => {
