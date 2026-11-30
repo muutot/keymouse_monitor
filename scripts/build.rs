@@ -41,7 +41,15 @@ END
         let rc_dir = std::path::Path::new("static/icon");
         let _ = std::fs::create_dir_all(rc_dir);
         let rc_path = rc_dir.join("app.rc");
-        let _ = std::fs::write(&rc_path, rc);
+        // tauri dev watches the project root. An unconditional write bumps app.rc's
+        // mtime on every build even when the content is identical, which makes the
+        // watcher fire "Rebuilding application..." forever. Only write on change.
+        let changed = std::fs::read_to_string(&rc_path)
+            .map(|old| old != rc)
+            .unwrap_or(true);
+        if changed {
+            let _ = std::fs::write(&rc_path, rc);
+        }
         embed_resource::compile(&rc_path, embed_resource::NONE);
     }
 }
