@@ -104,3 +104,16 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
   if (!desktop) return false;
   return invoke<boolean>("set_autostart", { enabled });
 }
+export type PanelPlacement = { remember: boolean; hasSaved: boolean };
+export async function getPanelPlacement(): Promise<PanelPlacement> {
+  if (!desktop) return { remember: false, hasSaved: false };
+  return invoke<PanelPlacement>("get_panel_placement");
+}
+export async function setPanelRemember(enabled: boolean): Promise<void> {
+  if (!desktop) return;
+  return invoke("set_panel_remember", { enabled });
+}
+export async function resetPanelPlacement(): Promise<void> {
+  if (!desktop) return;
+  return invoke("reset_panel_placement");
+}

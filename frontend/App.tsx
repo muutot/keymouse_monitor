@@ -288,6 +288,9 @@ export default function App() {
   );
   const [autostart, setAutostart] = useState(false);
   const [autostartReady, setAutostartReady] = useState(false);
+  const [panelRemember, setPanelRemember] = useState(false);
+  const [panelHasSaved, setPanelHasSaved] = useState(false);
+  const [panelReady, setPanelReady] = useState(false);
   useEffect(() => {
     if (!service.desktop) return;
     let cancelled = false;
@@ -305,6 +308,22 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let cancelled = false;
+    service
+      .getPanelPlacement()
+      .then((p) => {
+        if (!cancelled) {
+          setPanelRemember(p.remember);
+          setPanelHasSaved(p.hasSaved);
+          setPanelReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPanelReady(true);
+      });
   }, []);
   useEffect(() => {
     localStorage.setItem("keymouse-key-animation", String(keyAnimation));
@@ -1121,6 +1140,50 @@ export default function App() {
                     aria-label="减少动态效果"
                     aria-checked={still}
                     onClick={() => setStill(!still)}
+                  >
+                    <i />
+                  </button>
+                </div>
+                <div className="setting-row">
+                  <div>
+                    <b>悬浮面板记住位置与大小</b>
+                    <p>
+                      开启后保留上次拖动的位置和窗口尺寸；关闭则每次打开都固定在主窗口右侧。
+                    </p>
+                    {panelRemember && panelHasSaved && (
+                      <button
+                        className="secondary-button"
+                        style={{ marginTop: 8, padding: "4px 10px" }}
+                        disabled={!panelReady}
+                        onClick={() =>
+                          void act(
+                            async () => {
+                              await service.resetPanelPlacement();
+                              setPanelHasSaved(false);
+                            },
+                            "已重置悬浮面板位置，下次打开回到主窗口右侧",
+                          )
+                        }
+                      >
+                        重置保存的位置
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    className={"switch " + (panelRemember ? "on" : "")}
+                    role="switch"
+                    aria-label="悬浮面板记住位置与大小"
+                    aria-checked={panelRemember}
+                    disabled={!service.desktop || !panelReady}
+                    onClick={() =>
+                      void act(async () => {
+                        const next = !panelRemember;
+                        await service.setPanelRemember(next);
+                        setPanelRemember(next);
+                        if (!next) setPanelHasSaved(false);
+                        return true;
+                      }, panelRemember ? "已改为每次固定位置" : "已开启记住上次位置")
+                    }
                   >
                     <i />
                   </button>

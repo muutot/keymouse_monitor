@@ -66,6 +66,68 @@ struct DesktopState(Arc<Runtime>, bool, bool, AtomicBool);
 struct MainPlacement(
     std::sync::Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>, bool)>>,
 );
+
+/// Persisted placement of the floating overview panel. Stored as JSON beside
+/// the other portable data (db/ next to the executable) so it survives restart
+/// and follows the portable layout. `remember` = false (default) keeps the
+/// existing behaviour: every open docks the panel to the main window's right.
+#[derive(Debug, Clone, Default)]
+struct PanelPlacement {
+    remember: bool,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+impl PanelPlacement {
+    fn to_value(&self) -> Value {
+        serde_json::json!({
+            "remember": self.remember,
+            "x": self.x,
+            "y": self.y,
+            "width": self.width,
+            "height": self.height,
+        })
+    }
+    fn from_value(v: &Value) -> Self {
+        Self {
+            remember: v.get("remember").and_then(Value::as_bool).unwrap_or(false),
+            x: v.get("x").and_then(Value::as_i64).map(|n| n as i32),
+            y: v.get("y").and_then(Value::as_i64).map(|n| n as i32),
+            width: v.get("width").and_then(Value::as_u64).map(|n| n as u32),
+            height: v.get("height").and_then(Value::as_u64).map(|n| n as u32),
+        }
+    }
+}
+struct PanelPlacementState {
+    file: std::path::PathBuf,
+    value: std::sync::Mutex<PanelPlacement>,
+}
+impl PanelPlacementState {
+    fn load(file: std::path::PathBuf) -> Self {
+        let value = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|v| PanelPlacement::from_value(&v))
+            .unwrap_or_default();
+        Self {
+            file,
+            value: std::sync::Mutex::new(value),
+        }
+    }
+    fn get(&self) -> PanelPlacement {
+        self.value.lock().unwrap().clone()
+    }
+    fn save(&self, value: PanelPlacement) -> Result<(), String> {
+        if let Some(parent) = self.file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let text = serde_json::to_string_pretty(&value.to_value()).map_err(|e| e.to_string())?;
+        std::fs::write(&self.file, text).map_err(|e| e.to_string())?;
+        *self.value.lock().unwrap() = value;
+        Ok(())
+    }
+}
 #[tauri::command]
 async fn set_input_feedback(
     window: tauri::WebviewWindow,
@@ -169,6 +231,42 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
     startup::set_autostart(enabled)?;
     // Read back so the switch reflects the registry, not just the request.
     startup::autostart_enabled()
+}
+/// Floating panel placement preferences. The frontend only needs `remember`
+/// plus whether a saved geometry exists (for the reset button's disabled state).
+#[tauri::command]
+fn get_panel_placement(state: tauri::State<'_, PanelPlacementState>) -> Result<Value, String> {
+    let p = state.get();
+    Ok(serde_json::json!({
+        "remember": p.remember,
+        "hasSaved": p.x.is_some() && p.y.is_some() && p.width.is_some() && p.height.is_some(),
+    }))
+}
+#[tauri::command]
+fn set_panel_remember(
+    enabled: bool,
+    state: tauri::State<'_, PanelPlacementState>,
+) -> Result<(), String> {
+    let mut value = state.get();
+    value.remember = enabled;
+    // Turning "remember" off discards the stored geometry so the next open
+    // docks to the main window again, not to a stale remembered spot.
+    if !enabled {
+        value.x = None;
+        value.y = None;
+        value.width = None;
+        value.height = None;
+    }
+    state.save(value)
+}
+#[tauri::command]
+fn reset_panel_placement(state: tauri::State<'_, PanelPlacementState>) -> Result<(), String> {
+    let mut value = state.get();
+    value.x = None;
+    value.y = None;
+    value.width = None;
+    value.height = None;
+    state.save(value)
 }
 #[tauri::command]
 async fn open_overview_panel(state: tauri::State<'_, DesktopActions>) -> Result<(), String> {
@@ -310,6 +408,20 @@ fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
         ) {
             *app.state::<MainPlacement>().0.lock().unwrap() = Some((position, size, maximized));
         }
+    } else if label == "overview-panel" {
+        let placement = app.state::<PanelPlacementState>().get();
+        if placement.remember {
+            if let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) {
+                let mut value = placement;
+                value.x = Some(position.x);
+                value.y = Some(position.y);
+                value.width = Some(size.width);
+                value.height = Some(size.height);
+                if let Err(error) = app.state::<PanelPlacementState>().save(value) {
+                    eprintln!("Failed to persist overview panel placement: {error}");
+                }
+            }
+        }
     }
     app.state::<ui_events::UiEvents>().remove(label);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -397,7 +509,27 @@ fn show_overview_panel(app: &tauri::AppHandle) -> Result<(), String> {
     .shadow(false)
     .focused(true);
 
-    if let Some(main) = app.get_webview_window("main") {
+    let placement = app.state::<PanelPlacementState>().get();
+    let remembered = placement.remember
+        && placement.x.is_some()
+        && placement.y.is_some()
+        && placement.width.is_some()
+        && placement.height.is_some();
+    if remembered {
+        // Stored geometry is in physical pixels (outer_position/inner_size);
+        // WebviewWindowBuilder::position/inner_size take logical pixels, so
+        // convert back with the app's scale factor.
+        let scale = app
+            .get_webview_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        let rx = placement.x.unwrap() as f64 / scale;
+        let ry = placement.y.unwrap() as f64 / scale;
+        builder = builder.position(rx, ry).inner_size(
+            placement.width.unwrap() as f64 / scale,
+            placement.height.unwrap() as f64 / scale,
+        );
+    } else if let Some(main) = app.get_webview_window("main") {
         if let (Ok(position), Ok(size), Ok(scale)) = (
             main.outer_position(),
             main.outer_size(),
@@ -506,6 +638,9 @@ fn main() {
             quit_app,
             get_autostart,
             set_autostart,
+            get_panel_placement,
+            set_panel_remember,
+            reset_panel_placement,
             open_overview_panel,
             hide_overview_panel,
             show_main_window,
@@ -547,6 +682,7 @@ fn main() {
                 }
                 d.paused = true;
             }
+            let panel_placement_file = rt.data_dir.join("panel-placement.json");
             app.manage(DesktopState(
                 rt,
                 smoke && !interactive,
@@ -554,6 +690,7 @@ fn main() {
                 AtomicBool::new(false),
             ));
             app.manage(MainPlacement::default());
+            app.manage(PanelPlacementState::load(panel_placement_file));
             app.manage(ui_events::UiEvents::default());
             app.manage(DesktopActions::start(app.handle().clone()));
 
@@ -665,4 +802,38 @@ fn main() {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod panel_placement_tests {
+    use super::*;
+
+    #[test]
+    fn placement_value_round_trips_all_fields() {
+        let original = PanelPlacement {
+            remember: true,
+            x: Some(123),
+            y: Some(-40),
+            width: Some(480),
+            height: Some(640),
+        };
+        let value = original.to_value();
+        let restored = PanelPlacement::from_value(&value);
+        assert!(restored.remember);
+        assert_eq!(restored.x, Some(123));
+        assert_eq!(restored.y, Some(-40));
+        assert_eq!(restored.width, Some(480));
+        assert_eq!(restored.height, Some(640));
+    }
+
+    #[test]
+    fn missing_and_bad_fields_fall_back_to_defaults() {
+        let value = serde_json::json!({ "remember": true, "x": "bad" });
+        let restored = PanelPlacement::from_value(&value);
+        assert!(restored.remember);
+        assert_eq!(restored.x, None);
+        assert_eq!(restored.y, None);
+        assert_eq!(restored.width, None);
+        assert_eq!(restored.height, None);
+    }
 }
