@@ -49,7 +49,6 @@ import {
   type RangePreset,
 } from "./lib";
 import * as service from "./service";
-import GlassOptics from "./glass";
 import {
   blurOptics,
   frostedOptics,
@@ -224,7 +223,6 @@ export default function App() {
   const panelMode =
     window.location.hash === "#panel" ||
     new URLSearchParams(window.location.search).get("panel") === "1";
-  const glassRef = useRef<HTMLDivElement>(null);
   const [today, setToday] = useState(() => dateKey(new Date()));
   // Roll the date over at local midnight even while the window is idle, so a
   // long-running session doesn't keep querying/saving under yesterday's date.
@@ -333,6 +331,20 @@ export default function App() {
       if (event.key === "keymouse-key-animation")
         setKeyAnimation(event.newValue !== "false");
       if (event.key === "keymouse-still") setStill(event.newValue === "true");
+      // Appearance preferences: another window (main ↔ floating panel)
+      // wrote a new value. Re-parse through the same readers used on mount
+      // so migration and clamping stay consistent. `event.newValue === null`
+      // means the other window cleared the key; fall back to defaults.
+      if (event.key === "keymouse-theme-v3")
+        setTheme(event.newValue ?? "dark");
+      if (event.key === "keymouse-glass") {
+        const saved = event.newValue === null ? null : Number(event.newValue);
+        setGlass(saved !== null && Number.isFinite(saved) ? Math.min(90, Math.max(0, saved)) : 70);
+      }
+      if (event.key === "keymouse-blur-strength")
+        setBlur(readBlurStrength(event.newValue === null ? localStorage : { getItem: () => event.newValue }));
+      if (event.key === "keymouse-frosted-strength")
+        setFrosted(readFrostedStrength(event.newValue === null ? localStorage : { getItem: () => event.newValue }));
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -720,6 +732,18 @@ export default function App() {
       loadedSessionSeconds,
     };
   }, [current]);
+  // One shared search filter for the apps page: the ranking, its empty state,
+  // the composition chart, and the intensity chart all show the same subset,
+  // so the predicate lives here instead of being repeated four times.
+  const visibleApps = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    if (!needle) return insightApps;
+    return insightApps.filter(
+      (app) =>
+        appName(app.app).toLowerCase().includes(needle) ||
+        app.app.toLowerCase().includes(needle),
+    );
+  }, [insightApps, search]);
   if (panelMode)
     return (
       <FloatingOverview
@@ -836,7 +860,7 @@ export default function App() {
                       ? "采集已暂停"
                       : "采集运行中"}
             </span>
-            <div className="main-window-controls" aria-label="窗口控制">
+            <div className="main-window-controls" role="group" aria-label="窗口控制">
               <button
                 className="main-window-control"
                 aria-label="最小化"
@@ -966,7 +990,7 @@ export default function App() {
           )}
           {page !== "settings" && (
             <div className="range-bar">
-              <div ref={glassRef} className="range-control liquid">
+              <div className="range-control">
                 {RANGE_PRESETS.map((preset) => (
                   <button
                     key={preset}
@@ -1754,16 +1778,7 @@ export default function App() {
                     }
                   >
                     <div className="app-ranking">
-                      {insightApps
-                        .filter(
-                          (app) =>
-                            appName(app.app)
-                              .toLowerCase()
-                              .includes(search.toLowerCase()) ||
-                            app.app
-                              .toLowerCase()
-                              .includes(search.toLowerCase()),
-                        )
+                      {visibleApps
                         .sort((a, b) => {
                           if (sort === "active")
                             return b.active_seconds - a.active_seconds;
@@ -1810,43 +1825,17 @@ export default function App() {
                           </article>
                         ))}
                     </div>
-                    {!insightApps.filter(
-                      (app) =>
-                        appName(app.app)
-                          .toLowerCase()
-                          .includes(search.toLowerCase()) ||
-                        app.app.toLowerCase().includes(search.toLowerCase()),
-                    ).length && <Empty text="没有匹配的应用记录" />}
+                    {!visibleApps.length && <Empty text="没有匹配的应用记录" />}
                     <Note>
                       应用名称取自前台进程，不记录窗口标题。输入强度按应用内输入的活跃秒计算；活跃时长不等于应用运行时长。
                     </Note>
                   </Panel>
                   <div className="analytics-grid app-analysis-grid">
                     <Panel title="应用输入构成" eyebrow="INPUT FINGERPRINTS">
-                      <AppComposition
-                        apps={insightApps.filter(
-                          (app) =>
-                            appName(app.app)
-                              .toLowerCase()
-                              .includes(search.toLowerCase()) ||
-                            app.app
-                              .toLowerCase()
-                              .includes(search.toLowerCase()),
-                        )}
-                      />
+                      <AppComposition apps={visibleApps} />
                     </Panel>
                     <Panel title="活跃投入与输入强度" eyebrow="TIME VS. VOLUME">
-                      <AppIntensity
-                        apps={insightApps.filter(
-                          (app) =>
-                            appName(app.app)
-                              .toLowerCase()
-                              .includes(search.toLowerCase()) ||
-                            app.app
-                              .toLowerCase()
-                              .includes(search.toLowerCase()),
-                        )}
-                      />
+                      <AppIntensity apps={visibleApps} />
                     </Panel>
                   </div>
                 </>
