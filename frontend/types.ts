@@ -103,4 +103,10 @@ export type Status = {
   save_interval_secs: number;
 };
 export type Page =
-  "overview" | "analytics" | "keyboard" | "apps" | "sessions" | "settings";
+  | "overview"
+  | "analytics"
+  | "keyboard"
+  | "apps"
+  | "foreground"
+  | "sessions"
+  | "settings";

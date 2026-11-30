@@ -172,6 +172,7 @@ const navigation = [
   },
   { id: "keyboard", label: "键鼠热力", en: "Input map", icon: Keyboard },
   { id: "apps", label: "应用洞察", en: "Applications", icon: Layers },
+  { id: "foreground", label: "前台时长", en: "Screen time", icon: Activity },
   { id: "sessions", label: "活动会话", en: "Sessions", icon: Clock3 },
 ] as const;
 function Dialog({
@@ -959,7 +960,9 @@ export default function App() {
                       ? "查看完整键位、数字小键盘、功能区和鼠标热力分布。"
                       : page === "apps"
                         ? "哪些应用承载了你的输入？用真实活动看清工作分布。"
-                        : page === "sessions"
+                        : page === "foreground"
+                          ? "应用处于前台的时间——不要求输入，看完就读懂你的屏幕时间。"
+                          : page === "sessions"
                           ? "以输入活动划分会话，回看一天中的连续工作片段。"
                           : "把工作台调整成你喜欢的样子。"}
               </p>
@@ -1885,6 +1888,10 @@ export default function App() {
                       <AppIntensity apps={visibleApps} />
                     </Panel>
                   </div>
+                </>
+              )}
+              {page === "foreground" && (
+                <>
                   <Panel
                     className="wide-panel"
                     title="前台占用时长"
@@ -1992,7 +1999,7 @@ export default function App() {
                     )}
                     <Note>
                       前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3
-                      分钟或系统睡眠不计入。与上方「输入活跃」是两种口径，互不混用。仅记录进程名，不读取窗口标题。
+                      分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。
                     </Note>
                   </Panel>
                 </>
