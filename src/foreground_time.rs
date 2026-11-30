@@ -900,4 +900,50 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.seconds == 10));
     }
+
+    /// Hardware-cost benchmark on a throwaway temp DB (never the user's data).
+    /// Run: cargo test -p keymouse-monitor --lib hw_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn hw_cost() {
+        use std::time::Instant;
+        let dir = std::env::temp_dir().join(format!("keymouse-hw-audit-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("foreground.sqlite");
+        let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+        let sampler = Sampler::new(&path, monitor).unwrap();
+
+        // 1) focus switch: seal old + insert new (the heaviest per-event path)
+        let n = 2000;
+        let t = Instant::now();
+        for i in 0..n {
+            sampler
+                .on_focus_change(Arc::from(if i % 2 == 0 { "code.exe" } else { "chrome.exe" }), 0, 1_700_000_000 + i as i64 * 30)
+                .unwrap();
+        }
+        let focus_us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        sampler.finish().unwrap();
+
+        // 2) pure tick (Continue path: no DB write) — 30 days of 5s ticks
+        let t = Instant::now();
+        for i in 0..(30 * 24 * 720 / 5) {
+            sampler.tick(Some("code.exe"), 0, 1_700_000_000 + i as i64 * 5).unwrap();
+        }
+        let tick_us = t.elapsed().as_secs_f64() * 1e6 / (30 * 24 * 720 / 5) as f64;
+
+        // 3) report query over the accumulated rows
+        let t = Instant::now();
+        let _ = sampler.report("0001-01-01", "9999-12-31").unwrap();
+        let report_ms = t.elapsed().as_secs_f64() * 1e3;
+
+        drop(sampler);
+        let wal = dir.join("foreground.sqlite-wal");
+        let main = dir.join("foreground.sqlite");
+        let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        println!(
+            "HW_COST focus_switch={:.1}us/op tick_continue={:.3}us/op report={:.2}ms rows={} db={}B wal={}B",
+            focus_us, tick_us, report_ms, n, size(&main), size(&wal)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
