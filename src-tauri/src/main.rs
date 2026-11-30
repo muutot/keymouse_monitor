@@ -401,12 +401,20 @@ fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
         return Ok(());
     };
     if label == "main" {
-        if let (Ok(position), Ok(size), Ok(maximized)) = (
-            window.outer_position(),
-            window.inner_size(),
-            window.is_maximized(),
-        ) {
-            *app.state::<MainPlacement>().0.lock().unwrap() = Some((position, size, maximized));
+        // A minimized window reports an off-screen restore position
+        // (-32000,-32000 on Windows); persisting it would make the next
+        // show() open the window outside every monitor. Keep the previous
+        // placement instead of memorizing the minimized one.
+        let minimized = window.is_minimized().unwrap_or(false);
+        if !minimized {
+            if let (Ok(position), Ok(size), Ok(maximized)) = (
+                window.outer_position(),
+                window.inner_size(),
+                window.is_maximized(),
+            ) {
+                *app.state::<MainPlacement>().0.lock().unwrap() =
+                    Some((position, size, maximized));
+            }
         }
     } else if label == "overview-panel" {
         let placement = app.state::<PanelPlacementState>().get();
@@ -466,6 +474,10 @@ fn show(app: &tauri::AppHandle) -> Result<(), String> {
             .build()
             .map_err(|e| e.to_string())?;
         if let Some((position, size, maximized)) = *app.state::<MainPlacement>().0.lock().unwrap() {
+            // Pull the remembered position back inside a connected monitor:
+            // the display it was saved on may have been disconnected or the
+            // geometry may predate the minimized-capture guard above.
+            let position = clamp_to_some_monitor(position, &window);
             let _ = window.set_position(position);
             let _ = window.set_size(size);
             if maximized {
@@ -558,6 +570,40 @@ fn show_overview_panel(app: &tauri::AppHandle) -> Result<(), String> {
     window.set_focus().map_err(|e| e.to_string())?;
     Ok(())
 }
+/// Clamp a physical-pixel window position into the bounds of a connected
+/// monitor (nearest by center distance). Falls back to the input unchanged
+/// when no monitor reports usable bounds.
+fn clamp_to_some_monitor(
+    position: tauri::PhysicalPosition<i32>,
+    window: &tauri::WebviewWindow,
+) -> tauri::PhysicalPosition<i32> {
+    let monitors = match window.available_monitors() {
+        Ok(list) if !list.is_empty() => list,
+        _ => return position,
+    };
+    let chosen = monitors
+        .iter()
+        .min_by_key(|m| {
+            let mp = m.position();
+            let ms = m.size();
+            let cx = mp.x + ms.width as i32 / 2;
+            let cy = mp.y + ms.height as i32 / 2;
+            let dx = cx - position.x;
+            let dy = cy - position.y;
+            dx * dx + dy * dy
+        })
+        .expect("non-empty monitor list");
+    let mp = chosen.position();
+    let ms = chosen.size();
+    // Keep at least the title-bar area visible: allow up to (width - 80, height - 40).
+    let max_x = mp.x + ms.width as i32 - 80;
+    let max_y = mp.y + ms.height as i32 - 40;
+    tauri::PhysicalPosition::new(
+        position.x.clamp(mp.x, max_x),
+        position.y.clamp(mp.y, max_y),
+    )
+}
+
 fn main() {
     // Diagnostics reads only process permissions; no windows, input listeners,
     // single-instance IPC, or database writes are started.

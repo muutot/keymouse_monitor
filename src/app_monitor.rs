@@ -85,7 +85,21 @@ impl AppMonitor {
                 // synchronously as messages are retrieved, so a bare pump loop
                 // is all we need (no Translate/Dispatch required).
                 let mut msg: MSG = std::mem::zeroed();
-                while GetMessageA(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                // GetMessageA returns -1 on error: exiting the loop would
+                // unregister the hook and freeze app attribution at its last
+                // value without any log line.
+                loop {
+                    let ret = GetMessageA(&mut msg, std::ptr::null_mut(), 0, 0);
+                    if ret <= 0 {
+                        if ret == -1 {
+                            terror!(
+                                "app_monitor",
+                                "Message loop failed (os error {}); foreground tracking is frozen.",
+                                std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+                            );
+                        }
+                        break;
+                    }
                     // hook subsystem invokes `foreground_callback` here.
                 }
                 let _ = UnhookWinEvent(hook);
