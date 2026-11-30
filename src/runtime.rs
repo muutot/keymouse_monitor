@@ -284,11 +284,39 @@ impl Runtime {
         analytics::validate_range(start, end)?;
         let rows = self.foreground.report(start, end)?;
         let total: u64 = rows.iter().map(|r| r.seconds).sum();
-        let serialized: Vec<Value> = rows
+        let apps: Vec<Value> = rows
             .iter()
-            .map(|r| json!({"app": r.app, "seconds": r.seconds}))
+            .map(|r| {
+                json!({
+                    "app": r.app,
+                    "seconds": r.seconds,
+                    "category": crate::foreground_time::categorize(&r.app).as_str(),
+                })
+            })
             .collect();
-        Ok(json!({"start": start, "end": end, "total_seconds": total, "apps": serialized}))
+        let categories: Vec<Value> = self
+            .foreground
+            .report_by_category(start, end)?
+            .iter()
+            .map(|r| json!({"category": r.category, "seconds": r.seconds}))
+            .collect();
+        let by_date: Vec<Value> = self
+            .foreground
+            .report_by_date(start, end)?
+            .iter()
+            .map(|d| {
+                json!({
+                    "date": d.date,
+                    "categories": d.categories.iter().map(|c| json!({
+                        "category": c.category, "seconds": c.seconds
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "start": start, "end": end, "total_seconds": total,
+            "apps": apps, "categories": categories, "by_date": by_date,
+        }))
     }
     /// Release large report/session snapshots when all UIs have closed.
     pub fn release_ui_memory(&self) {
@@ -547,9 +575,11 @@ impl Runtime {
             .collect();
         drop(db);
         let activity = self.activity.lock().snapshot(&pending)?;
+        let foreground = self.foreground.snapshot()?;
         serde_json::to_string_pretty(&json!({
             "schema":"keymouse-desktop/v1", "exported_at":Local::now().to_rfc3339(),
             "legacy":legacy, "activity":activity, "metadata":metadata,
+            "foreground": foreground,
             "unflushed_snapshot":unflushed, "save_error":save_error
         }))
         .map_err(|e| e.to_string())
@@ -606,8 +636,19 @@ impl Runtime {
         } else if value.get("schema").is_some() {
             return Err("不支持的备份版本".into());
         } else {
-            (value, Vec::new())
+            (value.clone(), Vec::new())
         };
+        // Foreground backup is optional: old backups have no such field, and
+        // importing one must not wipe already-collected foreground time.
+        let foreground_rows: Option<Vec<crate::foreground_time::UsageBackupRow>> =
+            if value.get("foreground").is_some() {
+                Some(
+                    serde_json::from_value(value["foreground"].clone())
+                        .map_err(|e| format!("前台时长记录格式无效: {e}"))?,
+                )
+            } else {
+                None
+            };
         let paused = {
             let mut d = self.data.write();
             let previous = d.paused;
@@ -641,6 +682,9 @@ impl Runtime {
                 db.upsert_daily_app_stats(&meta.date, &meta.apps)?;
             }
             self.activity.lock().replace_import(&rows)?;
+            if let Some(fg) = &foreground_rows {
+                self.foreground.replace_import(fg)?;
+            }
             Ok::<_, String>(())
         })();
         // Only swap the in-memory snapshot when the whole import succeeded.

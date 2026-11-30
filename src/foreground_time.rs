@@ -23,6 +23,7 @@
 //! Privacy: only the process basename is stored. Window titles, URLs and key
 //! content are never read.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use chrono::{Local, TimeZone};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const POLL_SECS: u64 = 5;
 /// Force a new row after this many seconds on the same app, so stats stay at
@@ -45,6 +46,105 @@ pub const SLEEP_GAP_SECS: i64 = 15;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UsageRow {
+    pub app: String,
+    pub seconds: u64,
+}
+
+/// Category assignment for a foreground row, persisted at seal time so a
+/// later mapping change does not retroactively rewrite old data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Category {
+    Code,
+    Browse,
+    Office,
+    Talk,
+    Design,
+    Video,
+    Game,
+    Other,
+}
+
+impl Category {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::Code => "code",
+            Category::Browse => "browse",
+            Category::Office => "office",
+            Category::Talk => "talk",
+            Category::Design => "design",
+            Category::Video => "video",
+            Category::Game => "game",
+            Category::Other => "other",
+        }
+    }
+}
+
+/// Clean-room built-in process-name → category rules. Written from scratch;
+/// only well-known executable basenames, matching case-insensitively. Prefix
+/// rules cover versioned names (e.g. `code-insiders.exe`).
+pub fn categorize(app: &str) -> Category {
+    let name = app.to_ascii_lowercase();
+    let has = |needle: &str| name.contains(needle);
+    // Order matters: the more specific a rule, the earlier it goes.
+    if has("game") || has("steam") || has("epic") || has("minecraft") || has("godot") {
+        return Category::Game;
+    }
+    if has("code") || has("cursor") || has("zed") || has("idea") || has("pycharm")
+        || has("webstorm") || has("goland") || has("rustrover") || has("androidstudio")
+        || has("dev-container") || has("terminal") || has("powershell") || has("cmd")
+        || has("wsl") || has("git") || has("vim") || has("emacs") || has("xcode")
+        || has("sublime") || has("atom") || has("notepad++")
+    {
+        return Category::Code;
+    }
+    if has("figma") || has("photoshop") || has("illustrator") || has("sketch")
+        || has("blender") || has("canva") || has("gimp") || has("designer")
+    {
+        return Category::Design;
+    }
+    if has("chrome") || has("msedge") || has("firefox") || has("brave")
+        || has("opera") || has("vivaldi") || has("safari") || has("webkit")
+    {
+        return Category::Browse;
+    }
+    if has("teams") || has("zoom") || has("slack") || has("discord")
+        || has("skype") || has("wechat") || has("qq") || has("dingtalk")
+        || has("feishu") || has("lark") || has("telegram") || has("whatsapp")
+        || has("outlook")
+    {
+        return Category::Talk;
+    }
+    if has("vlc") || has("mpv") || has("spotify") || has("itunes")
+        || has("netflix") || has("youtube") || has("potplayer") || has("wmplayer")
+    {
+        return Category::Video;
+    }
+    if has("excel") || has("word") || has("powerpnt") || has("libreoffice")
+        || has("soffice") || has("wps") || has("numbers") || has("pages")
+        || has("notion") || has("obsidian") || has("acrobat") || has("pdf")
+    {
+        return Category::Office;
+    }
+    Category::Other
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CategoryRow {
+    pub category: String,
+    pub seconds: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DayUsage {
+    pub date: String,
+    pub categories: Vec<CategoryRow>,
+}
+
+/// Compact backup row: foreground seconds for one app on one date. Preserves
+/// both app identity and date distribution without exporting every 30s session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageBackupRow {
+    pub date: String,
     pub app: String,
     pub seconds: u64,
 }
@@ -122,11 +222,45 @@ impl UsageStore {
                  ended_at INTEGER NOT NULL,
                  duration_secs INTEGER NOT NULL,
                  local_date TEXT NOT NULL,
-                 process_name TEXT NOT NULL
+                 process_name TEXT NOT NULL,
+                 category TEXT NOT NULL DEFAULT 'other'
              );
              CREATE INDEX IF NOT EXISTS idx_fg_date ON app_sessions(local_date);",
         )
         .map_err(|e| e.to_string())?;
+        // Migrate databases created before categories existed. Backfill using
+        // the same built-in rules so old rows become classifiable too.
+        let has_category: u32 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('app_sessions') WHERE name='category'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_category == 0 {
+            conn.execute(
+                "ALTER TABLE app_sessions ADD COLUMN category TEXT NOT NULL DEFAULT 'other'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            let rows: Vec<(i64, String)> = {
+                let mut stmt = conn
+                    .prepare("SELECT id, process_name FROM app_sessions")
+                    .map_err(|e| e.to_string())?;
+                let mapped = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?;
+                let collected: Result<Vec<_>, _> = mapped.collect();
+                collected.map_err(|e| e.to_string())?
+            };
+            for (id, name) in rows {
+                conn.execute(
+                    "UPDATE app_sessions SET category=?1 WHERE id=?2",
+                    params![categorize(&name).as_str(), id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
         // A process killed mid-session leaves a zero-length open row. Duration
         // is only meaningful once sealed, so drop those at startup.
         conn.execute(
@@ -144,9 +278,9 @@ impl UsageStore {
         let date = date_of(at);
         let conn = self.conn.lock();
         conn.execute(
-            "INSERT INTO app_sessions(started_at, ended_at, duration_secs, local_date, process_name)
-             VALUES(?1,?2,0,?3,?4)",
-            params![at, at, date, app],
+            "INSERT INTO app_sessions(started_at, ended_at, duration_secs, local_date, process_name, category)
+             VALUES(?1,?2,0,?3,?4,?5)",
+            params![at, at, date, app, categorize(app).as_str()],
         )
         .map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
@@ -188,6 +322,109 @@ impl UsageStore {
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Aggregate foreground seconds per category over `[start, end]`.
+    pub fn report_by_category(&self, start: &str, end: &str) -> Result<Vec<CategoryRow>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT category, SUM(duration_secs) FROM app_sessions
+                 WHERE local_date BETWEEN ?1 AND ?2 AND duration_secs > 0
+                 GROUP BY category ORDER BY SUM(duration_secs) DESC, category",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![start, end], |r| {
+                Ok(CategoryRow {
+                    category: r.get(0)?,
+                    seconds: r.get::<_, i64>(1)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Per-day, per-category seconds over `[start, end]`, one entry per day
+    /// that has data. Feeds the weekly/monthly stacked bars.
+    pub fn report_by_date(&self, start: &str, end: &str) -> Result<Vec<DayUsage>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT local_date, category, SUM(duration_secs) FROM app_sessions
+                 WHERE local_date BETWEEN ?1 AND ?2 AND duration_secs > 0
+                 GROUP BY local_date, category ORDER BY local_date, category",
+            )
+            .map_err(|e| e.to_string())?;
+        let raw = stmt
+            .query_map(params![start, end], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? as u64))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let mut by_date: HashMap<String, Vec<CategoryRow>> = HashMap::new();
+        for (date, category, seconds) in raw {
+            by_date.entry(date).or_default().push(CategoryRow { category, seconds });
+        }
+        let mut days: Vec<_> = by_date
+            .into_iter()
+            .map(|(date, categories)| DayUsage { date, categories })
+            .collect();
+        days.sort_by(|a, b| a.date.cmp(&b.date));
+        Ok(days)
+    }
+
+    /// Full snapshot for backup, aggregated per (date, app) and excluding
+    /// still-open (zero duration) rows.
+    pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT local_date, process_name, SUM(duration_secs) FROM app_sessions
+                 WHERE duration_secs > 0
+                 GROUP BY local_date, process_name
+                 ORDER BY local_date, process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(UsageBackupRow {
+                    date: r.get(0)?,
+                    app: r.get(1)?,
+                    seconds: r.get::<_, i64>(2)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Idempotent restore: replace all rows with the backup's (date, app) data.
+    pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM app_sessions", []).map_err(|e| e.to_string())?;
+        for row in rows {
+            chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
+                .map_err(|_| "前台时长记录日期无效".to_string())?;
+            if row.seconds > i64::MAX as u64 || row.app.len() > 512 {
+                return Err("前台时长记录无效".into());
+            }
+            tx.execute(
+                "INSERT INTO app_sessions(started_at, ended_at, duration_secs, local_date, process_name, category)
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    0i64,
+                    row.seconds as i64,
+                    row.seconds as i64,
+                    row.date,
+                    row.app,
+                    categorize(&row.app).as_str()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 }
 
@@ -329,6 +566,18 @@ impl Sampler {
     pub fn report(&self, start: &str, end: &str) -> Result<Vec<UsageRow>, String> {
         self.store.report(start, end)
     }
+    pub fn report_by_category(&self, start: &str, end: &str) -> Result<Vec<CategoryRow>, String> {
+        self.store.report_by_category(start, end)
+    }
+    pub fn report_by_date(&self, start: &str, end: &str) -> Result<Vec<DayUsage>, String> {
+        self.store.report_by_date(start, end)
+    }
+    pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
+        self.store.snapshot()
+    }
+    pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
+        self.store.replace_import(rows)
+    }
 }
 
 pub fn now_secs() -> i64 {
@@ -458,7 +707,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
              started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
-             local_date TEXT, process_name TEXT);",
+             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
         )
         .unwrap();
         let store = UsageStore {
@@ -480,7 +729,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
              started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
-             local_date TEXT, process_name TEXT);",
+             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
         )
         .unwrap();
         let store = UsageStore {
@@ -490,5 +739,61 @@ mod tests {
         store.seal(id, 100, 0).unwrap();
         let rows = store.report("0001-01-01", "9999-12-31").unwrap();
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn categorize_maps_common_processes() {
+        assert_eq!(categorize("Code.exe"), Category::Code);
+        assert_eq!(categorize("chrome.exe"), Category::Browse);
+        assert_eq!(categorize("WINWORD.EXE"), Category::Office);
+        assert_eq!(categorize("steam.exe"), Category::Game);
+        assert_eq!(categorize("totally-unknown.exe"), Category::Other);
+    }
+
+    #[test]
+    fn by_date_and_category_reports_group_correctly() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+             started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
+             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
+        )
+        .unwrap();
+        let store = UsageStore {
+            conn: Mutex::new(conn),
+        };
+        let a = store.insert_open("code.exe", 100).unwrap();
+        store.seal(a, 160, 60).unwrap();
+        let b = store.insert_open("chrome.exe", 200).unwrap();
+        store.seal(b, 230, 30).unwrap();
+        let by_date = store.report_by_date("0001-01-01", "9999-12-31").unwrap();
+        assert_eq!(by_date.len(), 1); // same synthetic date
+        let cats = store.report_by_category("0001-01-01", "9999-12-31").unwrap();
+        assert_eq!(cats.len(), 2);
+        assert_eq!(cats[0].category, "code");
+        assert_eq!(cats[0].seconds, 60);
+    }
+
+    #[test]
+    fn snapshot_and_import_roundtrip_preserves_date_and_app() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+             started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
+             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
+        )
+        .unwrap();
+        let store = UsageStore {
+            conn: Mutex::new(conn),
+        };
+        let id = store.insert_open("code.exe", 100).unwrap();
+        store.seal(id, 160, 60).unwrap();
+        let snap = store.snapshot().unwrap();
+        assert_eq!(snap.len(), 1);
+        store.replace_import(&snap).unwrap();
+        store.replace_import(&snap).unwrap(); // idempotent
+        let rows = store.report("0001-01-01", "9999-12-31").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].seconds, 60);
     }
 }

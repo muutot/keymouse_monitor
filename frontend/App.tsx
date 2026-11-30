@@ -219,6 +219,32 @@ function Dialog({
     </dialog>
   );
 }
+// Foreground-time category palette. Uses existing theme variables so both
+// light and dark themes stay legible; "other" is deliberately neutral.
+const FG_CATEGORY_COLOR: Record<string, string> = {
+  code: "var(--accent-blue)",
+  browse: "var(--accent-mint)",
+  office: "var(--accent-lavender)",
+  talk: "var(--accent-amber, var(--accent-blue))",
+  design: "var(--accent-rose, var(--accent-lavender))",
+  video: "var(--accent-red, var(--accent-blue))",
+  game: "var(--accent-green, var(--accent-mint))",
+  other: "var(--faint)",
+};
+const FG_CATEGORY_LABEL: Record<string, string> = {
+  code: "开发",
+  browse: "浏览",
+  office: "办公",
+  talk: "沟通",
+  design: "设计",
+  video: "影音",
+  game: "游戏",
+  other: "其它",
+};
+function fgColor(category: string): string {
+  return FG_CATEGORY_COLOR[category] ?? FG_CATEGORY_COLOR.other;
+}
+
 export default function App() {
   const panelMode =
     window.location.hash === "#panel" ||
@@ -1912,6 +1938,51 @@ export default function App() {
                             </article>
                           ))}
                         </div>
+                        {foreground.categories.length > 0 && (
+                          <div className="fg-category-legend">
+                            {foreground.categories.map((cat) => (
+                              <span key={cat.category}>
+                                <i style={{ background: fgColor(cat.category) }} />
+                                {FG_CATEGORY_LABEL[cat.category] ?? cat.category}
+                                <b>{duration(cat.seconds)}</b>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {foreground.by_date.length > 1 && (
+                          <div className="fg-chart-wrap">
+                            <div className="fg-chart-title">每日前台时长（按类别堆叠）</div>
+                            <div className="fg-stacked-chart">
+                              {foreground.by_date.map((day) => {
+                                const dayTotal = day.categories.reduce(
+                                  (sum, c) => sum + c.seconds,
+                                  0,
+                                );
+                                return (
+                                  <div className="fg-bar-col" key={day.date} title={`${day.date} · ${duration(dayTotal)}`}>
+                                    <div className="fg-bar-track">
+                                      {day.categories.map((cat) => (
+                                        <i
+                                          key={cat.category}
+                                          style={{
+                                            background: fgColor(cat.category),
+                                            height:
+                                              (
+                                                (cat.seconds /
+                                                  Math.max(1, dayTotal)) *
+                                                100
+                                              ).toFixed(1) + "%",
+                                          }}
+                                        />
+                                      ))}
+                                    </div>
+                                    <small>{day.date.slice(5)}</small>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </>
                     ) : (
                       <Empty text="暂无前台占用记录（采集器启动后每 5 秒采样一次）" />

@@ -68,12 +68,23 @@ export type Report = {
 export type ForegroundApp = {
   app: string;
   seconds: number;
+  category: string;
+};
+export type ForegroundCategory = {
+  category: string;
+  seconds: number;
+};
+export type ForegroundDay = {
+  date: string;
+  categories: ForegroundCategory[];
 };
 export type ForegroundReport = {
   start: string;
   end: string;
   total_seconds: number;
   apps: ForegroundApp[];
+  categories: ForegroundCategory[];
+  by_date: ForegroundDay[];
 };
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
