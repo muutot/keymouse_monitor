@@ -486,13 +486,6 @@ impl Database {
     pub fn stats_day_checked(&self, date: &str) -> Result<HashMap<String, u64>, String> {
         self.read_checked(|b| b.get_stats_for_day(date))
     }
-    pub fn stats_range_checked(
-        &self,
-        start: &str,
-        end: &str,
-    ) -> Result<HashMap<String, u64>, String> {
-        self.read_checked(|b| b.get_stats_for_range(start, end))
-    }
     pub fn stats_by_day_checked(
         &self,
         start: &str,
@@ -506,9 +499,6 @@ impl Database {
         end: &str,
     ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
         self.read_checked(|b| b.get_daily_app_stats_by_day(start, end))
-    }
-    pub fn totals_checked(&self, start: &str, end: &str) -> Result<Vec<(String, u64)>, String> {
-        self.read_checked(|b| b.get_daily_totals(start, end))
     }
     pub fn apps_checked(
         &self,
