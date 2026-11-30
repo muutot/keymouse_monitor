@@ -24,7 +24,7 @@ describe("空白区域拖动布局", () => {
         loading={false}
         error=""
         demo={false}
-        rangePreset={7}
+        rangePreset={"7d"}
         onRangeChange={() => {}}
         onClose={() => {}}
         onOpenMain={() => {}}

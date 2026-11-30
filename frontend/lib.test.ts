@@ -10,6 +10,11 @@ import {
   sessionBuckets,
   sessionHours,
   heatRgb,
+  startOfWeek,
+  startOfMonth,
+  presetRange,
+  presetLabel,
+  RANGE_PRESETS,
 } from "./lib";
 describe("统计口径", () => {
   it("滚动不会混进鼠标点击", () =>
@@ -75,5 +80,32 @@ describe("统计口径", () => {
     expect(heatRgb(0, 100)).toBe("88 152 200");
     expect(heatRgb(100, 100)).toBe("148 104 201");
     expect(heatRgb(50, 100)).not.toBe(heatRgb(100, 100));
+  });
+  it("周起始按周一算，跨月跨年正确", () => {
+    expect(startOfWeek("2026-12-06")).toBe("2026-11-30"); // 周日
+    expect(startOfWeek("2026-12-07")).toBe("2026-12-07"); // 周一
+    expect(startOfWeek("2026-01-01")).toBe("2025-12-29");
+  });
+  it("月起始固定在 1 号", () => {
+    expect(startOfMonth("2026-11-30")).toBe("2026-11-01");
+    expect(startOfMonth("2026-01-01")).toBe("2026-01-01");
+  });
+  it("快捷筛选器含当日/本周/本月且区间闭合", () => {
+    const today = "2026-11-30"; // 周一
+    expect(RANGE_PRESETS).toEqual(["day", "week", "month", "7d", "30d"]);
+    expect(presetRange("day", today)).toEqual({ start: today, end: today });
+    expect(presetRange("week", today)).toEqual({
+      start: "2026-11-30",
+      end: today,
+    });
+    expect(presetRange("month", today)).toEqual({
+      start: "2026-11-01",
+      end: today,
+    });
+    expect(presetRange("7d", today)?.start).toBe("2026-11-24");
+    expect(presetRange("30d", today)?.start).toBe("2026-11-01");
+    expect(presetRange("custom", today)).toBeNull();
+    expect(presetLabel("week")).toBe("本周");
+    expect(presetLabel("month")).toBe("本月");
   });
 });

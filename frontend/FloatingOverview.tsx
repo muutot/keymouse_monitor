@@ -7,7 +7,15 @@ import {
   X,
 } from "lucide-react";
 import { KeyboardMap, TrendChart } from "./components";
-import { appName, duration, keyboardEntries, number } from "./lib";
+import {
+  appName,
+  duration,
+  keyboardEntries,
+  number,
+  presetLabel,
+  RANGE_PRESETS,
+  type RangePreset,
+} from "./lib";
 import type { Report, Status } from "./types";
 import WindowDragRegion from "./WindowDragRegion";
 import { compactCount, keyCapCount } from "./compactCount";
@@ -19,8 +27,8 @@ type Props = {
   loading: boolean;
   error: string;
   demo: boolean;
-  rangePreset: number;
-  onRangeChange: (days: number) => void;
+  rangePreset: RangePreset;
+  onRangeChange: (preset: RangePreset) => void;
   onClose: () => void;
   onOpenMain: () => void;
 };
@@ -106,14 +114,14 @@ export default function FloatingOverview({
             <h1>Keymouse</h1>
           </div>
           <div className="floating-range-switch" aria-label="统计时段">
-            {[1, 7, 30].map((days) => (
+            {RANGE_PRESETS.map((preset) => (
               <button
-                key={days}
-                className={rangePreset === days ? "selected" : ""}
-                aria-pressed={rangePreset === days}
-                onClick={() => onRangeChange(days)}
+                key={preset}
+                className={rangePreset === preset ? "selected" : ""}
+                aria-pressed={rangePreset === preset}
+                onClick={() => onRangeChange(preset)}
               >
-                {days === 1 ? "今天" : `近 ${days} 天`}
+                {presetLabel(preset)}
               </button>
             ))}
           </div>
@@ -192,12 +200,12 @@ export default function FloatingOverview({
                   <div>
                     <span>ACTIVITY TREND</span>
                     <h2>
-                      {rangePreset === 1 ? "今天输入节奏" : "近期输入趋势"}
+                      {rangePreset === "day" ? "今天输入节奏" : "近期输入趋势"}
                     </h2>
                   </div>
                   <b>{number(current.totals.total)}</b>
                 </div>
-                <TrendChart report={report} daily={rangePreset !== 1} />
+                <TrendChart report={report} daily={rangePreset !== "day"} />
               </section>
 
               <section

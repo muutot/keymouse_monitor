@@ -39,11 +39,14 @@ import {
   dateKey,
   duration,
   number,
-  shiftDate,
   appInsights,
   topShare,
   sessionBuckets,
   sessionHours,
+  presetLabel,
+  presetRange,
+  RANGE_PRESETS,
+  type RangePreset,
 } from "./lib";
 import * as service from "./service";
 import GlassOptics from "./glass";
@@ -235,10 +238,13 @@ export default function App() {
   }, []);
   const [demo, setDemo] = useState(service.initialDemo);
   const [page, setPage] = useState<Page>("overview");
-  const [range, setRange] = useState({
-    start: panelMode ? today : shiftDate(today, -6),
-    end: today,
-    preset: panelMode ? 1 : 7,
+  const [range, setRange] = useState<{
+    start: string;
+    end: string;
+    preset: RangePreset;
+  }>(() => {
+    const preset: RangePreset = panelMode ? "day" : "7d";
+    return { ...presetRange(preset, today)!, preset };
   });
   const [report, setReport] = useState<Report | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -359,12 +365,8 @@ export default function App() {
     setSearch("");
   }, [page]);
   useEffect(() => {
-    if (range.preset)
-      setRange({
-        start: shiftDate(today, 1 - range.preset),
-        end: today,
-        preset: range.preset,
-      });
+    const next = presetRange(range.preset, today);
+    if (next) setRange({ ...next, preset: range.preset });
   }, [today]);
   useEffect(() => {
     const root = document.documentElement;
@@ -549,8 +551,10 @@ export default function App() {
       setBusy(false);
     }
   };
-  const selectRange = (n: number) =>
-    setRange({ start: shiftDate(today, 1 - n), end: today, preset: n });
+  const selectRange = (preset: RangePreset) => {
+    const next = presetRange(preset, today);
+    if (next) setRange({ ...next, preset });
+  };
   const refresh = () => {
     setRevision((r) => r + 1);
     setStatusRevision((r) => r + 1);
@@ -934,18 +938,18 @@ export default function App() {
           {page !== "settings" && (
             <div className="range-bar">
               <div ref={glassRef} className="range-control liquid">
-                {[1, 7, 30].map((n) => (
+                {RANGE_PRESETS.map((preset) => (
                   <button
-                    key={n}
-                    className={range.preset === n ? "selected" : ""}
-                    aria-pressed={range.preset === n}
-                    onClick={() => selectRange(n)}
+                    key={preset}
+                    className={range.preset === preset ? "selected" : ""}
+                    aria-pressed={range.preset === preset}
+                    onClick={() => selectRange(preset)}
                   >
-                    {n === 1 ? "今天" : "最近 " + n + " 天"}
+                    {presetLabel(preset)}
                   </button>
                 ))}
                 <button
-                  className={range.preset === 0 ? "selected" : ""}
+                  className={range.preset === "custom" ? "selected" : ""}
                   onClick={() => {
                     setCustom({ start: range.start, end: range.end });
                     setModal("date");
@@ -1307,12 +1311,12 @@ export default function App() {
                     <Panel
                       className="trend-panel"
                       title={
-                        range.preset === 1 ? "一天中的输入节奏" : "输入趋势"
+                        range.preset === "day" ? "一天中的输入节奏" : "输入趋势"
                       }
                       eyebrow="ACTIVITY OVER TIME"
                       action={
                         <span className="panel-tag">
-                          {range.preset === 1
+                          {range.preset === "day"
                             ? "24 小时分布"
                             : "与上一时段比较"}
                         </span>
@@ -1323,7 +1327,7 @@ export default function App() {
                         <span>次输入事件</span>
                         <small>键盘 · 点击 · 滚动</small>
                       </div>
-                      <TrendChart report={report} daily={range.preset !== 1} />
+                      <TrendChart report={report} daily={range.preset !== "day"} />
                     </Panel>
                     <Panel
                       className="insight-panel"
@@ -1882,7 +1886,7 @@ export default function App() {
                 setToast("请选择有效日期范围，且不要超过 366 天。");
                 return;
               }
-              setRange({ start, end, preset: 0 });
+              setRange({ start, end, preset: "custom" });
               setModal(null);
             }}
           >

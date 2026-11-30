@@ -21,6 +21,48 @@ export const shiftDate = (date: string, days: number) => {
   d.setDate(d.getDate() + days);
   return dateKey(d);
 };
+/** 本周起始（周一，本机时区）。date 为 YYYY-MM-DD。 */
+export const startOfWeek = (date: string) => {
+  const d = new Date(date + "T12:00:00");
+  const day = d.getDay(); // 0=周日
+  d.setDate(d.getDate() - (day === 0 ? 6 : day - 1));
+  return dateKey(d);
+};
+/** 本月起始（1 号，本机时区）。date 为 YYYY-MM-DD。 */
+export const startOfMonth = (date: string) => date.slice(0, 7) + "-01";
+
+/** 统计时段快捷筛选器。preset 存标识而非天数，避免与固定天数混淆。 */
+export type RangePreset = "day" | "week" | "month" | "7d" | "30d" | "custom";
+export const RANGE_PRESETS: RangePreset[] = ["day", "week", "month", "7d", "30d"];
+export const presetLabel = (preset: RangePreset) =>
+  ({
+    day: "今天",
+    week: "本周",
+    month: "本月",
+    "7d": "近 7 天",
+    "30d": "近 30 天",
+    custom: "自定义",
+  })[preset];
+/** 由预设和「今天」算出区间 [start, end]；自定义返回 null。 */
+export const presetRange = (
+  preset: RangePreset,
+  today: string,
+): { start: string; end: string } | null => {
+  switch (preset) {
+    case "day":
+      return { start: today, end: today };
+    case "week":
+      return { start: startOfWeek(today), end: today };
+    case "month":
+      return { start: startOfMonth(today), end: today };
+    case "7d":
+      return { start: shiftDate(today, -6), end: today };
+    case "30d":
+      return { start: shiftDate(today, -29), end: today };
+    default:
+      return null;
+  }
+};
 export const duration = (s: number) =>
   s >= 3600
     ? (s / 3600).toFixed(1) + " 小时"
