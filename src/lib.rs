@@ -4,6 +4,7 @@ pub mod app_monitor;
 pub mod config;
 pub mod data;
 pub mod database;
+pub mod foreground_time;
 pub mod listener;
 pub mod log;
 pub mod runtime;

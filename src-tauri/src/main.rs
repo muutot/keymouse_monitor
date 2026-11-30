@@ -171,6 +171,17 @@ async fn get_report(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn get_foreground_time(
+    state: tauri::State<'_, DesktopState>,
+    start: String,
+    end: String,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.foreground_report(&start, &end))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
     let rt = state.0.clone();
     let capture_enabled = state.2;
@@ -676,6 +687,7 @@ fn main() {
             set_live_key_counts,
             sync_ui_events,
             get_report,
+            get_foreground_time,
             get_status,
             set_paused,
             flush_data,

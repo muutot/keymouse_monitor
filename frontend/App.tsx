@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Page, Report, Status } from "./types";
+import type { ForegroundReport, Page, Report, Status } from "./types";
 import {
   appName,
   dateKey,
@@ -254,6 +254,7 @@ export default function App() {
     return { ...presetRange(preset, today)!, preset };
   });
   const [report, setReport] = useState<Report | null>(null);
+  const [foreground, setForeground] = useState<ForegroundReport | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -482,6 +483,26 @@ export default function App() {
       }
     }
     void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [range.start, range.end, demo, revision]);
+  // Foreground usage time is a separate dataset with its own SQLite store;
+  // fetch it with the report so the apps page can show both metrics side by side.
+  useEffect(() => {
+    if (!service.desktop || demo) {
+      setForeground(null);
+      return;
+    }
+    let cancelled = false;
+    service
+      .getForegroundTime(range.start, range.end, demo)
+      .then((r) => {
+        if (!cancelled) setForeground(r);
+      })
+      .catch(() => {
+        if (!cancelled) setForeground(null);
+      });
     return () => {
       cancelled = true;
     };
@@ -1838,6 +1859,68 @@ export default function App() {
                       <AppIntensity apps={visibleApps} />
                     </Panel>
                   </div>
+                  <Panel
+                    className="wide-panel"
+                    title="前台占用时长"
+                    eyebrow="FOREGROUND SCREEN TIME"
+                  >
+                    {foreground && foreground.apps.length > 0 ? (
+                      <>
+                        <div className="fg-overview">
+                          <div>
+                            <span>前台总时长</span>
+                            <strong>{duration(foreground.total_seconds)}</strong>
+                          </div>
+                          <div>
+                            <span>占用应用</span>
+                            <strong>
+                              {number(foreground.apps.length)}
+                              <small>个</small>
+                            </strong>
+                          </div>
+                        </div>
+                        <div className="fg-ranking">
+                          {foreground.apps.map((app) => (
+                            <article className="fg-ranking-row" key={app.app}>
+                              <div className="fg-rank-app">
+                                <span className="app-avatar app-0">
+                                  {appName(app.app).slice(0, 1).toUpperCase()}
+                                </span>
+                                <div>
+                                  <b>{appName(app.app)}</b>
+                                  <small>{app.app}</small>
+                                </div>
+                              </div>
+                              <div className="fg-rank-bar">
+                                <i
+                                  style={{
+                                    width:
+                                      (
+                                        (app.seconds /
+                                          Math.max(1, foreground.total_seconds)) *
+                                        100
+                                      ).toFixed(1) + "%",
+                                  }}
+                                />
+                              </div>
+                              <div className="fg-rank-time">
+                                <b>{duration(app.seconds)}</b>
+                                <small>
+                                  {((app.seconds / foreground.total_seconds) * 100).toFixed(1)}%
+                                </small>
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <Empty text="暂无前台占用记录（采集器启动后每 5 秒采样一次）" />
+                    )}
+                    <Note>
+                      前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3
+                      分钟或系统睡眠不计入。与上方「输入活跃」是两种口径，互不混用。仅记录进程名，不读取窗口标题。
+                    </Note>
+                  </Panel>
                 </>
               )}
               {page === "sessions" && (

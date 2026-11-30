@@ -65,6 +65,16 @@ export type Report = {
   current: Period;
   previous: Period;
 };
+export type ForegroundApp = {
+  app: string;
+  seconds: number;
+};
+export type ForegroundReport = {
+  start: string;
+  end: string;
+  total_seconds: number;
+  apps: ForegroundApp[];
+};
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;

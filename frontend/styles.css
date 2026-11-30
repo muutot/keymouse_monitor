@@ -3709,3 +3709,39 @@ textarea { font-size: inherit; }
   .settings-tabs { gap: 2px; padding: 3px; }
   .settings-tabs button { flex: 1 1 auto; padding: 0 8px; }
 }
+
+/* Foreground app usage time — a metric distinct from input-active seconds. */
+.fg-overview {
+  position: relative; z-index: 2; display: flex; gap: 28px;
+  margin-bottom: 12px; padding: 12px 16px;
+  border: 1px solid var(--glass-edge); border-radius: var(--radius-lg);
+  background: var(--glass-fill);
+}
+.fg-overview > div { display: flex; flex-direction: column; gap: 5px; }
+.fg-overview span { color: var(--faint); font-size: var(--font-caption); }
+.fg-overview strong {
+  color: var(--flow-blue, var(--text)); font-size: 22px; font-weight: 500;
+  letter-spacing: -.04em; font-variant-numeric: tabular-nums;
+}
+.fg-overview strong small { margin-left: 3px; color: var(--faint); font-size: var(--font-caption); letter-spacing: 0; }
+.fg-ranking { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 6px; }
+.fg-ranking-row {
+  display: grid; grid-template-columns: minmax(120px, 1.2fr) minmax(80px, 2fr) auto;
+  align-items: center; gap: 12px; min-height: 42px; padding: 5px 8px;
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.fg-rank-app { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fg-rank-app .app-avatar { width: 22px; height: 22px; border-radius: 7px; font-size: var(--font-caption); flex: none; }
+.fg-rank-app > div { display: flex; flex-direction: column; min-width: 0; }
+.fg-rank-app b { color: var(--text); font-size: var(--font-body); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-rank-app small { color: var(--faint); font-size: var(--font-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fg-rank-bar { height: 6px; border-radius: 999px; background: rgba(255,255,255,.10); overflow: hidden; }
+.fg-rank-bar i { display: block; height: 100%; border-radius: 999px; background: var(--flow-blue, var(--accent-blue)); }
+.fg-rank-time { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.fg-rank-time b { color: var(--text); font-size: var(--font-body); font-weight: 500; font-variant-numeric: tabular-nums; }
+.fg-rank-time small { color: var(--faint); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .fg-ranking-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .fg-rank-bar { display: none; }
+}

@@ -60,6 +60,9 @@ pub struct Runtime {
     pub db: Arc<Mutex<Database>>,
     activity: Mutex<ActivityStore>,
     pub app_monitor: Arc<AppMonitor>,
+    /// Foreground app usage-time sampler (independent SQLite store).
+    foreground: Arc<crate::foreground_time::Sampler>,
+    fg_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     pub config: Config,
     pub data_dir: PathBuf,
     pub last_save_error: Mutex<Option<String>>,
@@ -94,7 +97,8 @@ impl Runtime {
         // Logs always land in the sibling `logs` directory regardless of the
         // configured relative filename, keeping the exe directory clean.
         let log_dir = dir.join("logs");
-        let (config, db, data, activity) = tokio::task::spawn_blocking(move || {
+        let (config, db, data, activity, foreground_store_path) =
+            tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
             // Only the desktop layout (data dir == exe dir) inherits data from
@@ -132,7 +136,8 @@ impl Runtime {
             let db = Database::connect(&config.database);
             let data = MonitorData::new(&db);
             let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
-            Ok::<_, String>((config, db, data, activity))
+            let foreground_path = db_dir.join("foreground.sqlite");
+            Ok::<_, String>((config, db, data, activity, foreground_path))
         })
         .await
         .map_err(|e| {
@@ -152,6 +157,12 @@ impl Runtime {
         if capture {
             app_monitor.start();
         }
+        let foreground = crate::foreground_time::Sampler::new(&foreground_store_path)?;
+        let fg_stop = if capture {
+            Some(foreground.spawn())
+        } else {
+            None
+        };
         let (shutdown, stop) = watch::channel(false);
         let (changes, _) = watch::channel(());
         let client_count = Arc::new(AtomicUsize::new(0));
@@ -164,6 +175,8 @@ impl Runtime {
             db: Arc::new(Mutex::new(db)),
             activity: Mutex::new(activity),
             app_monitor,
+            foreground,
+            fg_stop: Mutex::new(fg_stop),
             config,
             data_dir,
             last_save_error: Mutex::new(None),
@@ -239,6 +252,10 @@ impl Runtime {
         // timer keeps running (and keeps writing) while shutdown is reported
         // as failed.
         let _ = self.shutdown.send(true);
+        // Stop the foreground sampler and seal its open row gracefully.
+        if let Some(flag) = self.fg_stop.lock().take() {
+            flag.store(false, Ordering::Relaxed);
+        }
         let timer = self.timer.lock().take();
         if let Some(t) = timer {
             let _ = t.await;
@@ -261,6 +278,17 @@ impl Runtime {
         let d = self.data.read();
         let rates = d.rates();
         json!({"paused":d.paused,"today":d.today,"counts":d.get_key_counts(),"kps":rates.0,"cps":rates.1,"app":&*self.app_monitor.current_app(),"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs})
+    }
+    /// Foreground app usage time report, independent of the input journal.
+    pub fn foreground_report(&self, start: &str, end: &str) -> Result<Value, String> {
+        analytics::validate_range(start, end)?;
+        let rows = self.foreground.report(start, end)?;
+        let total: u64 = rows.iter().map(|r| r.seconds).sum();
+        let serialized: Vec<Value> = rows
+            .iter()
+            .map(|r| json!({"app": r.app, "seconds": r.seconds}))
+            .collect();
+        Ok(json!({"start": start, "end": end, "total_seconds": total, "apps": serialized}))
     }
     /// Release large report/session snapshots when all UIs have closed.
     pub fn release_ui_memory(&self) {
@@ -774,6 +802,8 @@ mod tests {
             db: Arc::new(Mutex::new(db)),
             activity: Mutex::new(ActivityStore::open(Path::new(":memory:")).unwrap()),
             app_monitor: Arc::new(AppMonitor::new()),
+            foreground: crate::foreground_time::Sampler::new(Path::new(":memory:")).unwrap(),
+            fg_stop: Mutex::new(None),
             config: Config::default(),
             data_dir: PathBuf::new(),
             last_save_error: Mutex::new(None),

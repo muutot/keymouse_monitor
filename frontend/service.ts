@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Report, Status } from "./types";
+import type { ForegroundReport, Report, Status } from "./types";
 import { demoReport, dateKey, reportCSV } from "./lib";
 export const desktop = isTauri();
 export const initialDemo =
@@ -14,6 +14,17 @@ export async function getReport(
   if (!desktop)
     throw new Error("请在 Tauri 桌面端连接真实采集数据，或打开演示预览。");
   return invoke("get_report", { start, end });
+}
+/// Foreground app usage time. Only the desktop collector records this (it
+/// needs a 5s sampler + GetLastInputInfo); demo/browser previews have none.
+export async function getForegroundTime(
+  start: string,
+  end: string,
+  demo: boolean,
+): Promise<ForegroundReport> {
+  if (demo || !desktop)
+    return { start, end, total_seconds: 0, apps: [] };
+  return invoke("get_foreground_time", { start, end });
 }
 export async function getStatus(demo: boolean): Promise<Status> {
   if (demo) {
