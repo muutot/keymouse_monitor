@@ -454,7 +454,14 @@ impl MonitorData {
         self.revision.fetch_add(1, Ordering::Relaxed);
         match mode {
             ImportMode::Overwrite => {
+                // Overwrite must yield EXACTLY the imported counts. Any
+                // incremental input buffered since the last save is part of the
+                // old snapshot; leaving it here would add it on top of the
+                // imported values (the desktop import path flushes first, but
+                // the HTTP compat path calls this directly without flushing).
                 self.base_counts = data.clone();
+                self.incremental_counts.clear();
+                self.app_incr.clear();
             }
             ImportMode::Merge => {
                 for (k, v) in data {
@@ -525,6 +532,18 @@ mod tests {
         loaded.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
         assert_eq!(loaded.app_counts()["test.exe"].0, 2);
     }
+    #[test]
+    fn import_overwrite_replaces_incremental_counts_too() {
+        let mut d = make_empty();
+        d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
+        assert_eq!(d.incremental_counts.get("a"), Some(&2));
+        d.import_today_data(&HashMap::from([("a".to_string(), 100)]), ImportMode::Overwrite);
+        assert_eq!(d.get_key_counts().get("a"), Some(&100), "Overwrite must not keep stale increments");
+        assert!(d.incremental_counts.is_empty());
+        assert!(d.app_incr.is_empty());
+    }
+
     #[test]
     fn midnight_flush_includes_unsaved_previous_day_events() {
         let mut d = make_empty();
