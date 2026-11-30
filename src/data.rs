@@ -6,9 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{Local, TimeZone};
 
 use crate::{
-    config::UpdateMode,
     database::Database,
-    tinfo, twarn,
+    tinfo,
 };
 
 /// Which input class an event belongs to — drives the peak-rate accounting.
@@ -450,11 +449,6 @@ impl MonitorData {
         total
     }
 
-    pub fn save_to_db(&mut self, db: &mut Database, _update_mode: &UpdateMode) {
-        if let Err(e) = self.flush_checked(db) {
-            twarn!("data", "Save failed; pending input retained: {}", e);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -619,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_to_db_merges_and_clears_incremental() {
+    fn test_flush_merges_and_clears_incremental() {
         let mut db = make_db();
         let today = make_today();
 
@@ -650,7 +644,7 @@ mod tests {
         data.increase_count("a");
         data.increase_count("b");
 
-        data.save_to_db(&mut db, &UpdateMode::Diff);
+        data.flush_checked(&mut db).unwrap();
 
         assert!(data.incremental_counts.is_empty());
         assert_eq!(data.base_counts.get("a"), Some(&11));
@@ -663,12 +657,12 @@ mod tests {
     }
 
     #[test]
-    fn test_save_to_db_empty_incremental_does_nothing() {
+    fn test_flush_empty_incremental_does_nothing() {
         let mut db = make_db();
         let mut data = make_empty();
         data.base_counts.insert("k".to_string(), 7);
 
-        data.save_to_db(&mut db, &UpdateMode::Full);
+        data.flush_checked(&mut db).unwrap();
 
         assert_eq!(data.base_counts.get("k"), Some(&7));
         let saved = db.get_stats_for_day("2026-06-22");
@@ -676,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_to_db_day_rollover_clears_base() {
+    fn test_flush_day_rollover_clears_base() {
         let mut db = make_db();
         let mut data = make_empty();
         let today = make_today();
@@ -689,8 +683,8 @@ mod tests {
         data.today_minute = -1; // force re-resolution on next event
         data.increase_count("b");
 
-        // save_to_db handles both saves: flushes yesterday, persists today
-        data.save_to_db(&mut db, &UpdateMode::Full);
+        // flush_checked handles both saves: flushes yesterday, persists today
+        data.flush_checked(&mut db).unwrap();
 
         assert_eq!(data.today, today);
         assert!(data.incremental_counts.is_empty());
@@ -740,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_to_db_merges_incrementally() {
+    fn test_flush_merges_incrementally() {
         let mut db = make_db();
         let today = make_today();
 
@@ -773,7 +767,7 @@ mod tests {
         // New keypresses since last save
         data.increase_count("a");
         data.increase_count("b");
-        data.save_to_db(&mut db, &UpdateMode::Diff);
+        data.flush_checked(&mut db).unwrap();
 
         // Verify: incremental merge should have added to existing
         let saved = db.get_stats_for_day(&today);
@@ -787,7 +781,7 @@ mod tests {
         // Another round of diffs
         data.increase_count("a");
         data.increase_count("c");
-        data.save_to_db(&mut db, &UpdateMode::Diff);
+        data.flush_checked(&mut db).unwrap();
 
         let saved = db.get_stats_for_day(&today);
         assert_eq!(
@@ -811,7 +805,7 @@ mod tests {
         data.record_event("m_scroll_up", EventKind::Other, &Arc::from("code.exe"));
 
         let mut db = make_db();
-        data.save_to_db(&mut db, &UpdateMode::Full);
+        data.flush_checked(&mut db).unwrap();
 
         let app_stats = db.get_daily_app_stats_range(&today, &today);
         assert_eq!(

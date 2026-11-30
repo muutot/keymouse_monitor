@@ -1,19 +1,7 @@
-use std::path::PathBuf;
-
-use crate::tinfo;
 pub use keymouse_common::config::{
     DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig,
 };
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub enum UpdateMode {
-    #[serde(rename = "diff")]
-    #[default]
-    Diff,
-    #[serde(rename = "full")]
-    Full,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -29,8 +17,9 @@ pub struct Config {
     pub save_interval_secs: u64,
     #[serde(default)]
     pub log: LogConfig,
-    #[serde(default)]
-    pub update_mode: UpdateMode,
+    // Historical configs may still carry an `update_mode` key; it has had no
+    // effect since saves became idempotent full-day replaces. Serde ignores
+    // unknown fields by default, so no compat alias is needed here.
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,67 +78,9 @@ impl Default for Config {
             listener: "rdev".to_string(),
             save_interval_secs: default_save_interval(),
             log: LogConfig::default(),
-            update_mode: UpdateMode::default(),
         }
     }
 }
 
-fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-impl Config {
-    pub fn load() -> Self {
-        let path = exe_dir().join("config.json");
-        if path.exists() {
-            let content = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(e) => {
-                    // Fail fast: silently falling back to defaults would point
-                    // persistence at a different backend than the user
-                    // configured (e.g. MongoDB -> local SQLite).
-                    eprintln!(
-                        "Failed to read config.json ({}). \
-                         Fix or remove the file, then restart.",
-                        e
-                    );
-                    std::process::exit(2);
-                }
-            };
-            match serde_json::from_str(&content) {
-                Ok(cfg) => cfg,
-                Err(e) => {
-                    eprintln!(
-                        "Failed to parse config.json ({}). \
-                         Fix or remove the file, then restart.",
-                        e
-                    );
-                    std::process::exit(2);
-                }
-            }
-        } else {
-            let cfg = Self::default();
-            tinfo!(
-                "config",
-                "No config.json found, using default configuration"
-            );
-            tinfo!("config", "  backend: {}", cfg.database.backend);
-            tinfo!("config", "  sqlite.path: {}", cfg.database.sqlite.path);
-            tinfo!(
-                "config",
-                "  mongodb.protocol: {}",
-                cfg.database.mongodb.protocol
-            );
-            tinfo!(
-                "config",
-                "  mongodb.database: {}",
-                cfg.database.mongodb.database
-            );
-            tinfo!("config", "  port: {}", cfg.port);
-            cfg
-        }
-    }
-}
+// Loading lives in runtime.rs `load_config` (portable layout + legacy
+// migration); a duplicate `Config::load` drifted away from it and was removed.
