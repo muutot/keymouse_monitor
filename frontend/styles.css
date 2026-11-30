@@ -545,7 +545,8 @@ th { white-space: nowrap; }
 .panel-footnote { margin-top: 10px; padding-top: 8px; font-size: var(--font-caption); }
 .composition { gap: 16px; }
 .donut { width: 118px; height: 118px; padding: 16px; }
-.donut > div { background: rgb(var(--glass-rgb) / var(--glass-fill-icon)); color: var(--text); }
+.donut > div { background: rgba(22,27,30,.78); color: var(--text); }
+:root[data-theme="light"] .donut > div { background: rgba(249,250,251,.85); border-color: rgba(39,43,48,.16); }
 .donut strong { font-size: 18px; }
 .composition > div:last-child { gap: 8px; }
 .composition-row { font-size: var(--font-caption); }
