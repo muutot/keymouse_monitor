@@ -3219,7 +3219,7 @@ main { position: relative; }
 
 /* Color accents across secondary panels and content groups. */
 .analytics-grid > .panel:nth-child(3n + 1)::before,
-.settings-grid > .panel:nth-child(3n + 1)::before,
+.settings-grid .settings-column .panel:nth-child(3n + 1)::before,
 .overview-grid > .panel:nth-child(3n + 1)::before {
   background:
     radial-gradient(circle at 100% 0, rgba(88,152,200,.1), transparent 34%),
@@ -3227,7 +3227,7 @@ main { position: relative; }
     linear-gradient(112deg, rgba(255,255,255,.07), transparent 25% 76%);
 }
 .analytics-grid > .panel:nth-child(3n + 2)::before,
-.settings-grid > .panel:nth-child(3n + 2)::before,
+.settings-grid .settings-column .panel:nth-child(3n + 2)::before,
 .overview-grid > .panel:nth-child(3n + 2)::before {
   background:
     radial-gradient(circle at 100% 0, rgba(76,174,146,.1), transparent 34%),
@@ -3235,7 +3235,7 @@ main { position: relative; }
     linear-gradient(112deg, rgba(255,255,255,.07), transparent 25% 76%);
 }
 .analytics-grid > .panel:nth-child(3n)::before,
-.settings-grid > .panel:nth-child(3n)::before,
+.settings-grid .settings-column .panel:nth-child(3n)::before,
 .overview-grid > .panel:nth-child(3n)::before {
   background:
     radial-gradient(circle at 100% 0, rgba(148,104,201,.11), transparent 34%),
@@ -3559,11 +3559,15 @@ textarea { font-size: inherit; }
 .chart-legend, .button-row { flex-wrap: wrap; }
 .storage-info dd, .path-box { overflow-wrap: anywhere; word-break: normal; }
 .path-box { color: var(--muted); line-height: 1.65; }
-/* Preferences: keep each card at its natural height so a short card no longer
-   stretches into a large empty half alongside a tall one. Column count is
-   owned by the responsive rules above — do not override it here. */
-.settings-grid { gap: 16px; align-items: start; }
-.settings-grid .panel { min-width: 0; padding: 20px 22px; }
+/* Preferences: two independent stacked columns. A grid with align-items:start
+   still sizes every row to its tallest card, so a short card keeps a large
+   empty half. Two flex columns let each stack flow at its own height. */
+.settings-grid { display: flex; align-items: flex-start; gap: 16px; }
+.settings-column { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.settings-grid .panel { width: 100%; min-width: 0; padding: 20px 22px; }
+@media (max-width: 960px) {
+  .settings-grid { flex-direction: column; align-items: stretch; }
+}
 .settings-grid .panel-heading { margin-bottom: 16px; }
 .settings-grid .panel h2 { font-size: 18px; line-height: 1.4; }
 .setting-row { padding: 14px 0; }
@@ -3604,9 +3608,6 @@ textarea { font-size: inherit; }
 }
 .privacy-footer p { flex: 1 1 220px; color: var(--muted); font-size: var(--font-caption); line-height: 1.7; }
 .privacy-footer .danger-button { flex: 0 0 auto; margin-left: auto; }
-@media (min-width: 920px) {
-  .settings-grid .privacy-panel { grid-column: 1 / -1; }
-}
 
 /* Floating view stays readable too: use two columns when four cannot fit. */
 .floating-top-row { flex-wrap: wrap; row-gap: 8px; }

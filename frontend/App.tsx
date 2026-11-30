@@ -970,6 +970,7 @@ export default function App() {
           )}
           {page === "settings" ? (
             <div className="settings-grid">
+              <div className="settings-column">
               <Panel title="外观与体验" eyebrow="MAKE IT YOURS">
                 <div className="setting-row">
                   <div>
@@ -1101,6 +1102,8 @@ export default function App() {
                   </button>
                 </div>
               </Panel>
+              </div>
+              <div className="settings-column">
               <Panel title="启动与系统" eyebrow="AT LOGIN">
                 <div className="setting-row">
                   <div>
@@ -1271,6 +1274,7 @@ export default function App() {
                   </button>
                 </div>
               </Panel>
+              </div>
             </div>
           ) : loading && !report ? (
             <div className="loading-state">
