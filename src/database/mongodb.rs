@@ -624,19 +624,16 @@ impl DatabaseBackend for MongoBackend {
         self.rt.block_on(async {
             let col = self.summary_collection();
             let filter = doc! { "date": date_str };
+            // `$max` keeps the stored peak monotonic AND creates the fields on
+            // insert when the filter misses. Adding `$set` on the same paths
+            // makes MongoDB reject the update with ConflictingUpdateOperators
+            // (code 40), so `$max` alone is both sufficient and correct.
             let update = doc! {
-                "$set": {
-                    "peak_kps": peak_kps as i64,
-                    "peak_cps": peak_cps as i64,
-                },
                 "$max": {
                     "peak_kps": peak_kps as i64,
                     "peak_cps": peak_cps as i64,
                 }
             };
-            // `$max` keeps the stored peak monotonic; `$set` writes the
-            // current value on first insert ($max alone would not create the
-            // document with the right fields when filter misses).
             col.update_one(filter, update)
                 .upsert(true)
                 .await
