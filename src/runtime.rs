@@ -369,12 +369,17 @@ impl Runtime {
         let live_snapshot = json!({"revision": live_revision, "days": live_days});
         let db = self.db.lock();
         let activity = self.activity.lock();
-        let mut counts = db.stats_range_checked(start, end)?;
-        // `stats_by_day_checked` already scans the full wide table; derive the
-        // per-day totals from it instead of issuing a second identical scan
-        // (`totals_checked`). Both sum the same non-zero cells, so the values
-        // are identical while one full table pass is eliminated per report.
+        // One wide-table scan feeds all three folds: per-key range totals,
+        // per-day totals, and (below) the app aggregate. `stats_range_checked`
+        // used to issue a second, identical SUM() scan; summing the same
+        // non-zero cells here yields identical values with half the DB work.
         let persisted_by_day = db.stats_by_day_checked(start, end)?;
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        for per_day in persisted_by_day.values() {
+            for (k, v) in per_day {
+                *counts.entry(k.clone()).or_insert(0) += v;
+            }
+        }
         let mut daily: BTreeMap<String, u64> = persisted_by_day
             .iter()
             .map(|(date, map)| (date.clone(), map.values().sum()))
