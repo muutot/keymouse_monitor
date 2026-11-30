@@ -53,12 +53,16 @@ unsafe fn msg_to_event(wparam: WPARAM, lparam: LPARAM) -> Option<EventType> {
     match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-            let key = keyboard::vk_to_key_with_ext(kb.vkCode, kb.flags & LLKHF_EXTENDED != 0);
+            // Use the same Raw-Input parser as the default backend: generic
+            // VK_SHIFT/VK_CONTROL/VK_MENU need the scan code + E0 flag to tell
+            // left from right, otherwise they become unmappable "shift"/"ctrl"/
+            // "alt" labels that the wide-table storage silently drops.
+            let key = keyboard::key_from_raw(kb.vkCode as u16, kb.scanCode as u16, kb.flags & LLKHF_EXTENDED != 0);
             Some(EventType::KeyPress(key))
         }
         WM_KEYUP | WM_SYSKEYUP => {
             let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-            let key = keyboard::vk_to_key_with_ext(kb.vkCode, kb.flags & LLKHF_EXTENDED != 0);
+            let key = keyboard::key_from_raw(kb.vkCode as u16, kb.scanCode as u16, kb.flags & LLKHF_EXTENDED != 0);
             Some(EventType::KeyRelease(key))
         }
         WM_LBUTTONDOWN => Some(EventType::ButtonPress(Button::Left)),
@@ -220,4 +224,40 @@ pub fn start(
     });
 
     tinfo!("native", "Native Windows listener started.");
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use keymouse_common::maps;
+
+    unsafe fn key_event(vk: u32, scan: u32, extended: bool, up: bool) -> EventType {
+        let mut kb: KBDLLHOOKSTRUCT = std::mem::zeroed();
+        kb.vkCode = vk;
+        kb.scanCode = scan;
+        kb.flags = if extended { LLKHF_EXTENDED } else { 0 };
+        let msg = if up { WM_KEYUP } else { WM_KEYDOWN };
+        msg_to_event(msg as WPARAM, &kb as *const _ as LPARAM).unwrap()
+    }
+
+    #[test]
+    fn generic_modifier_vks_resolve_to_distinct_left_right_keys() {
+        // Generic VK_SHIFT with left/right scan codes must map to distinct,
+        // storable labels (shift_l / shift_r), not the dropped "shift" label.
+        for (scan, expected) in [(0x2a, "shift_l"), (0x36, "shift_r")] {
+            let ev = unsafe { key_event(0x10, scan, false, true) };
+            match ev {
+                EventType::KeyRelease(k) => {
+                    assert_eq!(maps::key_to_string(&k).unwrap(), expected);
+                }
+                _ => panic!("expected a key release"),
+            }
+        }
+        // Generic VK_CONTROL with E0 distinguishes right ctrl.
+        let ev = unsafe { key_event(0x11, 0x1d, true, true) };
+        match ev {
+            EventType::KeyRelease(k) => assert_eq!(maps::key_to_string(&k).unwrap(), "ctrl_r"),
+            _ => panic!("expected a key release"),
+        }
+    }
 }
