@@ -6,7 +6,7 @@ use crate::{
     data::MonitorData,
     database::{Database, ImportMode},
     listener,
-    tinfo,
+    tinfo, twarn,
 };
 use chrono::{Duration, Local};
 use parking_lot::{Mutex, RwLock};
@@ -668,14 +668,19 @@ fn resolve_path(file: &mut String, dir: &Path) {
 /// Copy, never move, the old per-user app-data databases into the portable
 /// `db` directory on first run. The originals stay untouched so a rollback to
 /// a previous build keeps working, and an interrupted copy just retries.
+///
+/// Only the two main databases are migrated. Their `-wal`/`-shm` sidecars are
+/// deliberately NOT copied: replaying a stale WAL over a newer main file can
+/// silently revert months of history. `copy_database_consistently` opens each
+/// source read-only and uses `VACUUM INTO`, which folds any committed WAL
+/// content into a single static image with no sidecars.
 fn migrate_legacy_databases(db_dir: &Path) {
     let Some(legacy_dir) = std::env::var_os("APPDATA").map(|root| {
         std::path::PathBuf::from(root).join("top.keymouse.monitor")
     }) else {
         return;
     };
-    let files = ["monitor.sqlite", "activity.sqlite", "monitor.sqlite-wal", "monitor.sqlite-shm", "activity.sqlite-wal", "activity.sqlite-shm"];
-    for file in files {
+    for file in ["monitor.sqlite", "activity.sqlite"] {
         let source = legacy_dir.join(file);
         if !source.exists() {
             continue;
@@ -686,8 +691,9 @@ fn migrate_legacy_databases(db_dir: &Path) {
         if target.exists() {
             continue;
         }
-        if std::fs::copy(&source, &target).is_ok() {
-            tinfo!("storage", "已从 {} 复制 {}", legacy_dir.display(), file);
+        match crate::storage::copy_database_consistently(&source, &target) {
+            Ok(()) => tinfo!("storage", "已从 {} 迁移 {}", legacy_dir.display(), file),
+            Err(e) => twarn!("storage", "迁移 {} 失败：{}", file, e),
         }
     }
 }
