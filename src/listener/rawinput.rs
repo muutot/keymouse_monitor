@@ -194,8 +194,20 @@ pub fn start(
 
             let mut msg = mem::zeroed();
             // GetMessageA returns -1 on error; treating that as a message
-            // would dispatch a zeroed MSG in a tight loop.
-            while GetMessageA(&mut msg, null_mut(), 0, 0) > 0 {
+            // would dispatch a zeroed MSG in a tight loop, and falling out
+            // of the loop would stop Raw Input delivery with no log line.
+            loop {
+                let ret = GetMessageA(&mut msg, null_mut(), 0, 0);
+                if ret <= 0 {
+                    if ret == -1 {
+                        terror!(
+                            "rawinput",
+                            "Message loop failed (os error {}); input delivery is dead.",
+                            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+                        );
+                    }
+                    break;
+                }
                 if msg.message == WM_INPUT {
                     process_raw_input(msg.lParam);
                     // Raw Input messages must be passed to DefWindowProc so

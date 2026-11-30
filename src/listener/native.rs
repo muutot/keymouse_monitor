@@ -216,7 +216,21 @@ pub fn start(
             rearm_hooks();
 
             let mut msg = mem::zeroed();
-            while GetMessageA(&mut msg, null_mut(), 0, 0) > 0 {
+            // GetMessageA returns -1 on error: falling out of the loop here
+            // would silently uninstall the LL hooks (they die with this
+            // thread) and stop all capture without a single log line.
+            loop {
+                let ret = GetMessageA(&mut msg, null_mut(), 0, 0);
+                if ret <= 0 {
+                    if ret == -1 {
+                        terror!(
+                            "native",
+                            "Message loop failed (os error {}); input hooks are dead.",
+                            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+                        );
+                    }
+                    break;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }
