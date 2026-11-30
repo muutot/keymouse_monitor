@@ -73,7 +73,7 @@ export const delta = (now: number, prev: number) =>
   prev === 0 ? null : ((now - prev) / prev) * 100;
 export const appName = (a: string) =>
   a
-    .replace(/.exe$/i, "")
+    .replace(/\.exe$/i, "")
     .replace(/^code$/i, "Visual Studio Code")
     .replace(/^msedge$/i, "Microsoft Edge")
     .replace(/^chrome$/i, "Google Chrome")

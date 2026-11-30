@@ -7,6 +7,7 @@ import {
   reportCSV,
   appInsights,
   topShare,
+  appName,
   sessionBuckets,
   sessionHours,
   heatRgb,
@@ -17,6 +18,12 @@ import {
   RANGE_PRESETS,
 } from "./lib";
 describe("统计口径", () => {
+  it("appName 只去掉真正的 .exe 后缀", () => {
+    expect(appName("foo.exe")).toBe("foo");
+    expect(appName("foo.EXE")).toBe("foo");
+    expect(appName("fooXexe")).toBe("fooXexe");
+    expect(appName("code.exe")).toBe("Visual Studio Code");
+  });
   it("滚动不会混进鼠标点击", () =>
     expect(classify({ a: 10, m_left: 2, m_scroll_up: 8 })).toEqual({
       keys: 10,
