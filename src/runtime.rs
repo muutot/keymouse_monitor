@@ -255,9 +255,18 @@ impl Runtime {
         // timer keeps running (and keeps writing) while shutdown is reported
         // as failed.
         let _ = self.shutdown.send(true);
-        // Stop the foreground sampler and seal its open row gracefully.
+        // Stop the foreground sampler. The sampler thread may be mid-5s-sleep
+        // and is detached, so process exit will not wait for its own finish().
+        // Seal the open session synchronously here to avoid losing the tail
+        // segment (bounded to ROLL_AFTER_SECS); finish() is idempotent, so if
+        // the thread does run finish() afterwards it simply sees no open row.
         if let Some(flag) = self.fg_stop.lock().take() {
             flag.store(false, Ordering::Relaxed);
+        }
+        // finish() is a no-op when there is no open session (e.g. HTTP compat
+        // service that never started the sampler), so it is safe unconditionally.
+        if let Err(e) = self.foreground.finish() {
+            twarn!("runtime", "前台时长结算失败: {e}");
         }
         let timer = self.timer.lock().take();
         if let Some(t) = timer {
@@ -686,7 +695,10 @@ impl Runtime {
             }
             self.activity.lock().replace_import(&rows)?;
             if let Some(fg) = &foreground_rows {
-                self.foreground.replace_import(fg)?;
+                match mode {
+                    ImportMode::Merge => self.foreground.merge_import(fg)?,
+                    ImportMode::Overwrite => self.foreground.replace_import(fg)?,
+                }
             }
             Ok::<_, String>(())
         })();

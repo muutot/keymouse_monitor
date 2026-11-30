@@ -1932,7 +1932,10 @@ export default function App() {
                               <div className="fg-rank-time">
                                 <b>{duration(app.seconds)}</b>
                                 <small>
-                                  {((app.seconds / foreground.total_seconds) * 100).toFixed(1)}%
+                                  {(
+                                    (app.seconds / Math.max(1, foreground.total_seconds)) *
+                                    100
+                                  ).toFixed(1)}%
                                 </small>
                               </div>
                             </article>

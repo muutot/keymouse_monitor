@@ -406,6 +406,28 @@ impl UsageStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
+    /// Merge import: add backup seconds into existing buckets (for `mode=merge`).
+    pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for row in rows {
+            chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
+                .map_err(|_| "前台时长记录日期无效".to_string())?;
+            if row.seconds > i64::MAX as u64 || row.app.len() > 512 {
+                return Err("前台时长记录无效".into());
+            }
+            tx.execute(
+                "INSERT INTO daily_usage(local_date, process_name, seconds, category)
+                 VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(local_date, process_name) DO UPDATE SET
+                   seconds = seconds + excluded.seconds",
+                params![row.date, row.app, row.seconds as i64, categorize(&row.app).as_str()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     /// Idempotent restore: replace all rows with the backup's (date, app) data.
     pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
         let mut conn = self.conn.lock();
@@ -507,25 +529,33 @@ impl Sampler {
         let new_app = Self::usable(&app).map(|s| s.to_string());
         let mut open = self.open.lock();
         let mut prev_tick = self.prev_tick.lock();
-        // Same clamp as tick: a focus event right after wake must not swallow
-        // the sleep gap into the previous session.
+        // Sleep/suspend detection MUST run before the same-app shortcut. A
+        // focus event right after wake commonly targets the same app the user
+        // was in before sleeping; if it took the shortcut, the open session
+        // would never be sealed at the pre-sleep tick and the whole gap would
+        // be counted (see probe_same_app_focus_after_sleep...).
         let slept = prev_tick
             .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
             .unwrap_or(false);
-        let seal_at = if slept {
-            prev_tick.unwrap_or(now)
-        } else {
-            now
-        };
-        *prev_tick = Some(now);
-        let snapshot = open.clone();
-        // A focus switch between windows of the same process is not a session
-        // boundary for a per-app metric — just refresh the activity stamp.
-        if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
-            open.last_active = now;
+        if slept {
+            let seal_at = prev_tick.unwrap_or(now);
+            self.seal_and_reopen(seal_at, now, idle_secs, None, &mut open)?;
+            *prev_tick = Some(now);
             return Ok(());
         }
-        self.seal_and_reopen(seal_at, now, idle_secs, new_app.as_deref(), &mut open)
+        *prev_tick = Some(now);
+
+        let snapshot = open.clone();
+        // A focus switch between windows of the same process is not a session
+        // boundary for a per-app metric — just refresh the activity stamp, but
+        // never extend an idle session (that would re-open closed time).
+        if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
+            if idle_secs < IDLE_AFTER_SECS {
+                open.last_active = now;
+            }
+            return Ok(());
+        }
+        self.seal_and_reopen(now, now, idle_secs, new_app.as_deref(), &mut open)
     }
 
     /// Periodic tick for time-based boundaries only: sleep gap, idle close and
@@ -651,6 +681,9 @@ impl Sampler {
     }
     pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
         self.store.replace_import(rows)
+    }
+    pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
+        self.store.merge_import(rows)
     }
 }
 
@@ -831,6 +864,86 @@ mod tests {
         assert_eq!(cats.len(), 2);
         assert_eq!(cats[0].category, "code");
         assert_eq!(cats[0].seconds, 60);
+    }
+
+    #[test]
+    fn probe_same_app_focus_after_sleep_must_not_count_sleep_gap() {
+        let s = test_sampler();
+        // Session opens at t=100 on code.exe.
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        // Tick at t=110 establishes prev_tick=110 (no sleep yet).
+        s.tick(Some("code.exe"), 0, 110).unwrap();
+        // Simulate wake at t=1000 (>15s gap) with SAME app focus event.
+        s.on_focus_change(Arc::from("code.exe"), 0, 1000).unwrap();
+        s.finish_at(1000).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+        // Expected: 100..110 = 10s (sealed at prev tick); sleep gap 110..1000 NOT counted.
+        // Buggy: 100..1000 = 900s.
+        assert!(
+            code.seconds <= 20,
+            "sleep gap must not be counted; got {}s",
+            code.seconds
+        );
+    }
+
+    #[test]
+    fn probe_idle_then_recovery_reopens_and_counts() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        // Idle hits threshold: seal at last_active (100), no reopen.
+        s.tick(Some("code.exe"), IDLE_AFTER_SECS, 290).unwrap();
+        // Input recovers: idle low again, same app -> should reopen a new session.
+        s.on_focus_change(Arc::from("code.exe"), 0, 300).unwrap();
+        s.finish_at(320).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+        // 100..100 -> 0s (dropped) + 300..320 -> 20s
+        assert_eq!(code.seconds, 20, "idle gap must not be counted, only recovery segment");
+    }
+
+    #[test]
+    fn merge_import_adds_instead_of_replacing() {
+        let store = test_store();
+        store.add("code.exe", "2026-11-30", 60).unwrap();
+        let backup = vec![UsageBackupRow {
+            date: "2026-11-30".into(),
+            app: "code.exe".into(),
+            seconds: 40,
+        }];
+        store.merge_import(&backup).unwrap();
+        let rows = store.report("2026-11-30", "2026-11-30").unwrap();
+        assert_eq!(rows[0].seconds, 100, "merge must add 40 to existing 60");
+        // overwrite should still replace
+        store.replace_import(&backup).unwrap();
+        let rows = store.report("2026-11-30", "2026-11-30").unwrap();
+        assert_eq!(rows[0].seconds, 40, "overwrite must replace with 40");
+    }
+
+    #[test]
+    fn probe_migration_marker_blocks_re_aggregation() {
+        let dir = std::env::temp_dir().join(format!("keymouse-mig-probe-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("f.sqlite");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch("CREATE TABLE app_sessions(id INTEGER PRIMARY KEY, started_at INTEGER, ended_at INTEGER, duration_secs INTEGER, local_date TEXT, process_name TEXT, category TEXT);").unwrap();
+            c.execute("INSERT INTO app_sessions VALUES(1,0,30,30,'2026-11-30','code.exe','code')", []).unwrap();
+        }
+        let s1 = UsageStore::open(&path).unwrap();
+        assert_eq!(s1.report("0001-01-01","9999-12-31").unwrap()[0].seconds, 30);
+        drop(s1);
+        // Simulate a stale old-version write after migration.
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute("INSERT INTO app_sessions VALUES(2,0,30,30,'2026-11-30','code.exe','code')", []).unwrap();
+        }
+        let s2 = UsageStore::open(&path).unwrap();
+        let total = s2.report("0001-01-01","9999-12-31").unwrap()[0].seconds;
+        // Marker must prevent re-migration; stale old row is ignored.
+        assert_eq!(total, 30, "marker must block re-aggregation, got {}", total);
+        drop(s2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
