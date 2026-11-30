@@ -623,6 +623,13 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
   display: block; margin: 0 1px 5px; color: var(--faint);
   font-size: var(--font-caption); font-weight: 600; letter-spacing: .11em; text-transform: uppercase;
 }
+.keyboard-label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.heat-scale { display: inline-flex; align-items: center; gap: 6px; letter-spacing: normal; text-transform: none; white-space: nowrap; }
+.heat-scale i {
+  width: 68px; height: 5px; border-radius: var(--radius-sm);
+  background: linear-gradient(90deg,
+    #5898c8 0%, #4cae92 28%, #c39b3e 55%, #cf755f 78%, #9468c9 100%);
+}
 .keyboard-map { display: grid; gap: 3px; }
 .key-row { display: flex; gap: 3px; }
 .keyboard-extra { display: grid; grid-template-columns: 88px 132px; gap: 7px; }

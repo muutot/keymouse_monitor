@@ -549,7 +549,6 @@ function KeyboardMapImpl({
       </div>
     );
   };
-  const selectedKey = top[0]?.[0];
   return (
     <>
       <div className="keyboard-scroll">
@@ -560,9 +559,18 @@ function KeyboardMapImpl({
           >
             <div className="heatmap-zone heatmap-top-zone">
               <section className="keyboard-section keyboard-main-area">
-                <span className="keyboard-section-label">
-                  {hideFunctionRow ? "主键盘区" : "主键区 · Esc / F 区"}
-                </span>
+                <div className="keyboard-section-label keyboard-label-row">
+                  <span>
+                    {hideFunctionRow ? "主键盘区" : "主键区 · Esc / F 区"}
+                  </span>
+                  <span
+                    className="heat-scale"
+                    aria-label="热度从低到高"
+                    ref={legendRef}
+                  >
+                    低 <i /> 高
+                  </span>
+                </div>
                 {showMouseButtons && (
                   <div
                     className="keyboard-mouse-panel"
@@ -661,24 +669,6 @@ function KeyboardMapImpl({
             )}
           </div>
         </div>
-      </div>
-      <div className="heat-legend" ref={legendRef}>
-        <span>
-          {selectedKey ? (
-            <>
-              <b>{selectedKey.replaceAll("_", " ")}</b> ·{" "}
-              <span data-live-count={selectedKey}>
-                {formatCount(counts[selectedKey] ?? 0)}
-              </span>{" "}
-              次
-            </>
-          ) : (
-            "暂无键盘输入"
-          )}
-        </span>
-        <span>
-          低 <i /> 高
-        </span>
       </div>
     </>
   );
