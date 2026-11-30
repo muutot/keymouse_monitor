@@ -711,12 +711,6 @@ export default function App() {
       : navigation.find((n) => n.id === page)?.label;
   return (
     <WindowDragRegion className="app-shell">
-      <div className="ambient-scene" aria-hidden="true">
-        <span className="scene-orb scene-orb-a" />
-        <span className="scene-orb scene-orb-b" />
-        <span className="scene-orb scene-orb-c" />
-        <span className="scene-grid" />
-      </div>
       <aside className="sidebar" data-window-drag-blank>
         <div className="sidebar-dock" data-window-drag-blank>
           <a
