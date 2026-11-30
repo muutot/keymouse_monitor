@@ -83,6 +83,14 @@ const sortOptions: { value: SortKey; label: string }[] = [
   { value: "active", label: "活跃时长" },
   { value: "intensity", label: "输入强度" },
 ];
+const settingsTabs = [
+  { key: "appearance", label: "外观" },
+  { key: "startup", label: "启动" },
+  { key: "storage", label: "采集存储" },
+  { key: "backup", label: "数据备份" },
+  { key: "privacy", label: "隐私" },
+] as const;
+type SettingsTab = (typeof settingsTabs)[number]["key"];
 /**
  * Theme-native sort dropdown. The native <select> popup is drawn by the OS and
  * ignores the app theme entirely; this keeps every visual layer in-app. The
@@ -262,6 +270,7 @@ export default function App() {
   const [importText, setImportText] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("total");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [theme, setTheme] = useState(
     () => localStorage.getItem("keymouse-theme-v3") ?? "dark",
   );
@@ -969,8 +978,23 @@ export default function App() {
             </div>
           )}
           {page === "settings" ? (
-            <div className="settings-grid">
-              <div className="settings-column">
+            <>
+            <div className="settings-tabs" role="tablist" aria-label="偏好设置分组">
+              {settingsTabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === tab.key}
+                  className={settingsTab === tab.key ? "selected" : ""}
+                  onClick={() => setSettingsTab(tab.key)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="settings-tab-panel" role="tabpanel">
+              {settingsTab === "appearance" && (
               <Panel title="外观与体验" eyebrow="MAKE IT YOURS">
                 <div className="setting-row">
                   <div>
@@ -1102,8 +1126,8 @@ export default function App() {
                   </button>
                 </div>
               </Panel>
-              </div>
-              <div className="settings-column">
+              )}
+              {settingsTab === "startup" && (
               <Panel title="启动与系统" eyebrow="AT LOGIN">
                 <div className="setting-row">
                   <div>
@@ -1134,6 +1158,8 @@ export default function App() {
                   <Note>桌面端可用；浏览器预览无法修改系统启动项。</Note>
                 )}
               </Panel>
+              )}
+              {settingsTab === "storage" && (
               <Panel title="采集与存储" eyebrow="LOCAL FIRST">
                 <dl className="storage-info">
                   <div>
@@ -1193,6 +1219,8 @@ export default function App() {
                   立即保存
                 </button>
               </Panel>
+              )}
+              {settingsTab === "backup" && (
               <Panel title="数据备份" eyebrow="YOUR DATA, YOUR CONTROL">
                 <p className="body-copy">
                   JSON
@@ -1222,6 +1250,8 @@ export default function App() {
                   MongoDB 同步。恢复前会再次确认覆盖范围。
                 </Note>
               </Panel>
+              )}
+              {settingsTab === "privacy" && (
               <Panel
                 title="隐私边界"
                 eyebrow="BUILT TO BE PRIVATE"
@@ -1274,8 +1304,9 @@ export default function App() {
                   </button>
                 </div>
               </Panel>
-              </div>
+              )}
             </div>
+            </>
           ) : loading && !report ? (
             <div className="loading-state">
               <RefreshCw size={24} className="spinning" />

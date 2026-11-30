@@ -3683,3 +3683,26 @@ textarea { font-size: inherit; }
 .mouse-panel .mouse-side-two          { grid-column: 1; grid-row: 6; }
 .mouse-panel .mouse-right-side-one    { grid-column: 3; grid-row: 5; }
 .mouse-panel .mouse-right-side-two    { grid-column: 3; grid-row: 6; }
+
+/* Preferences: top-level secondary tabs. One group is shown at a time, so
+   unrelated settings never sit side by side with mismatched heights. */
+.settings-tabs {
+  position: relative; z-index: 2; display: flex; align-items: center; gap: 4px;
+  flex-wrap: wrap; margin-bottom: 14px; padding: 4px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.settings-tabs button {
+  min-height: 32px; padding: 0 14px; border-radius: var(--radius-xs);
+  color: var(--muted); font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
+}
+.settings-tabs button:hover { color: var(--text); background: rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
+.settings-tabs button.selected {
+  color: var(--primary-text); background: var(--primary-bg);
+  box-shadow: 0 2px 8px rgba(30,34,39,.14), inset 0 1px rgba(255,255,255,.32);
+}
+.settings-tab-panel { position: relative; z-index: 2; }
+@media (max-width: 560px) {
+  .settings-tabs { gap: 2px; padding: 3px; }
+  .settings-tabs button { flex: 1 1 auto; padding: 0 8px; }
+}
