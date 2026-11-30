@@ -946,4 +946,92 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Compare storage layouts on identical synthetic data (throwaway DBs).
+    /// Run: cargo test -p keymouse-monitor --lib storage_compare -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn storage_compare() {
+        use std::time::Instant;
+        let root = std::env::temp_dir().join(format!("keymouse-store-compare-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let apps = ["code.exe", "chrome.exe", "explorer.exe", "msedge.exe", "winword.exe"];
+        let days = 90u32;
+        let rows_per_day = 200u32; // ~5 sessions/hour across waking hours
+        let total = days * rows_per_day;
+        let secs_per_app = (30u64 * rows_per_day as u64 / apps.len() as u64) as i64;
+
+        // Layout A: current sessions table (id, started_at, ended_at, duration, date TEXT, app, category)
+        {
+            let p = root.join("a_sessions.sqlite");
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+                CREATE TABLE app_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER, ended_at INTEGER, duration_secs INTEGER, local_date TEXT, process_name TEXT, category TEXT);
+                CREATE INDEX idx_fg_date ON app_sessions(local_date);").unwrap();
+            let t = Instant::now();
+            for d in 0..days {
+                let date = format!("2026-{:02}-{:02}", 1 + d / 28, 1 + d % 28);
+                for r in 0..rows_per_day {
+                    let base = 1_760_000_000i64 + d as i64 * 86400 + r as i64 * 300;
+                    c.execute("INSERT INTO app_sessions(started_at,ended_at,duration_secs,local_date,process_name,category) VALUES(?1,?2,?3,?4,?5,?6)",
+                        params![base, base + 30, 30, date, apps[(r % apps.len() as u32) as usize], "code"]).unwrap();
+                }
+            }
+            let insert_ms = t.elapsed().as_secs_f64()*1e3;
+            let t = Instant::now();
+            let mut st = c.prepare("SELECT process_name,SUM(duration_secs) FROM app_sessions WHERE local_date BETWEEN ?1 AND ?2 GROUP BY process_name").unwrap();
+            let _: Vec<_> = st.query_map(params!["2026-01-01","2026-12-31"], |x| Ok((x.get::<_,String>(0)?, x.get::<_,i64>(1)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+            let query_ms = t.elapsed().as_secs_f64()*1e3;
+            let size = std::fs::metadata(&p).unwrap().len();
+            println!("STORE A sessions: {} rows, insert {:.0}ms, query {:.2}ms, {:.0}B/row, {:.2}MB", total, insert_ms, query_ms, size as f64/total as f64, size as f64/1e6);
+        }
+
+        // Layout B: per (date, app) aggregate — one row per app per day. Information-preserving for all reports.
+        {
+            let p = root.join("b_agg.sqlite");
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+                CREATE TABLE daily_usage(local_date TEXT, process_name TEXT, seconds INTEGER, category TEXT, PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;").unwrap();
+            let t = Instant::now();
+            for d in 0..days {
+                let date = format!("2026-{:02}-{:02}", 1 + d / 28, 1 + d % 28);
+                for (i, app) in apps.iter().enumerate() {
+                    c.execute("INSERT INTO daily_usage VALUES(?1,?2,?3,?4)", params![date, app, secs_per_app, "code"]).unwrap();
+                }
+            }
+            let insert_ms = t.elapsed().as_secs_f64()*1e3;
+            let t = Instant::now();
+            let mut st = c.prepare("SELECT process_name,SUM(seconds) FROM daily_usage WHERE local_date BETWEEN ?1 AND ?2 GROUP BY process_name").unwrap();
+            let _: Vec<_> = st.query_map(params!["2026-01-01","2026-12-31"], |x| Ok((x.get::<_,String>(0)?, x.get::<_,i64>(1)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+            let query_ms = t.elapsed().as_secs_f64()*1e3;
+            let size = std::fs::metadata(&p).unwrap().len();
+            let rows = days * apps.len() as u32;
+            println!("STORE B daily_agg: {} rows, insert {:.0}ms, query {:.2}ms, {:.0}B/row, {:.2}MB", rows, insert_ms, query_ms, size as f64/rows as f64, size as f64/1e6);
+        }
+
+        // Layout C: B + integer date key (YYYYMMDD) instead of TEXT
+        {
+            let p = root.join("c_agg_int.sqlite");
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+                CREATE TABLE daily_usage(local_date INTEGER, process_name TEXT, seconds INTEGER, category TEXT, PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;").unwrap();
+            let t = Instant::now();
+            for d in 0..days {
+                let date = 20260101 + d as i64;
+                for app in apps.iter() {
+                    c.execute("INSERT INTO daily_usage VALUES(?1,?2,?3,?4)", params![date, app, secs_per_app, "code"]).unwrap();
+                }
+            }
+            let insert_ms = t.elapsed().as_secs_f64()*1e3;
+            let t = Instant::now();
+            let mut st = c.prepare("SELECT process_name,SUM(seconds) FROM daily_usage WHERE local_date BETWEEN ?1 AND ?2 GROUP BY process_name").unwrap();
+            let _: Vec<_> = st.query_map(params![20260101,20261231], |x| Ok((x.get::<_,String>(0)?, x.get::<_,i64>(1)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+            let query_ms = t.elapsed().as_secs_f64()*1e3;
+            let size = std::fs::metadata(&p).unwrap().len();
+            let rows = days * apps.len() as u32;
+            println!("STORE C daily_agg_int: {} rows, insert {:.0}ms, query {:.2}ms, {:.0}B/row, {:.2}MB", rows, insert_ms, query_ms, size as f64/rows as f64, size as f64/1e6);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
