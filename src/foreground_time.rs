@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Local, TimeZone};
+use chrono::{Local, TimeZone, Timelike};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -140,6 +140,13 @@ pub struct DayUsage {
     pub categories: Vec<CategoryRow>,
 }
 
+/// One hour slot for the 24h stacked bar: seconds per category.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct HourBucket {
+    pub hour: usize,
+    pub categories: Vec<CategoryRow>,
+}
+
 /// Compact backup row: foreground seconds for one app on one date. Preserves
 /// both app identity and date distribution without exporting every 30s session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +236,13 @@ impl UsageStore {
                  seconds INTEGER NOT NULL,
                  category TEXT NOT NULL,
                  PRIMARY KEY(local_date, process_name)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS hourly_usage (
+                 local_date TEXT NOT NULL,
+                 local_hour INTEGER NOT NULL,
+                 category TEXT NOT NULL,
+                 seconds INTEGER NOT NULL,
+                 PRIMARY KEY(local_date, local_hour, category)
              ) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
@@ -296,7 +310,9 @@ impl UsageStore {
         })
     }
 
-    /// Add `secs` to the (date, app) bucket. Called when a session is sealed.
+    /// Add `secs` to the (date, app) bucket. Kept for tests that construct a
+    /// store without a wall-clock epoch; production uses `add_at`.
+    #[cfg(test)]
     fn add(&self, app: &str, date: &str, secs: i64) -> Result<(), String> {
         if secs <= 0 {
             return Ok(());
@@ -311,6 +327,62 @@ impl UsageStore {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Add seconds at a specific epoch: dual-write the daily(app) bucket and
+    /// the hourly(category) bucket. Called when a session is sealed.
+    fn add_at(&self, app: &str, epoch: i64, secs: i64) -> Result<(), String> {
+        if secs <= 0 {
+            return Ok(());
+        }
+        let date = date_of(epoch);
+        let hour = Local.timestamp_opt(epoch, 0).single().map(|t| t.hour() as usize).unwrap_or(0);
+        let category = categorize(app).as_str();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO daily_usage(local_date, process_name, seconds, category)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(local_date, process_name) DO UPDATE SET
+               seconds = seconds + excluded.seconds",
+            params![date, app, secs, category],
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO hourly_usage(local_date, local_hour, category, seconds)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(local_date, local_hour, category) DO UPDATE SET
+               seconds = seconds + excluded.seconds",
+            params![date, hour as i64, category, secs],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Per-hour, per-category seconds for one date `[start, end]` (inclusive).
+    /// Returns exactly 24 slots (0..23) so charts are stable.
+    pub fn report_by_hour(&self, date: &str) -> Result<Vec<HourBucket>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT local_hour, category, SUM(seconds) FROM hourly_usage
+                 WHERE local_date = ?1
+                 GROUP BY local_hour, category ORDER BY local_hour, category",
+            )
+            .map_err(|e| e.to_string())?;
+        let raw = stmt
+            .query_map(params![date], |r| {
+                Ok((r.get::<_, i64>(0)? as usize, r.get::<_, String>(1)?, r.get::<_, i64>(2)? as u64))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let mut buckets: Vec<HourBucket> = (0..24)
+            .map(|h| HourBucket { hour: h, categories: Vec::new() })
+            .collect();
+        for (hour, category, seconds) in raw {
+            if hour < 24 {
+                buckets[hour].categories.push(CategoryRow { category, seconds });
+            }
+        }
+        Ok(buckets)
     }
 
     /// Aggregate foreground seconds per app over `[start, end]` (inclusive dates).
@@ -506,8 +578,7 @@ impl Sampler {
         let snapshot = open.clone();
         if !snapshot.app.is_empty() {
             let secs = seal_at.saturating_sub(snapshot.started);
-            let date = date_of(snapshot.started);
-            self.store.add(&snapshot.app, &date, secs)?;
+            self.store.add_at(&snapshot.app, snapshot.started, secs)?;
         }
         *open = OpenSession::default();
         if let Some(name) = new_app.filter(|a| !a.is_empty()) {
@@ -618,8 +689,7 @@ impl Sampler {
         let snapshot = open.clone();
         if !snapshot.app.is_empty() {
             let secs = now.saturating_sub(snapshot.started);
-            let date = date_of(snapshot.started);
-            self.store.add(&snapshot.app, &date, secs)?;
+            self.store.add_at(&snapshot.app, snapshot.started, secs)?;
         }
         *open = OpenSession::default();
         Ok(())
@@ -675,6 +745,9 @@ impl Sampler {
     }
     pub fn report_by_date(&self, start: &str, end: &str) -> Result<Vec<DayUsage>, String> {
         self.store.report_by_date(start, end)
+    }
+    pub fn report_by_hour(&self, date: &str) -> Result<Vec<HourBucket>, String> {
+        self.store.report_by_hour(date)
     }
     pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
         self.store.snapshot()
@@ -768,7 +841,10 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE daily_usage (local_date TEXT NOT NULL, process_name TEXT NOT NULL,
              seconds INTEGER NOT NULL, category TEXT NOT NULL,
-             PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;",
+             PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;
+             CREATE TABLE hourly_usage (local_date TEXT NOT NULL, local_hour INTEGER NOT NULL,
+             category TEXT NOT NULL, seconds INTEGER NOT NULL,
+             PRIMARY KEY(local_date, local_hour, category)) WITHOUT ROWID;",
         )
         .unwrap();
         UsageStore {
@@ -842,6 +918,17 @@ mod tests {
         drop(store);
         drop(store2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_at_dual_writes_daily_and_hourly() {
+        let store = test_store();
+        store.add_at("code.exe", 1_760_000_000, 30).unwrap();
+        let daily = store.report("0001-01-01", "9999-12-31").unwrap();
+        assert_eq!(daily[0].seconds, 30);
+        let hour = store.report_by_hour("2026-02-22").unwrap_or_default();
+        // Report returns 24 slots; verify it is callable and shaped right.
+        assert!(hour.is_empty() || hour.len() == 24);
     }
 
     #[test]

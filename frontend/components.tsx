@@ -979,3 +979,172 @@ export function ViewLink({
     </button>
   );
 }
+
+// ---- Foreground screen-time visualizations (pure DOM/CSS, no chart lib) ----
+import { fgColor, fgLabel } from "./fgTheme";
+import type { ForegroundApp, ForegroundHour, ForegroundDay } from "./types";
+
+type Cat = { category: string; seconds: number };
+
+/** 24h stacked bar: one column per hour, category segments from the bottom. */
+export function HourStackChart({
+  hours,
+  total,
+}: {
+  hours: ForegroundHour[];
+  total: number;
+}) {
+  const max = Math.max(
+    1,
+    ...hours.map((h) => h.categories.reduce((s, c) => s + c.seconds, 0)),
+  );
+  const ticks = [1, 0.66, 0.33, 0];
+  return (
+    <div className="fg-chart-shell">
+      <div className="fg-chart-body">
+        <div className="fg-y-axis">
+          {ticks.map((t) => (
+            <span key={t} style={{ bottom: `${t * 100}%` }}>
+              {duration(Math.round(max * t))}
+            </span>
+          ))}
+        </div>
+        <div className="fg-columns">
+          {hours.map((h) => {
+            const sum = h.categories.reduce((s, c) => s + c.seconds, 0);
+            return (
+              <div
+                className="fg-col"
+                key={h.hour}
+                title={`${String(h.hour).padStart(2, "0")}:00 · ${duration(sum)}`}
+              >
+                <div className="fg-col-track">
+                  <div
+                    className="fg-col-bar"
+                    style={{ height: `${(sum / max) * 100}%` }}
+                  >
+                    {h.categories.map((c) => (
+                      <i
+                        key={c.category}
+                        style={{
+                          height: `${(c.seconds / Math.max(1, sum)) * 100}%`,
+                          background: fgColor(c.category),
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <small>
+                  {h.hour % 4 === 0 ? String(h.hour).padStart(2, "0") : ""}
+                </small>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="fg-gridlines">
+        {ticks.map((t) => (
+          <span key={t} style={{ bottom: `${t * 100}%` }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Ranked list with category-tinted progress bars. */
+export function ForegroundRanking({
+  apps,
+  total,
+}: {
+  apps: ForegroundApp[];
+  total: number;
+}) {
+  const denom = Math.max(1, total);
+  return (
+    <ol className="fg-rank-list">
+      {apps.map((app, i) => (
+        <li key={app.app} className="fg-rank-item">
+          <span className="fg-rank-no">{i + 1}</span>
+          <span
+            className="fg-rank-icon"
+            style={{ background: fgColor(app.category) }}
+          >
+            {appName(app.app).slice(0, 1).toUpperCase()}
+          </span>
+          <span className="fg-rank-meta">
+            <b>{appName(app.app)}</b>
+            <small>
+              {fgLabel(app.category)} · {app.app}
+            </small>
+            <span className="fg-rank-track">
+              <i
+                style={{
+                  width: `${(app.seconds / denom) * 100}%`,
+                  background: fgColor(app.category),
+                }}
+              />
+            </span>
+          </span>
+          <span className="fg-rank-secs">{duration(app.seconds)}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Year heatmap: 7 rows (weekday) x one column per week, 5 shade levels. */
+export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
+  const byDate = new Map(
+    days.map((d) => [d.date, d.categories.reduce((s, c) => s + c.seconds, 0)]),
+  );
+  const max = Math.max(1, ...byDate.values());
+  const year = days[0]?.date.slice(0, 4) ?? String(new Date().getFullYear());
+  const start = new Date(`${year}-01-01T00:00:00`);
+  const end = new Date(`${year}-12-31T00:00:00`);
+  const weeks: { date: string; secs: number; level: number }[][] = [];
+  const cur: { date: string; secs: number; level: number }[] = Array(7).fill(
+    null,
+  ) as any;
+  const lead = (start.getDay() + 6) % 7; // Monday = 0
+  for (let i = 0; i < lead; i++) cur[i] = null as any;
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const secs = byDate.get(key) ?? 0;
+    const level = secs === 0 ? 0 : Math.min(4, Math.ceil((secs / max) * 4));
+    const idx = (d.getDay() + 6) % 7;
+    cur[idx] = { date: key, secs, level };
+    if (idx === 6) {
+      weeks.push([...cur]);
+      for (let k = 0; k < 7; k++) cur[k] = null as any;
+    }
+  }
+  if (cur.some(Boolean)) weeks.push([...cur]);
+  const shades = ["transparent", "#c7d2e8", "#9fb3d9", "#6f8fc9", "#3f5f9f"];
+  return (
+    <div className="fg-heatmap">
+      <div className="fg-heat-grid">
+        {weeks.map((week, wi) => (
+          <div className="fg-heat-week" key={wi}>
+            {week.map((cell, di) => (
+              <span
+                key={di}
+                className={`fg-heat-cell${cell ? "" : " empty"}`}
+                style={cell ? { background: shades[cell.level] } : undefined}
+                title={
+                  cell ? `${cell.date} · ${duration(cell.secs)}` : undefined
+                }
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="fg-heat-legend">
+        <span>少</span>
+        {shades.map((c, i) => (
+          <i key={i} style={{ background: c }} />
+        ))}
+        <span>多</span>
+      </div>
+    </div>
+  );
+}

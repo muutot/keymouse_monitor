@@ -34,6 +34,8 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ForegroundReport, Page, Report, Status } from "./types";
+import { fgColor, fgLabel } from "./fgTheme";
+import { HourStackChart, ForegroundRanking, YearHeatmap } from "./components";
 import {
   appName,
   dateKey,
@@ -220,32 +222,6 @@ function Dialog({
     </dialog>
   );
 }
-// Foreground-time category palette. Uses existing theme variables so both
-// light and dark themes stay legible; "other" is deliberately neutral.
-const FG_CATEGORY_COLOR: Record<string, string> = {
-  code: "var(--accent-blue)",
-  browse: "var(--accent-mint)",
-  office: "var(--accent-lavender)",
-  talk: "var(--accent-amber, var(--accent-blue))",
-  design: "var(--accent-rose, var(--accent-lavender))",
-  video: "var(--accent-red, var(--accent-blue))",
-  game: "var(--accent-green, var(--accent-mint))",
-  other: "var(--faint)",
-};
-const FG_CATEGORY_LABEL: Record<string, string> = {
-  code: "开发",
-  browse: "浏览",
-  office: "办公",
-  talk: "沟通",
-  design: "设计",
-  video: "影音",
-  game: "游戏",
-  other: "其它",
-};
-function fgColor(category: string): string {
-  return FG_CATEGORY_COLOR[category] ?? FG_CATEGORY_COLOR.other;
-}
-
 export default function App() {
   const panelMode =
     window.location.hash === "#panel" ||
@@ -1912,87 +1888,22 @@ export default function App() {
                             </strong>
                           </div>
                         </div>
-                        <div className="fg-ranking">
-                          {foreground.apps.map((app) => (
-                            <article className="fg-ranking-row" key={app.app}>
-                              <div className="fg-rank-app">
-                                <span className="app-avatar app-0">
-                                  {appName(app.app).slice(0, 1).toUpperCase()}
-                                </span>
-                                <div>
-                                  <b>{appName(app.app)}</b>
-                                  <small>{app.app}</small>
-                                </div>
-                              </div>
-                              <div className="fg-rank-bar">
-                                <i
-                                  style={{
-                                    width:
-                                      (
-                                        (app.seconds /
-                                          Math.max(1, foreground.total_seconds)) *
-                                        100
-                                      ).toFixed(1) + "%",
-                                  }}
-                                />
-                              </div>
-                              <div className="fg-rank-time">
-                                <b>{duration(app.seconds)}</b>
-                                <small>
-                                  {(
-                                    (app.seconds / Math.max(1, foreground.total_seconds)) *
-                                    100
-                                  ).toFixed(1)}%
-                                </small>
-                              </div>
-                            </article>
-                          ))}
-                        </div>
+                        <ForegroundRanking apps={foreground.apps} total={foreground.total_seconds} />
                         {foreground.categories.length > 0 && (
                           <div className="fg-category-legend">
                             {foreground.categories.map((cat) => (
                               <span key={cat.category}>
                                 <i style={{ background: fgColor(cat.category) }} />
-                                {FG_CATEGORY_LABEL[cat.category] ?? cat.category}
+                                {fgLabel(cat.category)}
                                 <b>{duration(cat.seconds)}</b>
                               </span>
                             ))}
                           </div>
                         )}
-                        {foreground.by_date.length > 1 && (
-                          <div className="fg-chart-wrap">
-                            <div className="fg-chart-title">每日前台时长（按类别堆叠）</div>
-                            <div className="fg-stacked-chart">
-                              {foreground.by_date.map((day) => {
-                                const dayTotal = day.categories.reduce(
-                                  (sum, c) => sum + c.seconds,
-                                  0,
-                                );
-                                return (
-                                  <div className="fg-bar-col" key={day.date} title={`${day.date} · ${duration(dayTotal)}`}>
-                                    <div className="fg-bar-track">
-                                      {day.categories.map((cat) => (
-                                        <i
-                                          key={cat.category}
-                                          style={{
-                                            background: fgColor(cat.category),
-                                            height:
-                                              (
-                                                (cat.seconds /
-                                                  Math.max(1, dayTotal)) *
-                                                100
-                                              ).toFixed(1) + "%",
-                                          }}
-                                        />
-                                      ))}
-                                    </div>
-                                    <small>{day.date.slice(5)}</small>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
+                        <div className="fg-chart-wrap">
+                          <div className="fg-chart-title">24 小时前台时长（按类别堆叠）</div>
+                          <HourStackChart hours={foreground.by_hour} total={foreground.total_seconds} />
+                        </div>
                       </>
                     ) : (
                       <Empty text="暂无前台占用记录（采集器启动后每 5 秒采样一次）" />
@@ -2001,6 +1912,14 @@ export default function App() {
                       前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3
                       分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。
                     </Note>
+                  </Panel>
+                  <Panel title="时段分布" eyebrow="ACTIVITY HEATMAP">
+                    {foreground && foreground.by_date.length > 0 ? (
+                      <YearHeatmap days={foreground.by_date} />
+                    ) : (
+                      <Empty text="暂无热力数据" />
+                    )}
+                    <Note>按当前所选时段着色，颜色越深表示该日前台时长越长。</Note>
                   </Panel>
                 </>
               )}

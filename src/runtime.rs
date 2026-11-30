@@ -325,9 +325,25 @@ impl Runtime {
                 })
             })
             .collect();
+        // Hour-of-day distribution for the end date (the day being viewed in
+        // day mode). Each slot has per-category seconds for the 24h stacked bar.
+        let by_hour: Vec<Value> = self
+            .foreground
+            .report_by_hour(end)?
+            .iter()
+            .map(|h| {
+                json!({
+                    "hour": h.hour,
+                    "categories": h.categories.iter().map(|c| json!({
+                        "category": c.category, "seconds": c.seconds
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
         Ok(json!({
             "start": start, "end": end, "total_seconds": total,
             "apps": apps, "categories": categories, "by_date": by_date,
+            "by_hour": by_hour,
         }))
     }
     /// Release large report/session snapshots when all UIs have closed.

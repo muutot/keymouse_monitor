@@ -23,7 +23,15 @@ export async function getForegroundTime(
   demo: boolean,
 ): Promise<ForegroundReport> {
   if (demo || !desktop)
-    return { start, end, total_seconds: 0, apps: [], categories: [], by_date: [] };
+    return {
+      start,
+      end,
+      total_seconds: 0,
+      apps: [],
+      categories: [],
+      by_date: [],
+      by_hour: [],
+    };
   return invoke("get_foreground_time", { start, end });
 }
 export async function getStatus(demo: boolean): Promise<Status> {
