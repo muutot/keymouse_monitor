@@ -1816,7 +1816,7 @@ body::after { opacity: var(--glass-noise); }
 .session-duration-list { display: grid; gap: 10px; }
 .app-composition-row {
   display: grid;
-  grid-template-columns: minmax(118px, 1fr) minmax(88px, 1.3fr) 76px;
+  grid-template-columns: minmax(118px, 1fr) minmax(88px, 1.3fr) auto;
   align-items: center;
   gap: 10px;
   min-height: 38px;
@@ -2002,7 +2002,7 @@ body::after { opacity: var(--glass-noise); }
 }
 
 @media (max-width: 1100px) {
-  .app-composition-row { grid-template-columns: minmax(108px, 1fr) minmax(76px, 1.2fr) 70px; }
+  .app-composition-row { grid-template-columns: minmax(108px, 1fr) minmax(76px, 1.2fr) auto; }
   .app-stack-caption { font-size: var(--font-caption); }
 }
 @media (max-width: 760px) {
