@@ -16,7 +16,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use futures::stream::Stream;
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
@@ -27,6 +27,7 @@ use tower_http::services::ServeDir;
 use crate::{
     data::MonitorData,
     database::{Database, ExportProgress, ImportMode},
+    runtime::Runtime,
     tdebug, tinfo,
 };
 
@@ -36,6 +37,7 @@ type ExportSessions = Arc<RwLock<HashMap<String, watch::Sender<Option<(u64, u64,
 
 #[derive(Clone)]
 pub struct AppState {
+    pub runtime: Arc<Runtime>,
     pub data: Arc<RwLock<MonitorData>>,
     pub db: Arc<Mutex<Database>>,
     pub change_tx: watch::Sender<()>,
@@ -561,49 +563,27 @@ async fn import_handler(
             Json(json!({"error": format!("Invalid JSON body: {}", e)})),
         )
     })?;
-    let db = state.db.clone();
-    let data = state.data.clone();
-    let today = Local::now().format("%Y-%m-%d").to_string();
+    let runtime = state.runtime.clone();
     let start = Instant::now();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let (has_today, today_counts): (bool, HashMap<String, u64>) =
-            serde_json::from_str(&json_str)
-                .ok()
-                .and_then(|v: Value| {
-                    v.get("records").and_then(|r| r.as_object()).map(|records| {
-                        let counts = records
-                            .get(&today)
-                            .cloned()
-                            .and_then(|v| serde_json::from_value(v).ok())
-                            .unwrap_or_default();
-                        (records.contains_key(&today), counts)
-                    })
-                })
-                .unwrap_or_default();
-
-        {
-            let mut db_guard = db.lock();
-            db_guard.import_from_json(&json_str, mode)?;
-        }
-        if has_today || !today_counts.is_empty() {
-            let mut guard = data.write();
-            guard.import_today_data(&today_counts, mode);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Database import task panicked."})),
-        )
-    })?
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("Import failed: {}", e)})),
-        )
-    })?;
+    // Route through Runtime::import so the HTTP path obeys the same guard
+    // discipline as the desktop command: pause capture, flush the pending
+    // snapshot first, hold the operation lock, and reload the in-memory
+    // snapshot from the database afterwards. Calling the database directly
+    // here raced the save loop and dropped imported data.
+    tokio::task::spawn_blocking(move || runtime.import(&json_str, mode))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "Database import task panicked."})),
+            )
+        })?
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": format!("Import failed: {}", e)})),
+            )
+        })?;
     let duration_ms = start.elapsed().as_millis();
     tinfo!(
         "api",

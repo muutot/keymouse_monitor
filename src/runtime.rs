@@ -526,7 +526,17 @@ impl Runtime {
         }))
         .map_err(|e| e.to_string())
     }
-    pub fn import(&self, text: &str) -> Result<(), String> {
+    /// Single import entry point shared by the desktop command and the HTTP
+    /// compat API. The desktop passes `Overwrite` (restore backup); the HTTP
+    /// layer forwards the caller's mode (overwrite / merge).
+    ///
+    /// Guard discipline: pause capture, flush the pending snapshot so it
+    /// cannot later overwrite imported rows, hold `operation` for the whole
+    /// import, and only then swap in a fresh in-memory snapshot reloaded from
+    /// the database. The previous HTTP path skipped all of this and raced the
+    /// save loop: a flush batch captured before the import replayed a stale
+    /// full-day replace over the imported day and silently dropped it.
+    pub fn import(&self, text: &str, mode: ImportMode) -> Result<(), String> {
         if text.len() > 100 * 1024 * 1024 {
             return Err("导入文件超过 100MB 限制".into());
         }
@@ -597,11 +607,7 @@ impl Runtime {
             })
             .unwrap_or_default();
         let result = (|| {
-            db.import_from_json_with_dates(
-                &legacy.to_string(),
-                ImportMode::Overwrite,
-                import_dates,
-            )?;
+            db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)?;
             for meta in metadata {
                 db.upsert_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps)?;
                 db.upsert_daily_app_stats(&meta.date, &meta.apps)?;
@@ -841,8 +847,8 @@ mod tests {
         assert_eq!(value["unflushed_snapshot"], true);
         assert!(value["save_error"].is_null());
         let restored = runtime();
-        restored.import(&backup).unwrap();
-        restored.import(&backup).unwrap();
+        restored.import(&backup, ImportMode::Overwrite).unwrap();
+        restored.import(&backup, ImportMode::Overwrite).unwrap();
         let today = Local::now().format("%Y-%m-%d").to_string();
         let r = restored.report(&today, &today).unwrap();
         assert_eq!(r["current"]["totals"]["total"], 22);
@@ -861,7 +867,7 @@ mod tests {
         assert!(value["save_error"].as_str().unwrap().contains("readonly"));
         // The day DB already saved successfully; the backup must not add it.
         let restored = runtime();
-        restored.import(&backup).unwrap();
+        restored.import(&backup, ImportMode::Overwrite).unwrap();
         let today = Local::now().format("%Y-%m-%d").to_string();
         let r = restored.report(&today, &today).unwrap();
         assert_eq!(r["current"]["totals"]["total"], 11);
@@ -977,8 +983,8 @@ mod tests {
         seed(&rt);
         let text = rt.export().unwrap();
         let restored = runtime();
-        restored.import(&text).unwrap();
-        restored.import(&text).unwrap();
+        restored.import(&text, ImportMode::Overwrite).unwrap();
+        restored.import(&text, ImportMode::Overwrite).unwrap();
         let today = Local::now().format("%Y-%m-%d").to_string();
         let r = restored.report(&today, &today).unwrap();
         assert_eq!(r["current"]["totals"]["total"], 11);
@@ -1015,6 +1021,34 @@ mod tests {
             "metadata": []
         })
         .to_string();
-        assert!(rt.import(&bad).is_err());
+        assert!(rt.import(&bad, ImportMode::Overwrite).is_err());
+    }
+
+    /// Regression for the old HTTP import path: it called the database
+    /// directly without pausing capture or flushing first, so a save batch
+    /// captured before the import replayed a stale full-day replace over the
+    /// imported day and silently dropped it. The shared guard (pause → flush →
+    /// import → reload snapshot) must leave the live view EXACTLY at the
+    /// imported counts, with no residue from the unflushed session.
+    #[test]
+    fn import_overwrite_replaces_unflushed_live_counts() {
+        let rt = runtime();
+        seed(&rt); // 7 keys + 3 clicks + 1 scroll, all unflushed
+        assert!(rt.data.read().has_pending_changes());
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let imported = json!({
+            "records": { &today: { "a": 100u64 } }
+        })
+        .to_string();
+        rt.import(&imported, ImportMode::Overwrite).unwrap();
+        let live = rt.data.read().get_key_counts();
+        assert_eq!(live.get("a"), Some(&100), "live view must equal the imported snapshot");
+        assert_eq!(live.len(), 1, "no residue from the unflushed session may survive");
+        assert!(!rt.data.read().has_pending_changes(), "imported snapshot is the persisted truth");
+        // The saved database holds the imported day too.
+        assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&100));
+        // And a fresh report does not resurrect the pre-import counts.
+        let r = rt.report(&today, &today).unwrap();
+        assert_eq!(r["current"]["totals"]["total"], 100);
     }
 }

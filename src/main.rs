@@ -22,6 +22,7 @@ async fn main() {
         .await
         .expect("collector startup failed");
     let state = AppState {
+        runtime: rt.clone(),
         data: rt.data.clone(),
         db: rt.db.clone(),
         change_tx: rt.change_tx.clone(),

@@ -214,7 +214,7 @@ async fn export_data(state: tauri::State<'_, DesktopState>) -> Result<String, St
 #[tauri::command]
 async fn import_data(state: tauri::State<'_, DesktopState>, text: String) -> Result<(), String> {
     let rt = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || rt.import(&text))
+    tauri::async_runtime::spawn_blocking(move || rt.import(&text, keymouse_monitor::database::ImportMode::Overwrite))
         .await
         .map_err(|e| e.to_string())?
 }
