@@ -1534,6 +1534,10 @@ impl MongoBackend {
     fn clear_all_secure(&self) -> Result<(), String> {
         let col = self.secure_collection();
         let apps = self.secure_app_collection();
+        // The plain summary collection is written in secure mode too
+        // (`upsert_daily_summary` has no sync-mode branch), so it must be
+        // cleared as well — leftover peaks would survive a failover.
+        let summary = self.summary_collection();
         self.rt.block_on(async {
             col.delete_many(doc! {})
                 .await
@@ -1541,6 +1545,10 @@ impl MongoBackend {
             apps.delete_many(doc! {})
                 .await
                 .map_err(|e| format!("clear secure app stats: {e}"))?;
+            summary
+                .delete_many(doc! {})
+                .await
+                .map_err(|e| format!("clear secure summary: {e}"))?;
             Ok::<(), String>(())
         })?;
         Ok(())
