@@ -166,6 +166,17 @@ pub fn vk_to_string(vk: u32) -> Option<&'static str> {
         17 => Some("ctrl"), 162 => Some("ctrl_l"), 163 => Some("ctrl_r"),
         18 => Some("alt"), 164 => Some("alt_l"), 165 => Some("alt_r"),
         93 => Some("menu"),
+        // Media keys arrive as Key::Unknown(vk) (rdev has no Media variants);
+        // these labels match slots.rs KEY_MEDIA_LABELS so new sessions write
+        // the same c1651.. columns the legacy importer already maps to,
+        // instead of fragmenting into unknown_{vk} columns.
+        173 => Some("media_volume_mute"),
+        174 => Some("media_volume_down"),
+        175 => Some("media_volume_up"),
+        176 => Some("media_next_track"),
+        177 => Some("media_prev_track"),
+        178 => Some("media_stop"),
+        179 => Some("media_play_pause"),
         186 => Some(";"), 187 => Some("="), 188 => Some(","), 189 => Some("-"),
         190 => Some("."), 191 => Some("/"), 192 => Some("`"),
         219 => Some("["), 220 => Some("backslash"), 221 => Some("]"), 222 => Some("'"),
@@ -287,6 +298,19 @@ mod tests {
         assert_eq!(key_to_string(&Key::Unknown(48)), Some("0".into()));
         assert_eq!(key_to_string(&Key::Unknown(65)), Some("a".into()));
         assert_eq!(key_to_string(&Key::Unknown(112)), Some("f1".into()));
+    }
+
+    #[test]
+    fn media_vks_map_to_slot_labels() {
+        // The listener chain can only produce these via Key::Unknown(vk);
+        // the labels must equal slots.rs KEY_MEDIA_LABELS so both write c1651..
+        assert_eq!(key_to_string(&Key::Unknown(173)), Some("media_volume_mute".into()));
+        assert_eq!(key_to_string(&Key::Unknown(174)), Some("media_volume_down".into()));
+        assert_eq!(key_to_string(&Key::Unknown(175)), Some("media_volume_up".into()));
+        assert_eq!(key_to_string(&Key::Unknown(176)), Some("media_next_track".into()));
+        assert_eq!(key_to_string(&Key::Unknown(177)), Some("media_prev_track".into()));
+        assert_eq!(key_to_string(&Key::Unknown(178)), Some("media_stop".into()));
+        assert_eq!(key_to_string(&Key::Unknown(179)), Some("media_play_pause".into()));
     }
 
     #[test]

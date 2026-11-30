@@ -157,11 +157,19 @@ pub fn init_logger(config: &LogConfig) {
         .with_default_directive(default_directive.parse().unwrap())
         .from_env_lossy();
     let filter = if use_app_only {
-        filter.add_directive(
-            format!("keymouse_monitor={}", config.level)
-                .parse()
-                .unwrap(),
-        )
+        // A typo like "warning" must not panic during startup: fall back to
+        // the app default instead. The valid set is tracing's own.
+        let directive = format!("keymouse_monitor={}", config.level);
+        match directive.parse() {
+            Ok(parsed) => filter.add_directive(parsed),
+            Err(_) => {
+                eprintln!(
+                    "未知日志级别 \"{}\"（支持 off/error/warn/info/debug/trace），已回落为 info。",
+                    config.level
+                );
+                filter.add_directive("keymouse_monitor=info".parse().unwrap())
+            }
+        }
     } else {
         filter
     };

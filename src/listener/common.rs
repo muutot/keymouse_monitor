@@ -57,7 +57,12 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
         // SetWinEventHook(EVENT_SYSTEM_FOREGROUND) callback, so there is no
         // attribution lag on focus switches. Off Windows the label stays
         // "unknown"; reading it here is a cheap Arc clone either way.
-        if !matches!(event_type, EventType::KeyRelease(_)) {
+        //
+        // Visual feedback stays press-based: KeyRelease is excluded above,
+        // and ButtonRelease / Wheel must not re-publish either — a mouse
+        // button up or every wheel tick flashing the zone is exactly the
+        // leak the press-based convention (AGENTS.md) exists to prevent.
+        if matches!(event_type, EventType::ButtonPress(_)) {
             if let Some(feedback) = cb.feedback.as_ref().filter(|f| f.is_active()) {
                 feedback.publish(name.clone());
             }
@@ -140,6 +145,11 @@ mod tests {
         assert_eq!(cb.data.read().get_key_counts()["a"], 1);
         process_event(&EventType::ButtonPress(rdev::Button::Left), &cb);
         assert_eq!(feedback.try_recv().unwrap(), "m_left");
+        // ButtonRelease and Wheel must NOT publish visual feedback.
+        process_event(&EventType::ButtonRelease(rdev::Button::Left), &cb);
+        assert!(feedback.try_recv().is_err());
+        process_event(&EventType::Wheel { delta_x: 0, delta_y: 1 }, &cb);
+        assert!(feedback.try_recv().is_err());
     }
     #[test]
     fn tray_has_no_visual_subscriber_or_replayed_feedback() {
