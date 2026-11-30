@@ -205,99 +205,109 @@ fn decide(
 
 /// Persisted usage store. One SQLite file, independent of the input journal so
 /// adding this feature cannot corrupt or migrate existing databases.
+///
+/// Storage is a per-(date, app) aggregate (`daily_usage`), not one row per
+/// session. Everything the app can display or back up only needs
+/// date + app + seconds + category, so retaining session boundaries would be
+/// pure overhead: the 90-day benchmark showed 1.22 MB / 18000 rows for the old
+/// layout versus ~4 KB / 450 rows here. Sealing a session just adds its seconds
+/// to the (date, app) bucket.
 pub struct UsageStore {
     conn: Mutex<Connection>,
 }
 
 impl UsageStore {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let mut conn = Connection::open(path).map_err(|e| e.to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
-             CREATE TABLE IF NOT EXISTS app_sessions (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 started_at INTEGER NOT NULL,
-                 ended_at INTEGER NOT NULL,
-                 duration_secs INTEGER NOT NULL,
+             CREATE TABLE IF NOT EXISTS daily_usage (
                  local_date TEXT NOT NULL,
                  process_name TEXT NOT NULL,
-                 category TEXT NOT NULL DEFAULT 'other'
-             );
-             CREATE INDEX IF NOT EXISTS idx_fg_date ON app_sessions(local_date);",
+                 seconds INTEGER NOT NULL,
+                 category TEXT NOT NULL,
+                 PRIMARY KEY(local_date, process_name)
+             ) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
-        // Migrate databases created before categories existed. Backfill using
-        // the same built-in rules so old rows become classifiable too.
-        let has_category: u32 = conn
+        // One-time migration from the old per-session `app_sessions` table.
+        // Aggregate every finite, positive-duration session into the new table;
+        // preserve all historical time, never delete the old rows (non-destructive).
+        let has_old: u32 = conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('app_sessions') WHERE name='category'",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='app_sessions'",
                 [],
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        if has_category == 0 {
-            conn.execute(
-                "ALTER TABLE app_sessions ADD COLUMN category TEXT NOT NULL DEFAULT 'other'",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            let rows: Vec<(i64, String)> = {
-                let mut stmt = conn
-                    .prepare("SELECT id, process_name FROM app_sessions")
-                    .map_err(|e| e.to_string())?;
-                let mapped = stmt
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(|e| e.to_string())?;
-                let collected: Result<Vec<_>, _> = mapped.collect();
-                collected.map_err(|e| e.to_string())?
-            };
-            for (id, name) in rows {
-                conn.execute(
-                    "UPDATE app_sessions SET category=?1 WHERE id=?2",
-                    params![categorize(&name).as_str(), id],
+        if has_old > 0 {
+            let migrated: u32 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='app_sessions_migrated'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if migrated == 0 {
+                let tx = conn.transaction().map_err(|e| e.to_string())?;
+                {
+                    let mut stmt = tx
+                        .prepare(
+                            "SELECT local_date, process_name, SUM(duration_secs), category
+                             FROM app_sessions WHERE duration_secs > 0
+                             GROUP BY local_date, process_name",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map([], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, i64>(2)?,
+                                r.get::<_, String>(3).unwrap_or_else(|_| "other".to_string()),
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| e.to_string())?;
+                    for (date, app, secs, category) in rows {
+                        tx.execute(
+                            "INSERT INTO daily_usage(local_date, process_name, seconds, category)
+                             VALUES(?1,?2,?3,?4)
+                             ON CONFLICT(local_date, process_name) DO UPDATE SET
+                               seconds = seconds + excluded.seconds",
+                            params![date, app, secs, category],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
+                tx.execute(
+                    "CREATE TABLE IF NOT EXISTS app_sessions_migrated(flag INTEGER)",
+                    [],
                 )
                 .map_err(|e| e.to_string())?;
+                tx.commit().map_err(|e| e.to_string())?;
             }
         }
-        // A process killed mid-session leaves a zero-length open row. Duration
-        // is only meaningful once sealed, so drop those at startup.
-        conn.execute(
-            "DELETE FROM app_sessions WHERE duration_secs <= 0 AND ended_at = started_at",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
     }
 
-    /// Insert a fresh zero-duration row and return its id.
-    fn insert_open(&self, app: &str, at: i64) -> Result<i64, String> {
-        let date = date_of(at);
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO app_sessions(started_at, ended_at, duration_secs, local_date, process_name, category)
-             VALUES(?1,?2,0,?3,?4,?5)",
-            params![at, at, date, app, categorize(app).as_str()],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(conn.last_insert_rowid())
-    }
-
-    /// Seal an open row with the given end instant and duration.
-    fn seal(&self, id: i64, end: i64, secs: i64) -> Result<(), String> {
-        let conn = self.conn.lock();
+    /// Add `secs` to the (date, app) bucket. Called when a session is sealed.
+    fn add(&self, app: &str, date: &str, secs: i64) -> Result<(), String> {
         if secs <= 0 {
-            // Nothing to record; remove the orphan rather than keep zero data.
-            conn.execute("DELETE FROM app_sessions WHERE id=?1", params![id])
-                .map_err(|e| e.to_string())?;
             return Ok(());
         }
+        let conn = self.conn.lock();
         conn.execute(
-            "UPDATE app_sessions SET ended_at=?1, duration_secs=?2 WHERE id=?3",
-            params![end, secs, id],
+            "INSERT INTO daily_usage(local_date, process_name, seconds, category)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(local_date, process_name) DO UPDATE SET
+               seconds = seconds + excluded.seconds",
+            params![date, app, secs, categorize(app).as_str()],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -308,9 +318,9 @@ impl UsageStore {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT process_name, SUM(duration_secs) FROM app_sessions
-                 WHERE local_date BETWEEN ?1 AND ?2 AND duration_secs > 0
-                 GROUP BY process_name ORDER BY SUM(duration_secs) DESC, process_name",
+                "SELECT process_name, SUM(seconds) FROM daily_usage
+                 WHERE local_date BETWEEN ?1 AND ?2
+                 GROUP BY process_name ORDER BY SUM(seconds) DESC, process_name",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -329,9 +339,9 @@ impl UsageStore {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT category, SUM(duration_secs) FROM app_sessions
-                 WHERE local_date BETWEEN ?1 AND ?2 AND duration_secs > 0
-                 GROUP BY category ORDER BY SUM(duration_secs) DESC, category",
+                "SELECT category, SUM(seconds) FROM daily_usage
+                 WHERE local_date BETWEEN ?1 AND ?2
+                 GROUP BY category ORDER BY SUM(seconds) DESC, category",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -351,8 +361,8 @@ impl UsageStore {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT local_date, category, SUM(duration_secs) FROM app_sessions
-                 WHERE local_date BETWEEN ?1 AND ?2 AND duration_secs > 0
+                "SELECT local_date, category, SUM(seconds) FROM daily_usage
+                 WHERE local_date BETWEEN ?1 AND ?2
                  GROUP BY local_date, category ORDER BY local_date, category",
             )
             .map_err(|e| e.to_string())?;
@@ -375,15 +385,12 @@ impl UsageStore {
         Ok(days)
     }
 
-    /// Full snapshot for backup, aggregated per (date, app) and excluding
-    /// still-open (zero duration) rows.
+    /// Full snapshot for backup — already one row per (date, app).
     pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT local_date, process_name, SUM(duration_secs) FROM app_sessions
-                 WHERE duration_secs > 0
-                 GROUP BY local_date, process_name
+                "SELECT local_date, process_name, seconds FROM daily_usage
                  ORDER BY local_date, process_name",
             )
             .map_err(|e| e.to_string())?;
@@ -403,7 +410,7 @@ impl UsageStore {
     pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM app_sessions", []).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM daily_usage", []).map_err(|e| e.to_string())?;
         for row in rows {
             chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
                 .map_err(|_| "前台时长记录日期无效".to_string())?;
@@ -411,16 +418,9 @@ impl UsageStore {
                 return Err("前台时长记录无效".into());
             }
             tx.execute(
-                "INSERT INTO app_sessions(started_at, ended_at, duration_secs, local_date, process_name, category)
-                 VALUES(?1,?2,?3,?4,?5,?6)",
-                params![
-                    0i64,
-                    row.seconds as i64,
-                    row.seconds as i64,
-                    row.date,
-                    row.app,
-                    categorize(&row.app).as_str()
-                ],
+                "INSERT INTO daily_usage(local_date, process_name, seconds, category)
+                 VALUES(?1,?2,?3,?4)",
+                params![row.date, row.app, row.seconds as i64, categorize(&row.app).as_str()],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -440,8 +440,6 @@ fn date_of(epoch_secs: i64) -> String {
 pub struct Sampler {
     store: UsageStore,
     open: Mutex<OpenSession>,
-    /// Row id of the currently open DB row, if any.
-    row_id: Mutex<Option<i64>>,
     /// Wall clock of the previous tick, for sleep-gap detection.
     prev_tick: Mutex<Option<i64>>,
     running: Arc<AtomicBool>,
@@ -456,7 +454,6 @@ impl Sampler {
         Ok(Arc::new(Self {
             store: UsageStore::open(path)?,
             open: Mutex::new(OpenSession::default()),
-            row_id: Mutex::new(None),
             prev_tick: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
             app_monitor,
@@ -473,8 +470,9 @@ impl Sampler {
         }
     }
 
-    /// Seal the current row and optionally open a new one. Locks on `open`,
-    /// `row_id` must already be held by the caller (consistent lock order).
+    /// Seal the current in-memory session (adding its seconds to the aggregate
+    /// store) and optionally open a new one. The `open` lock must already be
+    /// held by the caller.
     fn seal_and_reopen(
         &self,
         seal_at: i64,
@@ -482,21 +480,16 @@ impl Sampler {
         idle_secs: i64,
         new_app: Option<&str>,
         open: &mut OpenSession,
-        row_id: &mut Option<i64>,
     ) -> Result<(), String> {
         let snapshot = open.clone();
-        if let Some(id) = *row_id {
-            if !snapshot.app.is_empty() {
-                let secs = seal_at.saturating_sub(snapshot.started);
-                self.store.seal(id, seal_at, secs)?;
-            }
+        if !snapshot.app.is_empty() {
+            let secs = seal_at.saturating_sub(snapshot.started);
+            let date = date_of(snapshot.started);
+            self.store.add(&snapshot.app, &date, secs)?;
         }
-        *row_id = None;
         *open = OpenSession::default();
         if let Some(name) = new_app.filter(|a| !a.is_empty()) {
             if idle_secs < IDLE_AFTER_SECS {
-                let id = self.store.insert_open(name, open_at)?;
-                *row_id = Some(id);
                 *open = OpenSession {
                     app: name.to_string(),
                     started: open_at,
@@ -513,7 +506,6 @@ impl Sampler {
     pub fn on_focus_change(&self, app: Arc<str>, idle_secs: i64, now: i64) -> Result<(), String> {
         let new_app = Self::usable(&app).map(|s| s.to_string());
         let mut open = self.open.lock();
-        let mut row_id = self.row_id.lock();
         let mut prev_tick = self.prev_tick.lock();
         // Same clamp as tick: a focus event right after wake must not swallow
         // the sleep gap into the previous session.
@@ -533,14 +525,7 @@ impl Sampler {
             open.last_active = now;
             return Ok(());
         }
-        self.seal_and_reopen(
-            seal_at,
-            now,
-            idle_secs,
-            new_app.as_deref(),
-            &mut open,
-            &mut row_id,
-        )
+        self.seal_and_reopen(seal_at, now, idle_secs, new_app.as_deref(), &mut open)
     }
 
     /// Periodic tick for time-based boundaries only: sleep gap, idle close and
@@ -549,7 +534,6 @@ impl Sampler {
     /// the OS. `app`/`idle_secs` are injected for testability.
     pub fn tick(&self, app: Option<&str>, idle_secs: i64, now: i64) -> Result<(), String> {
         let mut open = self.open.lock();
-        let mut row_id = self.row_id.lock();
         let mut prev_tick = self.prev_tick.lock();
 
         let snapshot = open.clone();
@@ -561,7 +545,7 @@ impl Sampler {
             .unwrap_or(false);
         if slept {
             let seal_at = prev_tick.unwrap_or(snapshot.started);
-            self.seal_and_reopen(seal_at, now, idle_secs, None, &mut open, &mut row_id)?;
+            self.seal_and_reopen(seal_at, now, idle_secs, None, &mut open)?;
             *prev_tick = Some(now);
             return Ok(());
         }
@@ -588,7 +572,7 @@ impl Sampler {
                 } else {
                     None
                 };
-                self.seal_and_reopen(seal_at, now, idle_secs, reopen, &mut open, &mut row_id)
+                self.seal_and_reopen(seal_at, now, idle_secs, reopen, &mut open)
             }
         }
     }
@@ -601,14 +585,11 @@ impl Sampler {
     /// `finish` with an injected clock, for deterministic tests.
     pub fn finish_at(&self, now: i64) -> Result<(), String> {
         let mut open = self.open.lock();
-        let mut row_id = self.row_id.lock();
         let snapshot = open.clone();
-        if let Some(id) = *row_id {
-            if !snapshot.app.is_empty() {
-                let secs = now.saturating_sub(snapshot.started);
-                self.store.seal(id, now, secs)?;
-            }
-            *row_id = None;
+        if !snapshot.app.is_empty() {
+            let secs = now.saturating_sub(snapshot.started);
+            let date = date_of(snapshot.started);
+            self.store.add(&snapshot.app, &date, secs)?;
         }
         *open = OpenSession::default();
         Ok(())
@@ -749,22 +730,24 @@ mod tests {
         assert_eq!(decide(None, Some("code.exe"), 105, IDLE_AFTER_SECS), Decision::Continue);
     }
 
-    #[test]
-    fn store_aggregates_and_reports() {
+    fn test_store() -> UsageStore {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
-             started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
-             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
+            "CREATE TABLE daily_usage (local_date TEXT NOT NULL, process_name TEXT NOT NULL,
+             seconds INTEGER NOT NULL, category TEXT NOT NULL,
+             PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;",
         )
         .unwrap();
-        let store = UsageStore {
+        UsageStore {
             conn: Mutex::new(conn),
-        };
-        let id = store.insert_open("code.exe", 100).unwrap();
-        store.seal(id, 130, 30).unwrap();
-        let id2 = store.insert_open("chrome.exe", 200).unwrap();
-        store.seal(id2, 210, 10).unwrap();
+        }
+    }
+
+    #[test]
+    fn store_aggregates_and_reports() {
+        let store = test_store();
+        store.add("code.exe", "2026-11-30", 30).unwrap();
+        store.add("chrome.exe", "2026-11-30", 10).unwrap();
         let rows = store.report("0001-01-01", "9999-12-31").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].app, "code.exe");
@@ -772,21 +755,60 @@ mod tests {
     }
 
     #[test]
-    fn zero_duration_row_is_removed() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
-             started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
-             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
-        )
-        .unwrap();
-        let store = UsageStore {
-            conn: Mutex::new(conn),
-        };
-        let id = store.insert_open("code.exe", 100).unwrap();
-        store.seal(id, 100, 0).unwrap();
+    fn repeated_seals_accumulate_into_one_bucket() {
+        let store = test_store();
+        store.add("code.exe", "2026-11-30", 30).unwrap();
+        store.add("code.exe", "2026-11-30", 30).unwrap();
+        store.add("code.exe", "2026-11-30", 0).unwrap(); // no-op
+        let rows = store.report("2026-11-30", "2026-11-30").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].seconds, 60);
+    }
+
+    #[test]
+    fn legacy_app_sessions_are_migrated_without_loss() {
+        // Build a throwaway file DB with the OLD per-session schema + history.
+        let dir = std::env::temp_dir().join(format!("keymouse-migrate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("foreground.sqlite");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
+                 local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
+            )
+            .unwrap();
+            for (dur, date, app) in [
+                (30i64, "2026-11-28", "code.exe"),
+                (20, "2026-11-28", "code.exe"),
+                (15, "2026-11-29", "chrome.exe"),
+                (0, "2026-11-29", "ghost.exe"), // orphan, must not count
+            ] {
+                c.execute(
+                    "INSERT INTO app_sessions(started_at,ended_at,duration_secs,local_date,process_name,category)
+                     VALUES(0,?1,?2,?3,?4,'other')",
+                    params![dur, dur, date, app],
+                )
+                .unwrap();
+            }
+        }
+        // Open triggers one-time migration.
+        let store = UsageStore::open(&path).unwrap();
         let rows = store.report("0001-01-01", "9999-12-31").unwrap();
-        assert!(rows.is_empty());
+        let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+        let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+        assert_eq!(code.seconds, 50); // 30 + 20 aggregated
+        assert_eq!(chrome.seconds, 15);
+        assert!(!rows.iter().any(|r| r.app == "ghost.exe")); // zero-duration dropped
+        // Opening again must not double-count.
+        let store2 = UsageStore::open(&path).unwrap();
+        let code2 = store2.report("0001-01-01", "9999-12-31").unwrap()
+            .into_iter().find(|r| r.app == "code.exe").unwrap();
+        assert_eq!(code2.seconds, 50);
+        drop(store);
+        drop(store2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -800,22 +822,11 @@ mod tests {
 
     #[test]
     fn by_date_and_category_reports_group_correctly() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
-             started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
-             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
-        )
-        .unwrap();
-        let store = UsageStore {
-            conn: Mutex::new(conn),
-        };
-        let a = store.insert_open("code.exe", 100).unwrap();
-        store.seal(a, 160, 60).unwrap();
-        let b = store.insert_open("chrome.exe", 200).unwrap();
-        store.seal(b, 230, 30).unwrap();
+        let store = test_store();
+        store.add("code.exe", "2026-11-30", 60).unwrap();
+        store.add("chrome.exe", "2026-11-30", 30).unwrap();
         let by_date = store.report_by_date("0001-01-01", "9999-12-31").unwrap();
-        assert_eq!(by_date.len(), 1); // same synthetic date
+        assert_eq!(by_date.len(), 1);
         let cats = store.report_by_category("0001-01-01", "9999-12-31").unwrap();
         assert_eq!(cats.len(), 2);
         assert_eq!(cats[0].category, "code");
@@ -824,18 +835,8 @@ mod tests {
 
     #[test]
     fn snapshot_and_import_roundtrip_preserves_date_and_app() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE app_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT,
-             started_at INTEGER, ended_at INTEGER, duration_secs INTEGER,
-             local_date TEXT, process_name TEXT, category TEXT NOT NULL DEFAULT 'other');",
-        )
-        .unwrap();
-        let store = UsageStore {
-            conn: Mutex::new(conn),
-        };
-        let id = store.insert_open("code.exe", 100).unwrap();
-        store.seal(id, 160, 60).unwrap();
+        let store = test_store();
+        store.add("code.exe", "2026-11-30", 60).unwrap();
         let snap = store.snapshot().unwrap();
         assert_eq!(snap.len(), 1);
         store.replace_import(&snap).unwrap();
@@ -995,7 +996,7 @@ mod tests {
             let t = Instant::now();
             for d in 0..days {
                 let date = format!("2026-{:02}-{:02}", 1 + d / 28, 1 + d % 28);
-                for (i, app) in apps.iter().enumerate() {
+                for (_i, app) in apps.iter().enumerate() {
                     c.execute("INSERT INTO daily_usage VALUES(?1,?2,?3,?4)", params![date, app, secs_per_app, "code"]).unwrap();
                 }
             }
