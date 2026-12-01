@@ -4088,10 +4088,12 @@ textarea { font-size: inherit; }
   pointer-events: none;
 }
 
-/* 月份分隔线颜色：深色主题用玻璃色（深灰），浅色主题必须用深灰——
-   浅色主题 --glass-rgb 是白色，画白线等于隐形。 */
-:root { --fg-heat-line: rgb(var(--glass-rgb) / .38); --fg-heat-blank-edge: rgba(255,255,255,.30); --fg-heat-empty: rgba(255,255,255,.07); }
-:root[data-theme="light"] { --fg-heat-line: rgba(30,41,59,.38); --fg-heat-blank-edge: rgba(30,41,59,.38); --fg-heat-empty: rgba(30,41,59,.10); }
+/* 月份分隔线颜色：深浅主题都必须用「亮色画深底」——深色主题若取
+   --glass-rgb（深炭色）再叠 alpha，等于深底画深线，完全隐形（Muu 反馈）。
+   深色统一 rgba(255,255,255,α)，浅色统一深灰 rgba(30,41,59,α)；
+   两端按 .35 与边框 --border 对齐，避免孤立色值。 */
+:root { --fg-heat-line: rgba(255,255,255,.35); --fg-heat-blank-edge: rgba(255,255,255,.30); --fg-heat-empty: rgba(255,255,255,.07); }
+:root[data-theme="light"] { --fg-heat-line: rgba(30,41,59,.35); --fg-heat-blank-edge: rgba(30,41,59,.38); --fg-heat-empty: rgba(30,41,59,.10); }
 /* 年热力图 4 档彩色：直接取项目主题 accent 色（蓝→薄荷→薰衣草→蜜桃），
    与键位热力图例同序；accent 变量本身按主题定义（line ~3244 深色 / ~3254 浅色），
    这里不再重复一套色值。 */
