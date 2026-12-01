@@ -397,7 +397,14 @@ impl Database {
     /// Try primary; on failure write to fallback and mark disconnected.
     /// When SQLite is primary and MongoDB is backup, always writes to both.
     /// `date` records which day was modified so reconnect sync is incremental.
-    /// Returns `Err` only when the data did NOT reach any backend.
+    ///
+    /// Semantics: `Ok` means the PRIMARY received the data (backup is
+    /// best-effort — its failure only marks dirty/disconnected for a later
+    /// sync). `Err` means the primary did NOT receive it, even when the
+    /// backup did: the caller must keep the in-memory delta pending and
+    /// retry, because the primary is the read source of truth and returning
+    /// `Ok` here would let the flush acknowledge (and clear) a delta whose
+    /// data never reached the primary.
     fn write_with_fallback<F>(
         &mut self,
         op_name: &str,
