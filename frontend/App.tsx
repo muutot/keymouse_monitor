@@ -2284,7 +2284,7 @@ export default function App() {
               </label>
             </div>
             <button type="submit" className="primary-button">
-              应用时段 <Check size={15} />
+              应用时段
             </button>
           </form>
         </Dialog>

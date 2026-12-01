@@ -34,6 +34,13 @@ export function DateField({
   const popRef = useRef<HTMLDivElement>(null);
   const trigRef = useRef<HTMLButtonElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null);
+  // A native <dialog> opened with showModal() lives in the browser's top
+  // layer, which sits above every normal document node regardless of
+  // z-index. Portal the calendar into that same dialog so it paints above
+  // the dialog content instead of being dimmed behind the modal backdrop.
+  // Resolve the target in an effect (not during render) so the trigger ref
+  // is guaranteed to be mounted.
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
 
   const place = () => {
     const box = trigRef.current?.getBoundingClientRect();
@@ -49,6 +56,7 @@ export function DateField({
 
   useEffect(() => {
     if (!open) return;
+    setPortalTarget(trigRef.current?.closest("dialog") ?? document.body);
     place();
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
@@ -156,7 +164,7 @@ export function DateField({
       </button>
       {/* Hidden input keeps the FormData contract of the surrounding form. */}
       <input type="hidden" name={name} value={picked} />
-      {grid && createPortal(grid, document.body)}
+      {grid && portalTarget && createPortal(grid, portalTarget)}
     </div>
   );
 }
