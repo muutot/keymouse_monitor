@@ -45,7 +45,7 @@ export default function CategorySettings({
   const [color, setColor] = useState(PALETTE[0]);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const [assignTab, setAssignTab] = useState<"pending" | "assigned">("pending");
+  const [assignTab, setAssignTab] = useState<"pending" | "assigned">("assigned");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [chipFilter, setChipFilter] = useState<string | null>(null);
   // Click a category chip to filter the assigned list to that category.
@@ -274,14 +274,6 @@ export default function CategorySettings({
             <div className="cat-tabs" role="tablist" aria-label="归类列表切换">
               <button
                 role="tab"
-                aria-selected={assignTab === "pending"}
-                className={assignTab === "pending" ? "selected" : ""}
-                onClick={() => setAssignTab("pending")}
-              >
-                待归类 <span className="cat-tab-count">{filteredSuggestions.length}</span>
-              </button>
-              <button
-                role="tab"
                 aria-selected={assignTab === "assigned"}
                 className={assignTab === "assigned" ? "selected" : ""}
                 onClick={() => setAssignTab("assigned")}
@@ -292,6 +284,14 @@ export default function CategorySettings({
                     ? `${filteredAssignments.length}/${assignments.length}`
                     : assignments.length}
                 </span>
+              </button>
+              <button
+                role="tab"
+                aria-selected={assignTab === "pending"}
+                className={assignTab === "pending" ? "selected" : ""}
+                onClick={() => setAssignTab("pending")}
+              >
+                待归类 <span className="cat-tab-count">{filteredSuggestions.length}</span>
               </button>
             </div>
             {assignTab === "pending" && filteredSuggestions.length === 0 ? (
