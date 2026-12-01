@@ -1,3 +1,17 @@
+## [3.2.0]
+
+- Themed the keyboard/mouse heat colors and fixed white borders in dark mode: heat rules now carry the dark-theme selector so they actually override the older charcoal-glass rules instead of being silently outranked by higher-specificity selectors.
+- Portal the custom-range calendar into the modal dialog's top layer so it paints above the backdrop instead of being dimmed behind it; removed the redundant checkmark from the apply button.
+- Rebuilt the foreground page around a Hindsight-style layout with themed category colors, donut legend alignment, overview/ranking spacing, and a visible year-heatmap month separator in dark mode.
+- Fixed backup-restore hourly chart rebuild and current-category reclassification; propagate MongoDB cursor errors instead of swallowing them as EOF; run a crypto E2E self-test at startup and fail closed on encryption config errors.
+- Deduped icon requests under StrictMode, lazily initialized the live-count store, added a11y to the custom-range button, and removed animation-less will-change from app rows.
+- Hid scrollbars by design and defaulted the category assignment tab to "assigned" with a restyled segmented control.
+- Persisted app icons to a portable `icons` directory beside the databases: running processes are re-extracted fresh so icon changes self-heal, closed apps fall back to sanitized cached PNGs, and deleting the directory is the whole invalidation story; never-seen apps still show letter avatars.
+- Throttled the foreground-time fetch to the 30s data grain instead of refiring a full IPC round trip plus six queries on every typing revision; the report view stays live because it owns the key counts.
+- Warmed up the whole theme: light backgrounds moved from blue-gray to warm gray and dark backgrounds from blue-black to ink black-gray; the floating panel cards and app/session overview strips now share that warm palette with the input heatmap's colorful low-saturation ramp on black keys.
+- Extracted the low–high heat legend into a shared component and surfaced it on the overview keyboard card next to the full-heatmap link; the mouse-button zone now sits directly on the panel without gradient chrome.
+- Fixed the live key counts painting the browser's native tooltip next to the themed one by routing updates through the data-tip system, and gave the foreground category connection a busy timeout so assignments no longer fail with an immediate SQLITE_BUSY when they land on a 30s rollover.
+
 ## [3.1.0]
 
 - Release builds now target the generic x86-64 baseline (no more `target-cpu=native`), so the published exe and installer run on any 64-bit CPU; the v3.0.0 artifacts contained AVX-512 instructions from the CI runner and crashed with 0xc000001d on consumer CPUs without it.
