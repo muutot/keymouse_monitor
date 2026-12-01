@@ -1,6 +1,7 @@
 pub mod analytics;
 pub mod api;
 pub mod app_monitor;
+pub mod categories;
 pub mod config;
 pub mod data;
 pub mod database;

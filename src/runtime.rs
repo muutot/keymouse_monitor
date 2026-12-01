@@ -304,7 +304,9 @@ impl Runtime {
                 json!({
                     "app": r.app,
                     "seconds": r.seconds,
-                    "category": crate::foreground_time::categorize(&r.app).as_str(),
+                    // Use the user-override-aware resolver so the app list and the
+                    // category aggregates always agree (builtin fallback inside).
+                    "category": self.foreground.store().category_of(&r.app),
                 })
             })
             .collect();
@@ -342,11 +344,72 @@ impl Runtime {
                 })
             })
             .collect();
+        // Custom category metadata (id -> name/color) so the frontend can
+        // render user-defined categories without a separate round-trip.
+        let categories_meta: Vec<Value> = self
+            .foreground
+            .store()
+            .categories()
+            .list_categories()
+            .unwrap_or_default()
+            .iter()
+            .map(|c| json!({"id": c.id, "name": c.name, "color": c.color}))
+            .collect();
+        let assignments: Vec<Value> = self
+            .foreground
+            .store()
+            .categories()
+            .list_assignments()
+            .unwrap_or_default()
+            .iter()
+            .map(|a| json!({"app": a.process_name, "category": a.category_id}))
+            .collect();
         Ok(json!({
             "start": start, "end": end, "total_seconds": total,
             "apps": apps, "categories": categories, "by_date": by_date,
-            "by_hour": by_hour,
+            "by_hour": by_hour, "categories_meta": categories_meta,
+            "assignments": assignments,
         }))
+    }
+    // ---- User-defined foreground app categories ----------------------------
+    fn category_store(&self) -> Arc<crate::categories::CategoryStore> {
+        Arc::clone(self.foreground.store().categories())
+    }
+    pub fn list_categories(&self) -> Result<Value, String> {
+        Ok(serde_json::to_value(self.category_store().list_categories()?).map_err(|e| e.to_string())?)
+    }
+    pub fn create_category(&self, input: crate::categories::CategoryInput) -> Result<Value, String> {
+        Ok(serde_json::to_value(self.category_store().create_category(input)?).map_err(|e| e.to_string())?)
+    }
+    pub fn update_category(&self, id: &str, patch: crate::categories::CategoryPatch) -> Result<(), String> {
+        self.category_store().update_category(id, patch)
+    }
+    pub fn delete_category(&self, id: &str) -> Result<(), String> {
+        let result = self.category_store().delete_category(id);
+        if result.is_ok() {
+            *self.report_cache.lock() = None;
+            *self.previous_cache.lock() = None;
+        }
+        result
+    }
+    pub fn assign_app_category(&self, app: &str, category_id: &str) -> Result<(), String> {
+        let result = self.category_store().assign_app(app, category_id);
+        if result.is_ok() {
+            *self.report_cache.lock() = None;
+            *self.previous_cache.lock() = None;
+        }
+        result
+    }
+    pub fn unassign_app(&self, app: &str) -> Result<(), String> {
+        let result = self.category_store().unassign_app(app);
+        if result.is_ok() {
+            *self.report_cache.lock() = None;
+            *self.previous_cache.lock() = None;
+        }
+        result
+    }
+    pub fn list_unclassified_apps(&self) -> Result<Value, String> {
+        Ok(serde_json::to_value(self.category_store().list_unclassified_apps(7)?).map_err(|e| e.to_string())?)
     }
     /// Release large report/session snapshots when all UIs have closed.
     pub fn release_ui_memory(&self) {

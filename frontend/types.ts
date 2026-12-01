@@ -90,6 +90,8 @@ export type ForegroundReport = {
   categories: ForegroundCategory[];
   by_date: ForegroundDay[];
   by_hour: ForegroundHour[];
+  categories_meta?: { id: string; name: string; color: string }[];
+  assignments?: { app: string; category: string }[];
 };
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };

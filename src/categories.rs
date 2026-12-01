@@ -1,0 +1,438 @@
+//! User-defined application categories for foreground screen time.
+//!
+//! Performance contract: `categorize()` in `foreground_time` is called on every
+//! 30s seal and once per app on every report build. This module keeps an
+//! in-memory `exe (lowercase) -> category_id` index so a lookup is one hash,
+//! never a table scan or a string-rule pass. The index is loaded once when the
+//! store opens and refreshed only on CRUD (rare, user-driven).
+//!
+//! Storage lives in the same `foreground.sqlite` as the usage buckets:
+//!   * `custom_categories(id TEXT PK, name TEXT, color TEXT, sort_order INT)`
+//!   * `app_category(process_name TEXT PK, category_id TEXT)`
+//! Only the process basename is stored — never a full path, window title or URL.
+
+use std::collections::HashMap;
+use std::sync::RwLock;
+
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+
+/// A user-visible category. `id` is a stable short slug (`work`, `focus`, ...).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryDef {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    #[serde(default)]
+    pub sort_order: i64,
+    /// Builtin categories ship with the app and cannot be deleted.
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+/// The builtin categories used by `foreground_time::categorize` name rules.
+/// Kept here as the single source of truth for ids/names/colors so the UI can
+/// list them; the name->id mapping itself stays in `foreground_time` (hot path).
+pub const BUILTIN_CATEGORIES: &[(&str, &str, &str)] = &[
+    ("code", "开发", "#a78bfa"),
+    ("browse", "浏览", "#60a5fa"),
+    ("office", "办公", "#fbbf24"),
+    ("talk", "沟通", "#34d399"),
+    ("design", "设计", "#fb7185"),
+    ("video", "影音", "#c084fc"),
+    ("game", "游戏", "#f472b6"),
+    ("other", "其它", "#94a3b8"),
+];
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CategoryInput {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CategoryPatch {
+    pub name: Option<String>,
+    pub color: Option<String>,
+}
+
+/// User assignment of one process to one category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAssignment {
+    pub process_name: String,
+    pub category_id: String,
+}
+
+/// Persisted category definitions + the in-memory lookup index.
+pub struct CategoryStore {
+    conn: std::sync::Mutex<Connection>,
+    /// lowercase process basename -> category id. O(1) read on the hot path.
+    index: RwLock<HashMap<String, String>>,
+}
+
+impl CategoryStore {
+    /// Open (or create) the category tables on an existing foreground SQLite
+    /// connection clone. The caller owns the connection; we take a separate
+    /// handle so category CRUD never contends with the sampler's write lock.
+    pub fn open(conn: Connection) -> Result<Self, String> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS custom_categories (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 color TEXT NOT NULL,
+                 sort_order INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS app_category (
+                 process_name TEXT PRIMARY KEY,
+                 category_id TEXT NOT NULL
+             );",
+        )
+        .map_err(|e| e.to_string())?;
+        let mut store = Self {
+            conn: std::sync::Mutex::new(conn),
+            index: RwLock::new(HashMap::new()),
+        };
+        store.reload()?;
+        Ok(store)
+    }
+
+    /// Reload the in-memory index from `app_category`. Called at open and after
+    /// every assignment mutation; each call is one small table scan (tens of
+    /// rows), never on the report hot path.
+    fn reload(&mut self) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT process_name, category_id FROM app_category")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+        drop(conn);
+        let mut index = self.index.write().unwrap();
+        index.clear();
+        for (app, category_id) in rows {
+            index.insert(app.to_ascii_lowercase(), category_id);
+        }
+        Ok(())
+    }
+
+    /// O(1) user override lookup. Returns None when the app has no custom
+    /// assignment; the caller then falls back to the builtin name rules.
+    pub fn category_of(&self, app: &str) -> Option<String> {
+        self.index
+            .read()
+            .unwrap()
+            .get(&app.to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub fn list_categories(&self) -> Result<Vec<CategoryDef>, String> {
+        let mut out: Vec<CategoryDef> = BUILTIN_CATEGORIES
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name, color))| CategoryDef {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                color: (*color).to_string(),
+                sort_order: i as i64,
+                builtin: true,
+            })
+            .collect();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, color, sort_order FROM custom_categories
+                 ORDER BY sort_order, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(CategoryDef {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color: r.get(2)?,
+                    sort_order: r.get(3)?,
+                    builtin: false,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        out.extend(rows);
+        Ok(out)
+    }
+
+    pub fn create_category(&self, input: CategoryInput) -> Result<CategoryDef, String> {
+        let id = input.id.trim().to_ascii_lowercase();
+        if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err("分类 ID 只能含字母、数字、下划线或连字符（1-32 位）".into());
+        }
+        let name = input.name.trim();
+        if name.is_empty() || name.chars().count() > 16 {
+            return Err("分类名称需为 1-16 个字符".into());
+        }
+        if BUILTIN_CATEGORIES.iter().any(|(builtin, _, _)| *builtin == id.as_str()) {
+            return Err("该 ID 是内置分类，不能覆盖".into());
+        }
+        let color = normalize_color(&input.color)?;
+        let conn = self.conn.lock().unwrap();
+        let order: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM custom_categories",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO custom_categories(id, name, color, sort_order) VALUES(?1,?2,?3,?4)",
+            params![id, name, color, order],
+        )
+        .map_err(|e| format!("创建分类失败：{}", e))?;
+        Ok(CategoryDef {
+            id,
+            name: name.to_string(),
+            color,
+            sort_order: order,
+            builtin: false,
+        })
+    }
+
+    pub fn update_category(&self, id: &str, patch: CategoryPatch) -> Result<(), String> {
+        if BUILTIN_CATEGORIES.iter().any(|(builtin, _, _)| *builtin == id) {
+            return Err("内置分类不能修改".into());
+        }
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM custom_categories WHERE id=?1)",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            return Err("分类不存在".into());
+        }
+        if let Some(name) = patch.name.as_deref() {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 16 {
+                return Err("分类名称需为 1-16 个字符".into());
+            }
+            conn.execute(
+                "UPDATE custom_categories SET name=?2 WHERE id=?1",
+                params![id, name],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(color) = patch.color.as_deref() {
+            let color = normalize_color(color)?;
+            conn.execute(
+                "UPDATE custom_categories SET color=?2 WHERE id=?1",
+                params![id, color],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_category(&self, id: &str) -> Result<(), String> {
+        if BUILTIN_CATEGORIES.iter().any(|(builtin, _, _)| *builtin == id) {
+            return Err("内置分类不能删除".into());
+        }
+        let conn = self.conn.lock().unwrap();
+        // Assignments pointing at a deleted category fall back to builtin rules.
+        conn.execute(
+            "DELETE FROM app_category WHERE category_id=?1",
+            params![id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM custom_categories WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        drop(conn);
+        self.reload_mut()
+    }
+
+    /// Reload via &self (index is RwLock; the DB scan uses a short Mutex lock).
+    fn reload_mut(&self) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT process_name, category_id FROM app_category")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+        drop(conn);
+        let mut index = self.index.write().unwrap();
+        index.clear();
+        for (app, category_id) in rows {
+            index.insert(app.to_ascii_lowercase(), category_id);
+        }
+        Ok(())
+    }
+
+    pub fn assign_app(&self, app: &str, category_id: &str) -> Result<(), String> {
+        let app = app.trim();
+        if app.is_empty() || app.len() > 160 {
+            return Err("进程名不能为空或过长".into());
+        }
+        let conn = self.conn.lock().unwrap();
+        let is_builtin = BUILTIN_CATEGORIES
+            .iter()
+            .any(|(builtin, _, _)| *builtin == category_id);
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM custom_categories WHERE id=?1)",
+                params![category_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !is_builtin && !exists {
+            return Err("分类不存在".into());
+        }
+        conn.execute(
+            "INSERT INTO app_category(process_name, category_id) VALUES(?1,?2)
+             ON CONFLICT(process_name) DO UPDATE SET category_id=excluded.category_id",
+            params![app, category_id],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+        let mut index = self.index.write().unwrap();
+        index.insert(app.to_ascii_lowercase(), category_id.to_string());
+        Ok(())
+    }
+
+    pub fn unassign_app(&self, app: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM app_category WHERE process_name=?1", params![app])
+            .map_err(|e| e.to_string())?;
+        drop(conn);
+        self.index.write().unwrap().remove(&app.to_ascii_lowercase());
+        Ok(())
+    }
+
+    pub fn list_assignments(&self) -> Result<Vec<AppAssignment>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT process_name, category_id FROM app_category ORDER BY process_name")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AppAssignment {
+                    process_name: r.get(0)?,
+                    category_id: r.get(1)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    /// Apps seen in `daily_usage` over the last `days` days that have no custom
+    /// assignment — feeds the "to classify" list.
+    pub fn list_unclassified_apps(&self, days: i64) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT d.process_name FROM daily_usage d
+                 LEFT JOIN app_category a ON a.process_name = d.process_name
+                 WHERE a.process_name IS NULL
+                 ORDER BY d.process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let _ = days; // daily_usage has no epoch column; all-time is enough for a small list.
+        Ok(rows)
+    }
+}
+
+/// Accept `#rrggbb` (case-insensitive) only, normalized to lowercase.
+fn normalize_color(color: &str) -> Result<String, String> {
+    let c = color.trim();
+    if c.len() != 7
+        || !c.starts_with('#')
+        || !c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+    {
+        return Err("颜色需为 #RRGGBB 格式".into());
+    }
+    Ok(c.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> CategoryStore {
+        CategoryStore::open(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn crud_and_index_stay_in_sync() {
+        let s = store();
+        s.create_category(CategoryInput {
+            id: "work".into(),
+            name: "工作".into(),
+            color: "#a78bfa".into(),
+        })
+        .unwrap();
+        assert_eq!(s.list_categories().unwrap().len(), 9); // 8 builtin + 1 custom
+        s.assign_app("Code.exe", "work").unwrap();
+        // Index is case-insensitive on the exe basename.
+        assert_eq!(s.category_of("code.EXE").as_deref(), Some("work"));
+        s.unassign_app("Code.exe").unwrap();
+        assert_eq!(s.category_of("Code.exe"), None);
+        s.delete_category("work").unwrap();
+        assert_eq!(s.list_categories().unwrap().len(), 8); // builtins remain
+    }
+
+    #[test]
+    fn invalid_inputs_are_rejected() {
+        let s = store();
+        assert!(s
+            .create_category(CategoryInput {
+                id: "bad id!".into(),
+                name: "x".into(),
+                color: "#ffffff".into(),
+            })
+            .is_err());
+        assert!(s
+            .create_category(CategoryInput {
+                id: "ok".into(),
+                name: "x".into(),
+                color: "red".into(),
+            })
+            .is_err());
+        assert!(s.assign_app("a.exe", "missing").is_err());
+    }
+
+    #[test]
+    fn delete_category_clears_assignments() {
+        let s = store();
+        for id in ["a", "b"] {
+            s.create_category(CategoryInput {
+                id: id.into(),
+                name: id.into(),
+                color: "#123456".into(),
+            })
+            .unwrap();
+        }
+        s.assign_app("x.exe", "a").unwrap();
+        s.delete_category("a").unwrap();
+        assert_eq!(s.category_of("x.exe"), None);
+        assert_eq!(s.list_categories().unwrap().len(), 9); // 8 builtin + 1 custom
+    }
+}

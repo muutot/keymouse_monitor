@@ -1536,35 +1536,16 @@ export function ForegroundCategories({
     <ol className="fg-cat-list">
       {categories.map((cat, i) => (
         <li key={cat.category} className="fg-cat-item">
-          <span className="fg-rank-no">{i + 1}</span>
-          <span
-            className="fg-cat-icon"
-            style={{ background: fgColor(cat.category) }}
+            className={`fg-cat-btn${selected === cat.category ? " selected" : ""}`}
           >
-            {ICONS[cat.category] ?? ICONS.other}
-          </span>
-          <span className="fg-rank-meta">
-            <b>{fgLabel(cat.category)}</b>
-            <span className="fg-rank-track">
-              <i
-                style={{
-                  width: `${(cat.seconds / denom) * 100}%`,
-                  background: fgColor(cat.category),
-                }}
-              />
+              className="fg-cat-icon"
             </span>
-          </span>
-          <span className="fg-rank-secs">
-            {Math.round((cat.seconds / denom) * 100)}%
-            <small>{duration(cat.seconds)}</small>
-          </span>
         </li>
       ))}
     </ol>
   );
 }
 
-/** Year heatmap: 7 rows (weekday) x one column per week, 5 shade levels. */
 export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
   const byDate = new Map(
     days.map((d) => [d.date, d.categories.reduce((s, c) => s + c.seconds, 0)]),

@@ -77,6 +77,8 @@ import {
   readFrostedStrength,
 } from "./appearance";
 import FloatingOverview from "./FloatingOverview";
+import CategorySettings from "./CategorySettings";
+import { setDynamicCategories } from "./fgTheme";
 import { keyCapCount } from "./compactCount";
 import WindowDragRegion from "./WindowDragRegion";
 import { createStatsRefresh } from "./statsRefresh";
@@ -474,7 +476,7 @@ export default function App() {
     [fgPreset, fgAnchor, today],
   );
   const fgIsCurrent = fgRange.end === today;
-  const [fgIcons, setFgIcons] = useState<Record<string, string>>({});
+  const [fgCatFilter, setFgCatFilter] = useState<string | null>(null);
   useEffect(() => {
     if (!demo && !service.desktop) {
       setForeground(null);
@@ -486,19 +488,9 @@ export default function App() {
       .then((r) => {
         if (cancelled) return;
         setForeground(r);
+        setDynamicCategories(r.categories_meta);
         // Real app icons resolve only while the process is running; request
         // them after the ranking arrives and keep previous results cached.
-        setFgIcons((prev) => {
-          const missing = r.apps
-            .map((a) => a.app)
-            .filter((app) => !(app in prev));
-          if (missing.length === 0) return prev;
-          service.getAppIcons(missing).then((icons) => {
-            if (!cancelled && Object.keys(icons).length > 0)
-              setFgIcons((cur) => ({ ...cur, ...icons }));
-          });
-          return { ...prev, ...Object.fromEntries(missing.map((m) => [m, ""])) };
-        });
       })
       .catch(() => {
         if (!cancelled) setForeground(null);
@@ -1454,6 +1446,8 @@ export default function App() {
                     </div>
                   </Panel>
                 )}
+                    title="应用分类"
+                    <CategorySettings
               </div>
             </>
           ) : loading && !report ? (
@@ -2047,12 +2041,12 @@ export default function App() {
 
                   {/* 双列排行卡片：最常用应用 | 最常用分类 */}
                   <div className="fg-ranking-grid">
-                    <Panel title="最常占用应用" eyebrow="TOP APPLICATIONS">
+                        fgCatFilter ? (
                       {foreground && foreground.apps.length > 0 ? (
                         <ForegroundRanking
                           apps={foreground.apps}
                           total={foreground.total_seconds}
-                          icons={fgIcons}
+                          filterCategory={fgCatFilter}
                         />
                       ) : (
                         <Empty text="暂无应用记录" />
@@ -2063,6 +2057,7 @@ export default function App() {
                         <ForegroundCategories
                           categories={foreground.categories}
                           total={foreground.total_seconds}
+                          selected={fgCatFilter}
                         />
                       ) : (
                         <Empty text="暂无分类记录" />

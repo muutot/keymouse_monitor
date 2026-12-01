@@ -1,0 +1,389 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { DropdownSelect } from "./components";
+import { AppIcon } from "./AppIcon";
+import type { AppAssignment, CategoryDef } from "./service";
+import * as service from "./service";
+
+const PALETTE = [
+  "#a78bfa",
+  "#60a5fa",
+  "#34d399",
+  "#fbbf24",
+  "#fb7185",
+  "#c084fc",
+  "#f472b6",
+  "#94a3b8",
+];
+
+type Props = {
+  assignments: AppAssignment[];
+  /** App icons resolved from running processes (exe -> data URL). */
+  icons?: Record<string, string>;
+  /** Refresh token: bump after any change so the foreground charts re-fetch. */
+  onChange: () => void;
+};
+
+/**
+ * Settings panel for user-defined foreground app categories.
+ * Modern compact layout (Linear/Raycast-style): categories as a chip cloud
+ * with inline rename, app assignment as a searchable list. All edits apply
+ * immediately; the foreground charts re-aggregate via `onChange`.
+ */
+export default function CategorySettings({
+  assignments: initialAssignments,
+  icons = {},
+  onChange,
+}: Props) {
+  const [categories, setCategories] = useState<CategoryDef[]>([]);
+  const [assignments, setAssignments] =
+    useState<AppAssignment[]>(initialAssignments);
+  useEffect(() => setAssignments(initialAssignments), [initialAssignments]);
+  const [unclassified, setUnclassified] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [name, setName] = useState("");
+  const [color, setColor] = useState(PALETTE[0]);
+  const [error, setError] = useState("");
+  const [filter, setFilter] = useState("");
+  const [assignTab, setAssignTab] = useState<"pending" | "assigned">("pending");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [chipFilter, setChipFilter] = useState<string | null>(null);
+  // Click a category chip to filter the assigned list to that category.
+  const [editName, setEditName] = useState("");
+  const editRef = useRef<HTMLInputElement>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [cats, un] = await Promise.all([
+        service.listCategories(),
+        service.listUnclassifiedApps(),
+      ]);
+      setCategories(cats);
+      setUnclassified(un);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (editingId) editRef.current?.focus();
+  }, [editingId]);
+
+  const catById = useMemo(
+    () => new Map(categories.map((c) => [c.id, c])),
+    [categories],
+  );
+
+  const apply = async (fn: () => Promise<void>) => {
+    setError("");
+    try {
+      await fn();
+      await refresh();
+      onChange();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const create = () => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const id =
+      trimmed
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "cat";
+    void apply(async () => {
+      await service.createCategory({ id, name: trimmed, color });
+      setName("");
+    });
+  };
+
+  const startRename = (cat: CategoryDef) => {
+    setEditingId(cat.id);
+    setEditName(cat.name);
+  };
+
+  const commitRename = () => {
+    const id = editingId;
+    const next = editName.trim();
+    setEditingId(null);
+    if (!id || !next) return;
+    void apply(async () => {
+      await service.updateCategory(id, { name: next });
+    });
+  };
+
+  const assignedApps = useMemo(
+    () => assignments.map((a) => a.app.toLowerCase()),
+    [assignments],
+  );
+  const suggestions = unclassified.filter(
+    (a) => !assignedApps.includes(a.toLowerCase()),
+  );
+  const needle = filter.trim().toLowerCase();
+  const matchFilter = (s: string) => !needle || s.toLowerCase().includes(needle);
+  const filteredSuggestions = suggestions.filter(matchFilter);
+  const filteredAssignments = assignments.filter(
+    (a) => matchFilter(a.app) && (!chipFilter || a.category === chipFilter),
+  );
+
+  return (
+    <div className="cat-settings">
+      <div className="cat-settings-head">
+        <p>
+          给应用自定义分类。分类变更后，前台时长按当前分类重新聚合，历史数据同步重归类。
+        </p>
+        {error && <div className="cat-error">{error}</div>}
+      </div>
+
+      <div className="cat-create">
+        <input
+          aria-label="新分类名称"
+          placeholder="新分类名称（如：工作）"
+          maxLength={16}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") create();
+          }}
+        />
+        <div className="cat-palette" role="group" aria-label="分类颜色">
+          {PALETTE.map((c) => (
+            <button
+              key={c}
+              aria-label={`选择颜色 ${c}`}
+              aria-pressed={color === c}
+              className={color === c ? "selected" : ""}
+              style={{ background: c }}
+              onClick={() => setColor(c)}
+            >
+              {color === c && <Check size={12} />}
+            </button>
+          ))}
+        </div>
+        <button
+          className="secondary-button"
+          disabled={!name.trim()}
+          onClick={create}
+        >
+          <Plus size={14} /> 新建
+        </button>
+      </div>
+
+      <div className="cat-columns">
+        <div className="cat-col">
+          <h3 className="cat-col-title">分类</h3>
+          <div className="cat-chips" role="list" aria-label="分类列表">
+            {categories.map((cat) => (
+              <div
+                className={
+                  "cat-chip" +
+                  (editingId === cat.id ? " editing" : "") +
+                  (chipFilter === cat.id ? " selected" : "")
+                }
+                key={cat.id}
+                role="listitem"
+                data-tip={`只看归类到 ${cat.name} 的应用`}
+                onClick={() =>
+                  setChipFilter((cur) => (cur === cat.id ? null : cat.id))
+                }
+              >
+                <span className="cat-swatch" style={{ background: cat.color }} />
+                {editingId === cat.id ? (
+                  <input
+                    ref={editRef}
+                    className="cat-chip-rename"
+                    aria-label={`重命名 ${cat.name}`}
+                    maxLength={16}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitRename();
+                      if (e.key === "Escape") setEditingId(null);
+                    }}
+                    onBlur={commitRename}
+                  />
+                ) : (
+                  <span className="cat-chip-name">{cat.name}</span>
+                )}
+                {cat.builtin ? (
+                  <span className="cat-builtin">内置</span>
+                ) : (
+                  <span className="cat-chip-actions">
+                    <button
+                      className="icon-button"
+                      aria-label={`重命名分类 ${cat.name}`}
+                      data-tip="重命名"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startRename(cat);
+                      }}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      aria-label={`删除分类 ${cat.name}`}
+                      data-tip="删除分类（已归类应用会退回内置分类）"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void apply(() => service.deleteCategory(cat.id));
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="cat-col">
+          <div className="cat-col-head">
+            <h3 className="cat-col-title">应用归类</h3>
+            <div className="cat-search">
+              <Search size={12} aria-hidden="true" />
+              <input
+                aria-label="搜索应用"
+                placeholder="搜索…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+              {filter && (
+                <button
+                  className="icon-button"
+                  aria-label="清除搜索"
+                  onClick={() => setFilter("")}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="cat-assign">
+            <div className="cat-tabs" role="tablist" aria-label="归类列表切换">
+              <button
+                role="tab"
+                aria-selected={assignTab === "pending"}
+                className={assignTab === "pending" ? "selected" : ""}
+                onClick={() => setAssignTab("pending")}
+              >
+                待归类 <span className="cat-tab-count">{filteredSuggestions.length}</span>
+              </button>
+              <button
+                role="tab"
+                aria-selected={assignTab === "assigned"}
+                className={assignTab === "assigned" ? "selected" : ""}
+                onClick={() => setAssignTab("assigned")}
+              >
+                已归类{" "}
+                <span className="cat-tab-count">
+                  {chipFilter
+                    ? `${filteredAssignments.length}/${assignments.length}`
+                    : assignments.length}
+                </span>
+              </button>
+            </div>
+            {assignTab === "pending" && filteredSuggestions.length === 0 ? (
+              <div className="cat-empty">所有已知应用都已归类。</div>
+            ) : assignTab === "pending" ? (
+              <div className="cat-assign-list">
+                {filteredSuggestions.slice(0, 40).map((app) => (
+                  <div className="cat-assign-row" key={app}>
+                    <AppIcon
+                      app={app}
+                      icon={icons[app]}
+                      letterClass="cat-app-icon cat-app-icon-letter"
+                      letterStyle={{ background: "rgb(var(--glass-rgb) / .18)" }}
+                      iconClass="cat-app-icon"
+                    />
+                    <span className="cat-app-name">{app}</span>
+                    <DropdownSelect
+                      ariaLabel={`将 ${app} 归类到`}
+                      value=""
+                      options={[
+                        { value: "", label: "归类到…" },
+                        ...categories.map((c) => ({
+                          value: c.id,
+                          label: c.name,
+                        })),
+                      ]}
+                      onChange={(id) => {
+                        if (!id) return;
+                        void apply(async () => {
+                          await service.assignAppCategory(app, id);
+                          setAssignments((prev) => [
+                            ...prev,
+                            { app, category: id },
+                          ]);
+                        });
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {assignTab === "assigned" ? (
+              filteredAssignments.length === 0 ? (
+                <div className="cat-empty">
+                  {chipFilter
+                    ? "该分类下还没有已归类应用。"  // filtered
+                    : "还没有归类任何应用。"}
+                </div>
+              ) : (
+              <div className="cat-assign-list">
+                {filteredAssignments.map((a) => (
+                  <div className="cat-assign-row" key={a.app}>
+                    <AppIcon
+                      app={a.app}
+                      icon={icons[a.app]}
+                      letterClass="cat-app-icon cat-app-icon-letter"
+                      letterStyle={{ background: "rgb(var(--glass-rgb) / .18)" }}
+                      iconClass="cat-app-icon"
+                    />
+                    <span className="cat-app-name">{a.app}</span>
+                    <span
+                      className="cat-tag"
+                      style={{
+                        background:
+                          catById.get(a.category)?.color ?? "#94a3b8",
+                      }}
+                    >
+                      {catById.get(a.category)?.name ?? a.category}
+                    </span>
+                    <button
+                      className="icon-button"
+                      aria-label={`取消 ${a.app} 的归类`}
+                      onClick={() =>
+                        void apply(async () => {
+                          await service.unassignApp(a.app);
+                          setAssignments((prev) =>
+                            prev.filter((x) => x.app !== a.app),
+                          );
+                        })
+                      }
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              )
+            ) : null}
+          </div>
+        </div>
+      </div>
+      {loading && <div className="cat-loading">加载中…</div>}
+    </div>
+  );
+}

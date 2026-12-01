@@ -198,6 +198,68 @@ async fn get_app_icons(apps: Vec<String>) -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?
 }
+// ---- User-defined foreground app categories --------------------------------
+#[tauri::command]
+async fn list_categories(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.list_categories())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn create_category(
+    state: tauri::State<'_, DesktopState>,
+    input: keymouse_monitor::categories::CategoryInput,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.create_category(input))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn update_category(
+    state: tauri::State<'_, DesktopState>,
+    id: String,
+    patch: keymouse_monitor::categories::CategoryPatch,
+) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.update_category(&id, patch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn delete_category(state: tauri::State<'_, DesktopState>, id: String) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.delete_category(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn assign_app_category(
+    state: tauri::State<'_, DesktopState>,
+    app: String,
+    category: String,
+) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.assign_app_category(&app, &category))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn unassign_app(state: tauri::State<'_, DesktopState>, app: String) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.unassign_app(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn list_unclassified_apps(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.list_unclassified_apps())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
     let rt = state.0.clone();
@@ -706,6 +768,13 @@ fn main() {
             get_report,
             get_foreground_time,
             get_app_icons,
+            list_categories,
+            create_category,
+            update_category,
+            delete_category,
+            assign_app_category,
+            unassign_app,
+            list_unclassified_apps,
             get_status,
             set_paused,
             flush_data,

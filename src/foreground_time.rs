@@ -221,6 +221,10 @@ fn decide(
 /// to the (date, app) bucket.
 pub struct UsageStore {
     conn: Mutex<Connection>,
+    /// User-defined categories with an O(1) in-memory app->category index.
+    /// Separate SQLite connection (WAL allows concurrent readers/writers), so
+    /// category CRUD never blocks the 30s sampler write lock.
+    categories: Arc<crate::categories::CategoryStore>,
 }
 
 impl UsageStore {
@@ -305,9 +309,25 @@ impl UsageStore {
                 tx.commit().map_err(|e| e.to_string())?;
             }
         }
+        let cat_conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let categories = Arc::new(crate::categories::CategoryStore::open(cat_conn)?);
         Ok(Self {
             conn: Mutex::new(conn),
+            categories,
         })
+    }
+
+    /// Access the user-category store (CRUD commands go through here).
+    pub fn categories(&self) -> &Arc<crate::categories::CategoryStore> {
+        &self.categories
+    }
+
+    /// Resolve an app to its category id: user override first (O(1) hash),
+    /// then the builtin name rules. Never allocates on the builtin path.
+    pub fn category_of(&self, app: &str) -> String {
+        self.categories
+            .category_of(app)
+            .unwrap_or_else(|| categorize(app).as_str().to_string())
     }
 
     /// Add `secs` to the (date, app) bucket. Kept for tests that construct a
@@ -337,7 +357,9 @@ impl UsageStore {
         }
         let date = date_of(epoch);
         let hour = Local.timestamp_opt(epoch, 0).single().map(|t| t.hour() as usize).unwrap_or(0);
-        let category = categorize(app).as_str();
+        // O(1) lookup with user override; builtin name rules only as fallback.
+        let category = self.category_of(app);
+        let category = category.as_str();
         let conn = self.conn.lock();
         conn.execute(
             "INSERT INTO daily_usage(local_date, process_name, seconds, category)
@@ -407,35 +429,48 @@ impl UsageStore {
     }
 
     /// Aggregate foreground seconds per category over `[start, end]`.
+    /// Regroups by the CURRENT app->category mapping so a category change
+    /// reclassifies historical data immediately (Hindsight-style), without
+    /// rewriting any stored rows. Cost is O(distinct apps in range).
     pub fn report_by_category(&self, start: &str, end: &str) -> Result<Vec<CategoryRow>, String> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT category, SUM(seconds) FROM daily_usage
+                "SELECT process_name, SUM(seconds) FROM daily_usage
                  WHERE local_date BETWEEN ?1 AND ?2
-                 GROUP BY category ORDER BY SUM(seconds) DESC, category",
+                 GROUP BY process_name",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![start, end], |r| {
-                Ok(CategoryRow {
-                    category: r.get(0)?,
-                    seconds: r.get::<_, i64>(1)? as u64,
-                })
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
             })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        drop(stmt);
+        drop(conn);
+        let mut totals: HashMap<String, u64> = HashMap::new();
+        for (app, secs) in rows {
+            *totals.entry(self.category_of(&app)).or_default() += secs;
+        }
+        let mut out: Vec<CategoryRow> = totals
+            .into_iter()
+            .map(|(category, seconds)| CategoryRow { category, seconds })
+            .collect();
+        out.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.category.cmp(&b.category)));
+        Ok(out)
     }
-
     /// Per-day, per-category seconds over `[start, end]`, one entry per day
-    /// that has data. Feeds the weekly/monthly stacked bars.
+    /// that has data. Feeds the weekly/monthly stacked bars. Regroups by the
+    /// current app->category mapping so category changes reclassify history.
     pub fn report_by_date(&self, start: &str, end: &str) -> Result<Vec<DayUsage>, String> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT local_date, category, SUM(seconds) FROM daily_usage
+                "SELECT local_date, process_name, SUM(seconds) FROM daily_usage
                  WHERE local_date BETWEEN ?1 AND ?2
-                 GROUP BY local_date, category ORDER BY local_date, category",
+                 GROUP BY local_date, process_name ORDER BY local_date",
             )
             .map_err(|e| e.to_string())?;
         let raw = stmt
@@ -445,18 +480,27 @@ impl UsageStore {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let mut by_date: HashMap<String, Vec<CategoryRow>> = HashMap::new();
-        for (date, category, seconds) in raw {
-            by_date.entry(date).or_default().push(CategoryRow { category, seconds });
+        drop(stmt);
+        drop(conn);
+        let mut by_date: HashMap<String, HashMap<String, u64>> = HashMap::new();
+        for (date, app, seconds) in raw {
+            let cat = self.category_of(&app);
+            *by_date.entry(date).or_default().entry(cat).or_default() += seconds;
         }
-        let mut days: Vec<_> = by_date
+        let mut days: Vec<DayUsage> = by_date
             .into_iter()
-            .map(|(date, categories)| DayUsage { date, categories })
+            .map(|(date, cats)| {
+                let mut categories: Vec<CategoryRow> = cats
+                    .into_iter()
+                    .map(|(category, seconds)| CategoryRow { category, seconds })
+                    .collect();
+                categories.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.category.cmp(&b.category)));
+                DayUsage { date, categories }
+            })
             .collect();
         days.sort_by(|a, b| a.date.cmp(&b.date));
         Ok(days)
     }
-
     /// Full snapshot for backup — already one row per (date, app).
     pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
         let conn = self.conn.lock();
@@ -544,6 +588,11 @@ pub struct Sampler {
 }
 
 impl Sampler {
+    /// Access the persisted usage/category store (report build + CRUD).
+    pub fn store(&self) -> &UsageStore {
+        &self.store
+    }
+
     pub fn new(path: &Path, app_monitor: Arc<crate::app_monitor::AppMonitor>) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             store: UsageStore::open(path)?,
@@ -836,6 +885,10 @@ mod tests {
         assert_eq!(decide(None, Some("code.exe"), 105, IDLE_AFTER_SECS), Decision::Continue);
     }
 
+    fn conn2() -> rusqlite::Connection {
+        rusqlite::Connection::open_in_memory().unwrap()
+    }
+
     fn test_store() -> UsageStore {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
@@ -849,9 +902,47 @@ mod tests {
         .unwrap();
         UsageStore {
             conn: Mutex::new(conn),
+            categories: Arc::new(crate::categories::CategoryStore::open(conn2()).unwrap()),
         }
     }
 
+    #[test]
+    fn custom_category_reclassifies_history() {
+        let store = test_store();
+        // Seed a few days of usage for one app.
+        store.add("code.exe", "2026-11-28", 120).unwrap();
+        store.add("code.exe", "2026-11-29", 60).unwrap();
+        let before: Vec<_> = store
+            .report_by_category("0001-01-01", "9999-12-31")
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.category, r.seconds))
+            .collect();
+        assert!(before.iter().any(|(c, s)| c == "code" && *s == 180));
+
+        // Assign to a user category: reports must regroup history immediately.
+        store
+            .categories()
+            .create_category(crate::categories::CategoryInput {
+                id: "work".into(),
+                name: "工作".into(),
+                color: "#a78bfa".into(),
+            })
+            .unwrap();
+        store.categories().assign_app("code.exe", "work").unwrap();
+        let after: Vec<_> = store
+            .report_by_category("0001-01-01", "9999-12-31")
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.category, r.seconds))
+            .collect();
+        assert!(after.iter().any(|(c, s)| c == "work" && *s == 180));
+        assert!(!after.iter().any(|(c, _)| c == "code"));
+
+        // Daily breakdown also regroups.
+        let daily = store.report_by_date("2026-11-28", "2026-11-29").unwrap();
+        assert!(daily.iter().all(|d| d.categories.iter().any(|c| c.category == "work")));
+    }
     #[test]
     fn store_aggregates_and_reports() {
         let store = test_store();

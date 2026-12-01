@@ -144,6 +144,7 @@ function demoForeground(
       .sort((a, b) => b.seconds - a.seconds),
     by_date: byDate,
     by_hour: byHour,
+    categories_meta: DEMO_CATEGORIES,
   };
 }
 
@@ -168,6 +169,25 @@ export async function getForegroundTime(
     };
   return invoke("get_foreground_time", { start, end });
 }
+export type CategoryDef = {
+export type AppAssignment = { app: string; category: string };
+const DEMO_CATEGORIES: CategoryDef[] = [
+export async function listCategories(): Promise<CategoryDef[]> {
+  if (!desktop) return DEMO_CATEGORIES;
+  return invoke("list_categories");
+export async function createCategory(input: {
+}): Promise<CategoryDef> {
+  return invoke("create_category", { input });
+export async function updateCategory(
+  if (desktop) await invoke("update_category", { id, patch });
+export async function deleteCategory(id: string): Promise<void> {
+  if (desktop) await invoke("delete_category", { id });
+export async function assignAppCategory(
+  if (desktop) await invoke("assign_app_category", { app, category });
+export async function unassignApp(app: string): Promise<void> {
+  if (desktop) await invoke("unassign_app", { app });
+export async function listUnclassifiedApps(): Promise<string[]> {
+  return invoke("list_unclassified_apps");
 export async function getStatus(demo: boolean): Promise<Status> {
   if (demo) {
     const today = dateKey(new Date());

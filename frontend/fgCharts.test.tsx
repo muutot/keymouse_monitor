@@ -29,9 +29,8 @@ describe("前台周/月视图", () => {
     );
     // 周一到周日共 7 列
     expect((html.match(/fg-bar-col/g) ?? []).length).toBe(7);
-    // 有数据的两列出现堆叠段（title 含日期）
-    expect(html).toContain("2026-11-23");
-    expect(html).toContain("2026-11-25");
+    // 有数据的两列出现堆叠段（提示卡片 hover 才渲染，SSR 只看段内 <i>）
+    expect((html.match(/<i style="height:/g) ?? []).length).toBe(3);
     // 稀疏 X 轴：周一打标（一），其余天不打标
     expect(html).toContain(">一</span>");
     expect(html).not.toContain(">二</span>");
@@ -61,11 +60,11 @@ describe("前台周/月视图", () => {
     );
     // 中心显示总时长
     expect(html).toContain("2.8 小时");
-    // 两个非零分类 → 两个填充弧段（path fill，非 stroke）
-    expect((html.match(/fill="#a78bfa"/g) ?? []).length).toBe(1);
-    expect((html.match(/fill="#60a5fa"/g) ?? []).length).toBe(1);
+    // 两个非零分类 → 两个填充弧段（走主题 CSS 变量，深浅主题各自取色）
+    expect((html.match(/fill="var\(--fg-code\)"/g) ?? []).length).toBe(1);
+    expect((html.match(/fill="var\(--fg-browse\)"/g) ?? []).length).toBe(1);
     // 零秒分类不渲染弧段
-    expect(html).not.toContain('fill="#f472b6"');
+    expect(html).not.toContain("var(--fg-game)");
   });
 
   it("CategoryDonut 全空时只渲染底轨", () => {
@@ -74,6 +73,26 @@ describe("前台周/月视图", () => {
     );
     expect(html).toContain("0 秒");
     expect((html.match(/<path /g) ?? []).length).toBe(0);
+  });
+
+  it("ForegroundRanking 单行标题：应用名+分类并排，同名省略分类", () => {
+    const apps: ForegroundApp[] = [
+      { app: "DeepSeek Harness.exe", seconds: 600, category: "other" },
+      { app: "code.exe", seconds: 300, category: "code" },
+    ];
+    const html = renderToStaticMarkup(
+      <ForegroundRanking apps={apps} total={900} />,
+    );
+    // 标题行并排：b 在前 small 在后，不再各占一行
+    expect(html).toMatch(
+      /<span class="fg-rank-title"><b>DeepSeek Harness<\/b><small>其它<\/small>/,
+    );
+    // appName 显示名与分类同名（code → "开发"不同名时保留分类；同名场景锁省略）
+    expect(html).not.toContain(" · ");
+    // 进度条仍在标题行之后
+    expect(html.indexOf("fg-rank-title")).toBeLessThan(
+      html.indexOf("fg-rank-track"),
+    );
   });
 
   it("ForegroundRanking 有图标用 img，无图标回退字母头像", () => {
