@@ -28,13 +28,13 @@ html.panel-window #root {
   box-shadow: none !important;
   /* Transparent corners, but an opaque-enough interior for readable text. */
   background:
-    radial-gradient(circle at 92% 0, rgba(88, 152, 200, 0.17), transparent 40%),
+    radial-gradient(circle at 92% 0, rgba(140, 150, 150, 0.12), transparent 40%),
     radial-gradient(
       circle at 8% 100%,
-      rgba(148, 104, 201, 0.15),
+      rgba(150, 140, 130, 0.12),
       transparent 38%
     ),
-    linear-gradient(145deg, rgba(22, 29, 38, 0.97), rgba(23, 24, 32, 0.97));
+    linear-gradient(145deg, rgba(28, 30, 32, 0.97), rgba(30, 31, 33, 0.97));
   /* Use the same installed monospace and Chinese fallback fonts as the main view. */
   --panel-mono: var(--font-mono);
   --text: #edf3f9;
@@ -50,16 +50,16 @@ html.panel-window #root {
 }
 :root[data-theme="light"].panel-window .floating-panel {
   background:
-    radial-gradient(circle at 92% 0, rgba(88, 152, 200, 0.14), transparent 40%),
+    radial-gradient(circle at 92% 0, rgba(150, 160, 158, 0.12), transparent 40%),
     radial-gradient(
       circle at 8% 100%,
-      rgba(148, 104, 201, 0.11),
+      rgba(160, 148, 138, 0.1),
       transparent 38%
     ),
     linear-gradient(
       145deg,
-      rgba(241, 246, 251, 0.98),
-      rgba(230, 237, 243, 0.98)
+      rgba(243, 242, 240, 0.98),
+      rgba(232, 230, 227, 0.98)
     );
   --text: #182b3b;
   --muted: #344e63;

@@ -168,11 +168,11 @@ export const keyboardEntries = (counts: Record<string, number>) =>
     .sort((a, b) => b[1] - a[1]);
 
 const HEAT_STOPS = [
-  { at: 0, rgb: [88, 152, 200] },
-  { at: 0.28, rgb: [76, 174, 146] },
-  { at: 0.55, rgb: [195, 155, 62] },
-  { at: 0.78, rgb: [207, 117, 95] },
-  { at: 1, rgb: [148, 104, 201] },
+  { at: 0, rgb: [40, 47, 62] },
+  { at: 0.28, rgb: [58, 88, 122] },
+  { at: 0.55, rgb: [60, 108, 96] },
+  { at: 0.78, rgb: [148, 118, 58] },
+  { at: 1, rgb: [160, 72, 62] },
 ] as const;
 
 export function heatRgb(value: number, max: number) {

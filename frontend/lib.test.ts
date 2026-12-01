@@ -114,8 +114,8 @@ describe("统计口径", () => {
     expect(hours[16]).toMatchObject({ count: 2, inputs: 60 });
   });
   it("键位热力使用多段彩色映射", () => {
-    expect(heatRgb(0, 100)).toBe("88 152 200");
-    expect(heatRgb(100, 100)).toBe("148 104 201");
+    expect(heatRgb(0, 100)).toBe("40 47 62");
+    expect(heatRgb(100, 100)).toBe("160 72 62");
     expect(heatRgb(50, 100)).not.toBe(heatRgb(100, 100));
   });
   it("周起始按周一算，跨月跨年正确", () => {
