@@ -107,7 +107,10 @@ export function createKeyCountDisplay(
         }
         for (const label of labels.get(key) ?? []) {
           const name = label.dataset.inputLabel;
-          label.title = `${name} · ${number(n)} 次`;
+          // Route through the themed data-tip system: the key div already
+          // carries data-tip from render, and overwriting `title` would
+          // resurrect the browser native bubble next to it.
+          label.setAttribute("data-tip", `${name} · ${number(n)} 次`);
           if (label.tagName === "BUTTON")
             label.setAttribute("aria-label", `${name} 键，${number(n)} 次`);
         }

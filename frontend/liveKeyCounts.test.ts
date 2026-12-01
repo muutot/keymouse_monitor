@@ -117,7 +117,7 @@ describe("键位数字轻量实时显示", () => {
     display.patch(store.apply([update("a", 8, 11)]), (key) => store.get(key));
     expect(a.textContent).toBe("108");
     expect(menu.textContent).toBe("—");
-    expect(button.title).toBe("A · 108 次");
+    expect(button.setAttribute).toHaveBeenCalledWith("data-tip", "A · 108 次");
     expect(button.setAttribute).toHaveBeenCalledWith(
       "aria-label",
       "A 键，108 次",
