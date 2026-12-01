@@ -1168,11 +1168,23 @@ main > .page-heading { margin-bottom: 14px; }
 .fg-donut-center { position:absolute; display:flex; flex-direction:column; align-items:center; gap:2px; text-align:center; }
 .fg-donut-center strong { color:var(--text); font-size:var(--font-title); font-variant-numeric:tabular-nums; }
 .fg-donut-center span { color:var(--faint); font-size:var(--font-caption); }
-.fg-donut-row { display:flex; align-items:center; gap:18px; flex-wrap:wrap; position:relative; z-index:2; }
-.fg-donut-legend { flex:1; min-width:150px; display:flex; flex-direction:column; gap:3px; }
+.fg-donut-row { display:flex; align-items:center; justify-content:center; gap:26px; flex-wrap:wrap; position:relative; z-index:2; }
+.fg-donut-legend { flex:0 1 auto; min-width:0; display:flex; flex-direction:column; gap:3px; }
 .fg-donut-legend .fg-cat-item { background:transparent; padding:1px 4px; }
-.fg-donut-legend .fg-cat-btn { padding:3px 8px; }
+.fg-donut-legend .fg-cat-btn { width:auto; padding:3px 8px; gap:8px; }
 .fg-donut-legend .fg-cat-icon { width:22px; height:22px; }
+/* 饼图图例：单行 + 固定列宽对齐（序号 / 图标 / 名称 / 进度条 / 百分比 / 时长）。
+   每列宽度固定，位数不同的行也严格对齐；下方「最常占用分类」卡片不受影响。 */
+.fg-donut-legend .fg-rank-meta {
+  display:grid; grid-template-columns:58px 180px; align-items:center; gap:8px;
+}
+.fg-donut-legend .fg-rank-meta b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fg-donut-legend .fg-rank-track { width:180px; }
+.fg-donut-legend .fg-rank-secs {
+  display:grid; grid-template-columns:36px 52px; align-items:center; gap:4px;
+  min-width:0; font-size:var(--font-caption); font-variant-numeric:tabular-nums;
+}
+.fg-donut-legend .fg-rank-secs small { display:block; white-space:nowrap; }
 @media (max-width:760px) { .fg-donut-row { flex-direction:column; } }
 
 /* 前台图表骨架（Hindsight 结构）：Y 轴刻度 + 网格线 + 圆顶堆叠柱 + 稀疏 X 轴 */
