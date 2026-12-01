@@ -350,6 +350,13 @@ impl UsageStore {
             Self::rebuild_hourly_in(&mut conn)?;
         }
         let cat_conn = Connection::open(path).map_err(|e| e.to_string())?;
+        // Same write contention as the main connection: category CRUD can
+        // arrive mid-seal (the sampler holds the daily_usage write lock for
+        // a moment every ROLL_AFTER_SECS), so it must wait instead of
+        // failing with an immediate SQLITE_BUSY.
+        cat_conn
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
         let categories = Arc::new(crate::categories::CategoryStore::open(cat_conn)?);
         Ok(Self {
             conn: Mutex::new(conn),
