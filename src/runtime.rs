@@ -135,6 +135,22 @@ impl Runtime {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
             }
             crate::log::init_logger(&config.log);
+            // Fail closed on broken E2E crypto wiring before any backend can
+            // silently degrade a passphrase-protected backup to plaintext.
+            // `MongoBackend::new` derives the key and, on failure, logs a
+            // warning and stores plaintext — without this check the user would
+            // never know their "encrypted" backup was exposed.
+            let e2e_enabled = config
+                .database
+                .mongodb
+                .sync
+                .as_ref()
+                .and_then(|s| s.passphrase.as_deref())
+                .is_some_and(|p| !p.trim().is_empty());
+            if e2e_enabled {
+                keymouse_common::crypto::self_test()
+                    .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
+            }
             let db = Database::connect(&config.database);
             let data = MonitorData::new(&db);
             let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
