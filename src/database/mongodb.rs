@@ -326,7 +326,17 @@ impl MongoBackend {
             };
             let mut migrated = 0usize;
             use futures::TryStreamExt;
-            while let Ok(Some(doc)) = cursor.try_next().await {
+            loop {
+                let doc = match cursor.try_next().await {
+                    Ok(Some(doc)) => doc,
+                    Ok(None) => break,
+                    Err(e) => {
+                        // Migration is best-effort; stop loudly rather than
+                        // silently treating a network error as EOF.
+                        twarn!("mongodb", "secure migration cursor failed: {}", e);
+                        break;
+                    }
+                };
                 let blob = doc.blob.clone();
                 let is_v2 = {
                     let bytes = keymouse_common::crypto::base64_decode_public(&blob);
@@ -747,7 +757,13 @@ impl DatabaseBackend for MongoBackend {
                 .await
                 .map_err(|e| format!("aggregate app stats: {e}"))?;
             let mut out = HashMap::new();
-            while let Ok(Some(doc)) = cursor.try_next().await {
+            // A cursor error is NOT end-of-stream: returning a partial map as
+            // Ok would silently under-report the top-apps ranking. Propagate.
+            while let Some(doc) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("aggregate app stats cursor: {e}"))?
+            {
                 if let (Some(app), Some(keys), Some(clicks)) = (
                     doc.get_str("_id").ok().map(String::from),
                     doc.get_i64("keys").ok().map(|v| v as u64),
