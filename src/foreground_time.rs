@@ -232,6 +232,33 @@ impl UsageStore {
         let mut conn = Connection::open(path).map_err(|e| e.to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
+        // The pre-v3.1 `hourly_usage` stored a frozen `category` instead of the
+        // app name. Category is now derived at query time so reassignments
+        // reclassify history consistently across every view; those old rows
+        // carry no app identity and cannot be reclassified. Drop the table and
+        // rebuild it from `daily_usage` below (see `rebuild_hourly_in`).
+        let legacy_hourly = {
+            let has_table: u32 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='hourly_usage'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            has_table > 0
+                && conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('hourly_usage') WHERE name='process_name'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0)
+                    == 0
+        };
+        if legacy_hourly {
+            conn.execute_batch("DROP TABLE hourly_usage;")
+                .map_err(|e| e.to_string())?;
+        }
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
              CREATE TABLE IF NOT EXISTS daily_usage (
@@ -244,9 +271,9 @@ impl UsageStore {
              CREATE TABLE IF NOT EXISTS hourly_usage (
                  local_date TEXT NOT NULL,
                  local_hour INTEGER NOT NULL,
-                 category TEXT NOT NULL,
+                 process_name TEXT NOT NULL,
                  seconds INTEGER NOT NULL,
-                 PRIMARY KEY(local_date, local_hour, category)
+                 PRIMARY KEY(local_date, local_hour, process_name)
              ) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
@@ -309,12 +336,89 @@ impl UsageStore {
                 tx.commit().map_err(|e| e.to_string())?;
             }
         }
+        // Only repair when the legacy schema was just dropped, or when the
+        // hourly cache is empty despite daily data existing (old daily-only
+        // restore). NEVER rebuild on a normal restart: that would replace all
+        // accurate hour-of-day samples with hour-0 placeholders.
+        let hourly_rows: u32 = conn
+            .query_row("SELECT COUNT(*) FROM hourly_usage", [], |r| r.get(0))
+            .unwrap_or(0);
+        let daily_rows: u32 = conn
+            .query_row("SELECT COUNT(*) FROM daily_usage", [], |r| r.get(0))
+            .unwrap_or(0);
+        if legacy_hourly || (hourly_rows == 0 && daily_rows > 0) {
+            Self::rebuild_hourly_in(&mut conn)?;
+        }
         let cat_conn = Connection::open(path).map_err(|e| e.to_string())?;
         let categories = Arc::new(crate::categories::CategoryStore::open(cat_conn)?);
         Ok(Self {
             conn: Mutex::new(conn),
             categories,
         })
+    }
+
+    /// Rebuild `hourly_usage` from the authoritative `daily_usage` table.
+    /// Used only when there is no trustworthy hourly data to keep (legacy
+    /// schema migration, empty cache after a daily-only restore, or an
+    /// overwrite restore that replaced all daily rows).
+    ///
+    /// The compact backup format keeps only `{date, app, seconds}`, so the
+    /// original hour is unrecoverable; those seconds land at hour 0 so the 24h
+    /// chart stays consistent with the daily/category totals.
+    fn rebuild_hourly_in(conn: &mut Connection) -> Result<(), String> {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM hourly_usage", [])
+            .map_err(|e| e.to_string())?;
+        Self::reconcile_hourly_in_tx(&tx)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Add only the seconds present in `daily_usage` but missing from
+    /// `hourly_usage`, at hour 0. Non-destructive: live hour-of-day samples
+    /// are preserved. Used after a merge import so existing accurate hours
+    /// are not replaced by hour-0 placeholders.
+    fn reconcile_hourly_in_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+        // One row per (date, app) from both tables; delta = daily - hourly.
+        let hourly: HashMap<(String, String), i64> = {
+            let mut stmt = tx
+                .prepare("SELECT local_date, process_name, SUM(seconds) FROM hourly_usage GROUP BY local_date, process_name")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows.into_iter().map(|(d, a, s)| ((d, a), s)).collect()
+        };
+        let mut stmt = tx
+            .prepare("SELECT local_date, process_name, seconds FROM daily_usage WHERE seconds > 0")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+        for (date, app, seconds) in rows {
+            let already = hourly.get(&(date.clone(), app.clone())).copied().unwrap_or(0);
+            let delta = seconds - already;
+            if delta <= 0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
+                 VALUES(?1, 0, ?2, ?3)
+                 ON CONFLICT(local_date, local_hour, process_name) DO UPDATE SET
+                   seconds = seconds + excluded.seconds",
+                params![date, app, delta],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Access the user-category store (CRUD commands go through here).
@@ -357,7 +461,11 @@ impl UsageStore {
         }
         let date = date_of(epoch);
         let hour = Local.timestamp_opt(epoch, 0).single().map(|t| t.hour() as usize).unwrap_or(0);
-        // O(1) lookup with user override; builtin name rules only as fallback.
+        // `daily_usage.category` is kept in sync for legacy readers, but the
+        // authoritative classification is derived from `process_name` at query
+        // time so a category reassignment reclassifies all history. Storing the
+        // app (not a frozen category) in `hourly_usage` gives the 24h chart the
+        // same behaviour as the other category views.
         let category = self.category_of(app);
         let category = category.as_str();
         let conn = self.conn.lock();
@@ -369,24 +477,26 @@ impl UsageStore {
             params![date, app, secs, category],
         ).map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO hourly_usage(local_date, local_hour, category, seconds)
+            "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
              VALUES(?1,?2,?3,?4)
-             ON CONFLICT(local_date, local_hour, category) DO UPDATE SET
+             ON CONFLICT(local_date, local_hour, process_name) DO UPDATE SET
                seconds = seconds + excluded.seconds",
-            params![date, hour as i64, category, secs],
+            params![date, hour as i64, app, secs],
         ).map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    /// Per-hour, per-category seconds for one date `[start, end]` (inclusive).
-    /// Returns exactly 24 slots (0..23) so charts are stable.
+    /// Per-hour, per-category seconds for one date. Returns exactly 24 slots
+    /// (0..23) so charts are stable. Categories are resolved from the CURRENT
+    /// app->category mapping, so this view reclassifies history exactly like
+    /// `report_by_category` and `report_by_date`.
     pub fn report_by_hour(&self, date: &str) -> Result<Vec<HourBucket>, String> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT local_hour, category, SUM(seconds) FROM hourly_usage
+                "SELECT local_hour, process_name, SUM(seconds) FROM hourly_usage
                  WHERE local_date = ?1
-                 GROUP BY local_hour, category ORDER BY local_hour, category",
+                 GROUP BY local_hour, process_name",
             )
             .map_err(|e| e.to_string())?;
         let raw = stmt
@@ -396,14 +506,27 @@ impl UsageStore {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let mut buckets: Vec<HourBucket> = (0..24)
-            .map(|h| HourBucket { hour: h, categories: Vec::new() })
-            .collect();
-        for (hour, category, seconds) in raw {
+        drop(stmt);
+        drop(conn);
+        let mut by_hour: [HashMap<String, u64>; 24] = std::array::from_fn(|_| HashMap::new());
+        for (hour, app, seconds) in raw {
             if hour < 24 {
-                buckets[hour].categories.push(CategoryRow { category, seconds });
+                let cat = self.category_of(&app);
+                *by_hour[hour].entry(cat).or_default() += seconds;
             }
         }
+        let buckets: Vec<HourBucket> = by_hour
+            .into_iter()
+            .enumerate()
+            .map(|(hour, cats)| {
+                let mut categories: Vec<CategoryRow> = cats
+                    .into_iter()
+                    .map(|(category, seconds)| CategoryRow { category, seconds })
+                    .collect();
+                categories.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.category.cmp(&b.category)));
+                HourBucket { hour, categories }
+            })
+            .collect();
         Ok(buckets)
     }
 
@@ -541,6 +664,10 @@ impl UsageStore {
             )
             .map_err(|e| e.to_string())?;
         }
+        tx.commit().map_err(|e| e.to_string())?;
+        // Preserve accurate live hours; add only the imported delta at hour 0.
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        Self::reconcile_hourly_in_tx(&tx)?;
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -562,7 +689,8 @@ impl UsageStore {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())?;
+        Self::rebuild_hourly_in(&mut conn)
     }
 }
 
@@ -896,8 +1024,8 @@ mod tests {
              seconds INTEGER NOT NULL, category TEXT NOT NULL,
              PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;
              CREATE TABLE hourly_usage (local_date TEXT NOT NULL, local_hour INTEGER NOT NULL,
-             category TEXT NOT NULL, seconds INTEGER NOT NULL,
-             PRIMARY KEY(local_date, local_hour, category)) WITHOUT ROWID;",
+             process_name TEXT NOT NULL, seconds INTEGER NOT NULL,
+             PRIMARY KEY(local_date, local_hour, process_name)) WITHOUT ROWID;",
         )
         .unwrap();
         UsageStore {
@@ -1020,6 +1148,85 @@ mod tests {
         let hour = store.report_by_hour("2026-02-22").unwrap_or_default();
         // Report returns 24 slots; verify it is callable and shaped right.
         assert!(hour.is_empty() || hour.len() == 24);
+    }
+
+    #[test]
+    fn import_rebuilds_hourly_so_24h_chart_matches_daily() {
+        let store = test_store();
+        let snap = vec![UsageBackupRow {
+            date: "2026-11-30".into(),
+            app: "code.exe".into(),
+            seconds: 90,
+        }];
+        store.replace_import(&snap).unwrap();
+        let hours = store.report_by_hour("2026-11-30").unwrap();
+        let hour_total: u64 = hours
+            .iter()
+            .flat_map(|h| h.categories.iter().map(|c| c.seconds))
+            .sum();
+        assert_eq!(hour_total, 90, "restored 24h chart must match daily total");
+        // Repeated restore is idempotent (no double count).
+        store.replace_import(&snap).unwrap();
+        let hours = store.report_by_hour("2026-11-30").unwrap();
+        let hour_total: u64 = hours
+            .iter()
+            .flat_map(|h| h.categories.iter().map(|c| c.seconds))
+            .sum();
+        assert_eq!(hour_total, 90);
+    }
+
+    #[test]
+    fn reopening_store_preserves_accurate_hourly_samples() {
+        let dir = std::env::temp_dir().join(format!("keymouse-hourly-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("f.sqlite");
+        let epoch = 1_770_000_000;
+        let date = date_of(epoch);
+        let hour = Local.timestamp_opt(epoch, 0).single().unwrap().hour() as usize;
+        {
+            let store = UsageStore::open(&path).unwrap();
+            store.add_at("code.exe", epoch, 30).unwrap();
+            let hours = store.report_by_hour(&date).unwrap();
+            let hour_total: u64 = hours.iter().flat_map(|h| h.categories.iter().map(|c| c.seconds)).sum();
+            assert_eq!(hour_total, 30);
+        }
+        {
+            let store = UsageStore::open(&path).unwrap();
+            let hours = store.report_by_hour(&date).unwrap();
+            let hour_total: u64 = hours.iter().flat_map(|h| h.categories.iter().map(|c| c.seconds)).sum();
+            assert_eq!(hour_total, 30, "reopen must not replace accurate hours with hour-0 placeholders");
+            assert!(hours[hour].categories.iter().any(|c| c.seconds == 30), "data must stay at its real hour");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hourly_chart_reclassifies_history_after_category_change() {
+        let store = test_store();
+        store.add_at("chrome.exe", 1_760_051_200, 60).unwrap(); // some hour in 2026
+        let date = date_of(1_760_051_200);
+        let before = store.report_by_hour(&date).unwrap();
+        let before_total: u64 = before
+            .iter()
+            .flat_map(|h| h.categories.iter().filter(|c| c.category == "browse").map(|c| c.seconds))
+            .sum();
+        assert_eq!(before_total, 60);
+
+        store.categories().create_category(crate::categories::CategoryInput {
+            id: "focus".into(), name: "专注".into(), color: "#a78bfa".into(),
+        }).unwrap();
+        store.categories().assign_app("chrome.exe", "focus").unwrap();
+        let after = store.report_by_hour(&date).unwrap();
+        let after_total: u64 = after
+            .iter()
+            .flat_map(|h| h.categories.iter().filter(|c| c.category == "focus").map(|c| c.seconds))
+            .sum();
+        assert_eq!(after_total, 60, "24h chart must use the current category mapping");
+        let stale: u64 = after
+            .iter()
+            .flat_map(|h| h.categories.iter().filter(|c| c.category == "browse").map(|c| c.seconds))
+            .sum();
+        assert_eq!(stale, 0);
     }
 
     #[test]
