@@ -20,18 +20,19 @@ export function useLiveKeyCounts(
   end: string,
   formatCount: (n: number) => string,
 ) {
-  const store = useRef(createLiveCountStore());
+  const store = useRef<ReturnType<typeof createLiveCountStore> | null>(null);
+  if (!store.current) store.current = createLiveCountStore();
   const display = useRef<ReturnType<typeof createKeyCountDisplay> | null>(null);
   // Reconcile even selection-only renders: React may restore report text,
   // but a delayed report must never overwrite a newer authoritative count.
   useLayoutEffect(() => {
-    store.current.rebase(counts, snapshot, start, end);
+    store.current!.rebase(counts, snapshot, start, end);
     const roots = [stage.current, legend.current].filter(
       (root): root is HTMLElement => root !== null,
     );
     display.current = createKeyCountDisplay(roots, formatCount);
     display.current.patch(display.current.keys(), (key) =>
-      store.current.get(key),
+      store.current!.get(key),
     );
   });
   const enabled =
@@ -48,8 +49,8 @@ export function useLiveKeyCounts(
     };
     void listen<LiveCountUpdate[]>("input-counts", ({ payload }) => {
       if (disposed || document.hidden) return;
-      const changed = store.current.apply(payload);
-      display.current?.patch(changed, (key) => store.current.get(key));
+      const changed = store.current!.apply(payload);
+      display.current?.patch(changed, (key) => store.current!.get(key));
     })
       .then((unlisten) => {
         if (disposed) {

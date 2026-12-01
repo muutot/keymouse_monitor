@@ -1051,6 +1051,7 @@ export default function App() {
                 ))}
                 <button
                   className={range.preset === "custom" ? "selected" : ""}
+                  aria-pressed={range.preset === "custom"}
                   onClick={() => {
                     setCustom({ start: range.start, end: range.end });
                     setModal("date");
