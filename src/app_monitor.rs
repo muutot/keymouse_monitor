@@ -92,12 +92,11 @@ impl AppMonitor {
         let _ = INSTANCE.set(Arc::clone(self));
         let this = Arc::clone(self);
         thread::spawn(move || {
-            // Seed with the current foreground window before tracking starts.
-            // No subscribers yet at this point, so this only primes the cache.
-            let seed = Arc::from(Self::query_foreground_app());
-            *this.current.write() = seed;
             #[cfg(windows)]
             unsafe {
+                // Arm the hook BEFORE seeding: any focus switch between the
+                // seed query and hook installation is then corrected by the
+                // hook itself instead of leaving a stale label in the cache.
                 let hook = SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
                     EVENT_SYSTEM_FOREGROUND,
@@ -109,8 +108,16 @@ impl AppMonitor {
                 );
                 if hook.is_null() {
                     terror!("app_monitor", "Failed to install foreground hook; attribution stays unknown");
+                    // A frozen seed would misattribute every later input event
+                    // to whatever happened to be focused at startup; reset to
+                    // the explicit "unknown" label instead of a stale name.
+                    *this.current.write() = Arc::from(Self::unknown());
                     return;
                 }
+                // No subscribers yet at this point, so seeding only primes
+                // the cache; focus switches update it from here on.
+                let seed = Arc::from(Self::query_foreground_app());
+                *this.current.write() = seed;
                 // WINEVENT_OUTOFCONTEXT delivers foreground-change events to
                 // this thread, which must pump messages.  The callback fires
                 // synchronously as messages are retrieved, so a bare pump loop

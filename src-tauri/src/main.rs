@@ -165,7 +165,7 @@ async fn get_report(
     state: tauri::State<'_, DesktopState>,
     start: String,
     end: String,
-) -> Result<Value, String> {
+) -> Result<Arc<Value>, String> {
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || rt.report(&start, &end))
         .await

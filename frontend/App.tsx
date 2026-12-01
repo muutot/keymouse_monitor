@@ -107,28 +107,12 @@ const sortOptions: { value: SortKey; label: string }[] = [
 const limitOptions = [5, 10, 20, 50, 0] as const;
 type LimitValue = (typeof limitOptions)[number];
 const limitLabel = (value: LimitValue) => (value ? `前 ${value} 个` : "全部");
-/** 前台时段下拉选项：从今天往回枚举若干个周期（年最多回 5 年，月 24 个月，周 52 周，日 60 天）。 */
-const fgAnchorOptions = (
-  preset: FgPreset,
-  today: string,
-): { value: string; label: string }[] => {
-  const steps = { day: 60, week: 52, month: 24, year: 5 }[preset];
-  const options: { value: string; label: string }[] = [];
-  for (let i = 0; i < steps; i++) {
-    const anchor = shiftFgAnchor(preset, today, -i);
-    const r = fgPresetRange(preset, anchor, today);
-    options.push({
-      value: anchor,
-      label: fgRangeLabel(preset, r.start, r.end),
-    });
-  }
-  return options;
-};
 const settingsTabs = [
   { key: "appearance", label: "外观" },
   { key: "startup", label: "启动" },
   { key: "storage", label: "采集存储" },
   { key: "backup", label: "数据备份" },
+  { key: "categories", label: "应用分类" },
   { key: "privacy", label: "隐私" },
 ] as const;
 type SettingsTab = (typeof settingsTabs)[number]["key"];

@@ -1172,9 +1172,11 @@ impl MongoBackend {
         let device_id = self.sync.as_ref().unwrap().device_id.clone();
         let col = self.secure_collection();
         self.rt.block_on(async {
-            // Monotonic revision: only accept if the new revision is strictly
-            // greater than what's stored, so concurrent multi-device edits
-            // cannot silently clobber each other (last-write-wins -> reject).
+            // Monotonic revision: every accepted write increments it, so the
+            // stored revision always reflects how many writes landed. It does
+            // NOT reject concurrent multi-device writes (last-write-wins still
+            // applies); its purpose is to keep the counter ordered, not to
+            // serialize writers.
             let filter = doc! {
                 "device_id": &device_id,
                 "date": date_str,
@@ -1258,8 +1260,8 @@ impl MongoBackend {
         let blob = self.encrypt_app_map(app_stats)?;
         let col = self.secure_app_collection();
         self.rt.block_on(async {
-            // Same monotonic-revision guard as the per-key secure upsert, so
-            // concurrent multi-device edits cannot silently clobber each other.
+            // Same monotonic-revision guard as the per-key secure upsert: it
+            // keeps the counter ordered, but does not serialize writers.
             let filter = doc! {
                 "device_id": &device_id,
                 "date": date_str,

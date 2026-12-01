@@ -72,12 +72,14 @@ pub struct Runtime {
     /// Last computed report. Keyed by (start, end, data revision), so the
     /// two expensive `period()` query batches are skipped when nothing
     /// relevant changed between refreshes (e.g. focus/visibility events).
-    report_cache: Mutex<Option<((String, String, u64), Value)>>,
+    /// The value is an `Arc`: a cache hit during UI refresh (every ~1.2s
+    /// while input is active) must not deep-clone the whole report tree.
+    report_cache: Mutex<Option<((String, String, u64), Arc<Value>)>>,
     /// The "previous period" is historical data that does not change while
     /// the user types. Cache it separately, keyed only on the persist
     /// revision, so an active-typing report miss only recomputes the current
     /// period instead of both (halving DB query batches).
-    previous_cache: Mutex<Option<((String, String, u64), Value)>>,
+    previous_cache: Mutex<Option<((String, String, u64), Arc<Value>)>>,
 }
 impl Runtime {
     pub async fn start(data_dir: PathBuf) -> Result<Arc<Self>, String> {
@@ -388,7 +390,7 @@ impl Runtime {
         self.change_tx.send_modify(|_| ());
         self.status()
     }
-    pub fn report(&self, start: &str, end: &str) -> Result<Value, String> {
+    pub fn report(&self, start: &str, end: &str) -> Result<Arc<Value>, String> {
         let _operation = self.operation.lock();
         // Reuse the last report while in-memory data is unchanged. Revision is
         // bumped on every event/flush/import, so this is always fresh.
@@ -421,14 +423,20 @@ impl Runtime {
                 // Release the cache lock before the DB query (no reentrancy).
                 drop(cached);
                 let value = self.period(&previous_start, &previous_end)?;
+                let shared = Arc::new(value);
                 *self.previous_cache.lock() = Some((
                     (previous_start.clone(), previous_end.clone(), prev_rev),
-                    value.clone(),
+                    shared.clone(),
                 ));
-                value
+                shared
             }
         };
-        let value = json!({"start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous});
+        // Unwrap the shared previous-period value once per cache miss (the
+        // previous_cache keeps its own Arc); `json!` needs an owned Value.
+        let previous = Arc::unwrap_or_clone(previous);
+        let value = Arc::new(json!({
+            "start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous
+        }));
         *self.report_cache.lock() = Some((key, value.clone()));
         Ok(value)
     }
