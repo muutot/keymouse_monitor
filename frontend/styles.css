@@ -336,7 +336,6 @@ table { width:100%; border-collapse:collapse; font-size: var(--font-caption); } 
 .metric::before, .panel::before { background:linear-gradient(112deg,rgba(255,255,255,.16),transparent 19% 69%,rgba(255,255,255,.035)), radial-gradient(circle at 3% 100%,rgba(172,218,207,.11),transparent 35%); }
 .sidebar::after, .topbar::after { content:""; position:absolute; inset:0; border-radius:inherit; padding:1px; pointer-events:none; background:linear-gradient(120deg,rgba(255,255,255,.65),rgba(255,255,255,.06) 28%,transparent 64%,rgba(251,191,36,.19)); mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); mask-composite:exclude; -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); -webkit-mask-composite:xor; opacity:.72; }
 .topbar { position:relative; overflow:hidden; }
-.app-row, .sidebar nav button { will-change:transform; }
 
 :root[data-theme="light"] .theme-toggle { background:rgba(43,78,72,.055); border-color:rgba(43,78,72,.13); }
 :root[data-theme="light"] .theme-toggle button { color:#60736f; }
