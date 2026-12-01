@@ -1088,6 +1088,7 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
    改用主题感知的玻璃 token（--glass-rgb/--glass-fill 按主题取值）。 */
 :root[data-theme="light"] .heatmap-zone { background:rgb(var(--glass-rgb) / .42); }
 :root[data-theme="light"] .control-block,
+:root[data-theme="light"] .heatmap-bottom-zone > .control-stack,
 :root[data-theme="light"] .numpad-panel,
 :root[data-theme="light"] .mouse-panel { background:rgb(var(--glass-rgb) / .42); }
 :root[data-theme="light"] .heatmap-lower > section { background:rgb(var(--glass-rgb) / .38); }
@@ -1134,7 +1135,7 @@ main > .page-heading { margin-bottom: 14px; }
 .fg-legend { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-top:10px; padding:8px 2px 0; border-top:1px solid rgb(var(--glass-rgb) / .14); }
 .fg-legend span { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:var(--font-caption); }
 .fg-legend i { width:9px; height:9px; border-radius:3px; flex:none; }
-.fg-overview-cards { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+.fg-overview-cards { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:14px; }
 .fg-overview-card { display:flex; flex-direction:column; gap:6px; padding:14px 16px; border-radius:var(--radius-lg); border:1px solid rgb(var(--glass-rgb) / .16); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
 .fg-overview-card span { color:var(--faint); font-size:var(--font-caption); }
 .fg-overview-card strong { color:var(--text); font-size:var(--font-title); font-variant-numeric:tabular-nums; }
@@ -1154,7 +1155,7 @@ main > .page-heading { margin-bottom: 14px; }
 .fg-range-label small { color:var(--faint); font-size: var(--font-caption); }
 :root[data-theme="dark"] .fg-range-control { border-color:rgba(226,237,240,.12); background:rgba(62,69,77,.14); }
 /* 前台排行双列卡片：应用列 + 分类列（对标 Hindsight 布局） */
-.fg-ranking-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; position:relative; z-index:2; }
+.fg-ranking-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:14px; position:relative; z-index:2; }
 .fg-ranking-col { min-width:0; }
 .fg-list-title { display:flex; align-items:baseline; justify-content:space-between; margin:0 0 8px; color:var(--text); font-size:var(--font-body); font-weight:600; }
 .fg-list-title b { color:var(--faint); font-size:var(--font-caption); font-weight:500; font-variant-numeric:tabular-nums; }
