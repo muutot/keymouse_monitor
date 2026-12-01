@@ -36,8 +36,8 @@ describe("应用排序/数量下拉", () => {
     // 排行吃 rankedApps（排序副本 + slice），构成/强度图保持 visibleApps
     expect(appSource).toContain("return limit ? apps.slice(0, limit) : apps;");
     expect(appSource).toContain("{rankedApps");
-    expect(appSource).toContain("<AppComposition apps={visibleApps} />");
-    expect(appSource).toContain("<AppIntensity apps={visibleApps} />");
+    expect(appSource).toContain("<AppComposition apps={visibleApps} icons={appIcons} />");
+    expect(appSource).toContain("<AppIntensity apps={visibleApps} icons={appIcons} />");
     // 不再原地 sort 污染 memo 数组
     expect(appSource).not.toContain("visibleApps\n.sort(");
     expect(appSource).not.toContain("visibleApps.sort(");

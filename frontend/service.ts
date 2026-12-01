@@ -145,6 +145,11 @@ function demoForeground(
     by_date: byDate,
     by_hour: byHour,
     categories_meta: DEMO_CATEGORIES,
+    assignments: [
+      { app: "Code.exe", category: "code" },
+      { app: "chrome.exe", category: "browse" },
+      { app: "steam.exe", category: "game" },
+    ],
   };
 }
 
@@ -169,25 +174,62 @@ export async function getForegroundTime(
     };
   return invoke("get_foreground_time", { start, end });
 }
+
+// ---- User-defined foreground app categories --------------------------------
 export type CategoryDef = {
+  id: string;
+  name: string;
+  color: string;
+  sort_order?: number;
+  builtin?: boolean;
+};
 export type AppAssignment = { app: string; category: string };
+
 const DEMO_CATEGORIES: CategoryDef[] = [
+  { id: "code", name: "开发", color: "#a78bfa", builtin: true },
+  { id: "browse", name: "浏览", color: "#60a5fa", builtin: true },
+  { id: "office", name: "办公", color: "#fbbf24", builtin: true },
+  { id: "talk", name: "沟通", color: "#34d399", builtin: true },
+  { id: "design", name: "设计", color: "#fb7185", builtin: true },
+  { id: "video", name: "影音", color: "#c084fc", builtin: true },
+  { id: "game", name: "游戏", color: "#f472b6", builtin: true },
+  { id: "other", name: "其它", color: "#94a3b8", builtin: true },
+];
 export async function listCategories(): Promise<CategoryDef[]> {
   if (!desktop) return DEMO_CATEGORIES;
   return invoke("list_categories");
+}
 export async function createCategory(input: {
+  id: string;
+  name: string;
+  color: string;
 }): Promise<CategoryDef> {
+  if (!desktop) return { ...input, sort_order: 0 };
   return invoke("create_category", { input });
+}
 export async function updateCategory(
+  id: string,
+  patch: { name?: string; color?: string },
+): Promise<void> {
   if (desktop) await invoke("update_category", { id, patch });
+}
 export async function deleteCategory(id: string): Promise<void> {
   if (desktop) await invoke("delete_category", { id });
+}
 export async function assignAppCategory(
+  app: string,
+  category: string,
+): Promise<void> {
   if (desktop) await invoke("assign_app_category", { app, category });
+}
 export async function unassignApp(app: string): Promise<void> {
   if (desktop) await invoke("unassign_app", { app });
+}
 export async function listUnclassifiedApps(): Promise<string[]> {
+  if (!desktop) return [];
   return invoke("list_unclassified_apps");
+}
+
 export async function getStatus(demo: boolean): Promise<Status> {
   if (demo) {
     const today = dateKey(new Date());
@@ -214,6 +256,31 @@ export async function getStatus(demo: boolean): Promise<Status> {
 export async function getAppIcons(apps: string[]): Promise<Record<string, string>> {
   if (!desktop || apps.length === 0) return {};
   return invoke<Record<string, string>>("get_app_icons", { apps });
+}
+
+/**
+ * Merge freshly resolved icons into an icon cache state. A `""` value marks a
+ * request that came back empty (the app was not running yet); it is retried
+ * on the next report refresh instead of being treated as permanent — an app
+ * launched later (e.g. Qoder) then picks up its icon without a restart.
+ * Shared by the report and foreground effects — both feed the same one cache.
+ */
+export function ingestAppIcons(
+  setIcons: (updater: (prev: Record<string, string>) => Record<string, string>) => void,
+  names: string[],
+  isCancelled: () => boolean,
+) {
+  setIcons((prev) => {
+    // Falsy (`""` placeholder or absent) = still needs resolving; a real
+    // data URL is truthy and is never re-requested.
+    const missing = names.filter((app) => !prev[app]);
+    if (missing.length === 0) return prev;
+    getAppIcons(missing).then((icons) => {
+      if (!isCancelled() && Object.keys(icons).length > 0)
+        setIcons((cur) => ({ ...cur, ...icons }));
+    });
+    return { ...prev, ...Object.fromEntries(missing.map((m) => [m, ""])) };
+  });
 }
 export async function pause(value: boolean, demo: boolean) {
   if (demo) {

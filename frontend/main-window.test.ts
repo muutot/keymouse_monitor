@@ -27,6 +27,23 @@ describe("main window controls", () => {
     expect(cornerToolsRules[0]).toMatch(/z-index:\s*6\s*;/);
   });
 
+  it("hosts capture tools in the fixed corner chrome instead of the page heading", () => {
+    const cornerStart = app.indexOf('className="main-corner-tools"');
+    const controlsStart = app.indexOf('className="main-window-controls"');
+    expect(cornerStart).toBeGreaterThan(-1);
+    expect(controlsStart).toBeGreaterThan(cornerStart);
+    const cornerChunk = app.slice(cornerStart, controlsStart);
+    for (const label of ["打开悬浮总览", "刷新统计"]) {
+      expect(cornerChunk).toContain('aria-label="' + label + '"');
+    }
+    expect(cornerChunk).toContain("暂停采集");
+    expect(app).not.toContain("heading-actions");
+    expect(app).not.toContain("导出数据");
+    expect(styles).not.toContain(".heading-actions");
+    expect(styles).toContain(".main-corner-tools .secondary-button,");
+    expect(styles).not.toContain(".floating-launch-button");
+  });
+
   it("keeps viewport positioning at narrow window widths", () => {
     expect(cornerToolsRules.length).toBeGreaterThan(1);
     expect(cornerToolsRules.slice(1).join("\n")).not.toMatch(

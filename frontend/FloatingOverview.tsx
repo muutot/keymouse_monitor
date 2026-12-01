@@ -19,6 +19,7 @@ import {
 import type { Report, Status } from "./types";
 import WindowDragRegion from "./WindowDragRegion";
 import { compactCount, floatingKeyCapCount } from "./compactCount";
+import { AppIcon } from "./AppIcon";
 
 type Props = {
   animateInput?: boolean;
@@ -27,6 +28,8 @@ type Props = {
   loading: boolean;
   error: string;
   demo: boolean;
+  /** App icons resolved from running processes (exe -> data URL). */
+  icons?: Record<string, string>;
   rangePreset: RangePreset;
   onRangeChange: (preset: RangePreset) => void;
   onClose: () => void;
@@ -40,6 +43,7 @@ export default function FloatingOverview({
   loading,
   error,
   demo,
+  icons = {},
   rangePreset,
   onRangeChange,
   onClose,
@@ -138,7 +142,7 @@ export default function FloatingOverview({
                   ? "idle"
                   : "")
               }
-              title={stateLabel}
+              data-tip={stateLabel}
             >
               <i />
               <span>{stateLabel}</span>
@@ -146,7 +150,7 @@ export default function FloatingOverview({
             <button
               className="floating-workbench-button"
               aria-label="打开完整工作台"
-              title="打开完整工作台"
+              data-tip="打开完整工作台"
               onClick={onOpenMain}
             >
               <span>完整工作台</span>
@@ -155,7 +159,7 @@ export default function FloatingOverview({
             <button
               className="floating-icon-button"
               aria-label="关闭悬浮总览"
-              title="关闭悬浮总览"
+              data-tip="关闭悬浮总览"
               onClick={onClose}
             >
               <X size={15} />
@@ -182,7 +186,7 @@ export default function FloatingOverview({
                   <article
                     className={"floating-metric " + metric.tone}
                     key={metric.label}
-                    title={`${metric.label}：${metric.value} ${metric.unit}`}
+                    data-tip={`${metric.label}：${metric.value} ${metric.unit}`}
                   >
                     <span className="floating-metric-icon">
                       <metric.icon size={14} />
@@ -223,7 +227,7 @@ export default function FloatingOverview({
                   </div>
                   <div className="floating-keymap-top">
                     {topKeys.slice(0, 3).map(([key, value]) => (
-                      <span key={key} title={`${key} · ${number(value)} 次`}>
+                      <span key={key} data-tip={`${key} · ${number(value)} 次`}>
                         {key === "space"
                           ? "Space"
                           : key === "enter"
@@ -257,24 +261,27 @@ export default function FloatingOverview({
                 <div className="floating-app-strip">
                   {topApps.map((app, index) => (
                     <div className="floating-app-chip" key={app.app}>
-                      <span
-                        className={"floating-app-avatar app-" + (index % 5)}
-                      >
-                        {appName(app.app).slice(0, 1).toUpperCase()}
-                      </span>
-                      <div>
-                        <b>{appName(app.app)}</b>
-                        <small>{number(app.total)} 次</small>
-                        <i>
-                          <span
-                            style={{
-                              width: (app.total / appMax) * 100 + "%",
-                            }}
-                          />
-                        </i>
+                      <AppIcon
+                        app={app.app}
+                        icon={icons[app.app]}
+                        letterClass={
+                          "floating-app-avatar app-" + (index % 5)
+                        }
+                        iconClass="floating-app-icon"
+                      />
+                        <div>
+                          <b>{appName(app.app)}</b>
+                          <small>{number(app.total)} 次</small>
+                          <i>
+                            <span
+                              style={{
+                                width: (app.total / appMax) * 100 + "%",
+                              }}
+                            />
+                          </i>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               </section>
             </>

@@ -22,7 +22,7 @@ import {
   useEffect,
   useCallback,
 } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import {
   AreaChart,
   Area,
@@ -55,6 +55,7 @@ import {
   heatRgb,
 } from "./lib";
 import type { AppInsight, SessionBucket } from "./lib";
+import { AppIcon } from "./AppIcon";
 /**
  * Theme-native dropdown. The native <select> popup is drawn by the OS and
  * ignores the app theme entirely; this keeps every visual layer in-app.
@@ -699,7 +700,7 @@ function KeyboardMapImpl({
             "--heat-rgb": heatRgb(n, max),
           } as CSSProperties
         }
-        title={item.label + " · " + number(n) + " 次"}
+        data-tip={item.label + " · " + number(n) + " 次"}
         aria-label={item.label + " 键，" + number(n) + " 次"}
       >
         <span>{item.label}</span>
@@ -754,7 +755,7 @@ function KeyboardMapImpl({
                                 "--heat-rgb": heatRgb(n, mouseMax),
                               } as CSSProperties
                             }
-                            title={zone.label + " · " + number(n) + " 次"}
+                            data-tip={zone.label + " · " + number(n) + " 次"}
                           >
                             <span>
                               {mouseCompactLabels[zone.key] ?? zone.label}
@@ -833,7 +834,7 @@ function KeyboardMapImpl({
                                 "--heat-rgb": heatRgb(n, mouseMax),
                               } as CSSProperties
                             }
-                            title={zone.label + " · " + number(n) + " 次"}
+                            data-tip={zone.label + " · " + number(n) + " 次"}
                           >
                             <span>{zone.label}</span>
                             <b data-live-count={zone.key}>{formatCount(n)}</b>
@@ -888,7 +889,7 @@ function KeyRankingImpl({
               "--heat-rgb": heatRgb(value, max),
             } as CSSProperties
           }
-          title={key + " · " + number(value) + " 次"}
+          data-tip={key + " · " + number(value) + " 次"}
         >
           <span className="rank-index">{i + 1}</span>
           <kbd>
@@ -912,9 +913,12 @@ export const KeyRanking = memo(KeyRankingImpl);
 export function AppList({
   period,
   limit = 5,
+  icons = {},
 }: {
   period: Period;
   limit?: number;
+  /** App icons resolved from running processes (exe -> data URL). */
+  icons?: Record<string, string>;
 }) {
   const max = period.apps[0]?.total ?? 0;
   return (
@@ -924,9 +928,12 @@ export function AppList({
       ) : (
         period.apps.slice(0, limit).map((a, i) => (
           <div className="app-row" key={a.app}>
-            <div className={"app-avatar app-" + (i % 5)}>
-              {appName(a.app).slice(0, 1).toUpperCase()}
-            </div>
+            <AppIcon
+              app={a.app}
+              icon={icons[a.app]}
+              letterClass={"app-avatar app-" + (i % 5)}
+              iconClass="app-rank-icon"
+            />
             <div className="app-detail">
               <div>
                 <span>{appName(a.app)}</span>
@@ -943,7 +950,14 @@ export function AppList({
   );
 }
 
-export function AppComposition({ apps }: { apps: AppInsight[] }) {
+export function AppComposition({
+  apps,
+  icons = {},
+}: {
+  apps: AppInsight[];
+  /** App icons resolved from running processes (exe -> data URL). */
+  icons?: Record<string, string>;
+}) {
   const shown = apps.slice(0, 6);
   if (!shown.length) return <Empty text="还没有应用输入构成" />;
   return (
@@ -955,9 +969,12 @@ export function AppComposition({ apps }: { apps: AppInsight[] }) {
         return (
           <div className="app-composition-row" key={app.app}>
             <div className="app-rank-app">
-              <span className={"app-avatar app-" + (index % 5)}>
-                {appName(app.app).slice(0, 1).toUpperCase()}
-              </span>
+              <AppIcon
+                app={app.app}
+                icon={icons[app.app]}
+                letterClass={"app-avatar app-" + (index % 5)}
+                iconClass="app-rank-icon"
+              />
               <div>
                 <b>{appName(app.app)}</b>
                 <small>{number(total)} 次输入</small>
@@ -966,7 +983,7 @@ export function AppComposition({ apps }: { apps: AppInsight[] }) {
             <div
               className="app-stack-track"
               aria-label={`${appName(app.app)} 输入构成`}
-              title={`键盘 ${number(app.keys)} · 点击 ${number(app.clicks)} · 滚动 ${number(app.scrolls)}`}
+              data-tip={`键盘 ${number(app.keys)} · 点击 ${number(app.clicks)} · 滚动 ${number(app.scrolls)}`}
             >
               <i className="stack-keys" style={{ width: keyShare + "%" }} />
               <i className="stack-clicks" style={{ width: clickShare + "%" }} />
@@ -999,7 +1016,14 @@ export function AppComposition({ apps }: { apps: AppInsight[] }) {
   );
 }
 
-export function AppIntensity({ apps }: { apps: AppInsight[] }) {
+export function AppIntensity({
+  apps,
+  icons = {},
+}: {
+  apps: AppInsight[];
+  /** Shared app-icon cache; letter avatar fallback when unresolved. */
+  icons?: Record<string, string>;
+}) {
   const shown = apps
     .filter((app) => app.active_seconds > 0)
     .slice()
@@ -1015,19 +1039,24 @@ export function AppIntensity({ apps }: { apps: AppInsight[] }) {
       {shown.map((app, index) => (
         <div className="intensity-row" key={app.app}>
           <div className="intensity-app">
-            <span className={"app-dot app-" + (index % 5)} />
+            <AppIcon
+              app={app.app}
+              icon={icons[app.app]}
+              letterClass={"app-avatar app-" + (index % 5)}
+              iconClass="intensity-icon"
+            />
             <b>{appName(app.app)}</b>
             <strong>{app.inputs_per_minute.toFixed(1)}</strong>
             <small>次/活跃分钟</small>
           </div>
           <div className="intensity-bars">
-            <div title={`输入占比 ${app.share.toFixed(1)}%`}>
+            <div data-tip={`输入占比 ${app.share.toFixed(1)}%`}>
               <i
                 className="intensity-input"
                 style={{ width: app.share + "%" }}
               />
             </div>
-            <div title={`活跃占比 ${app.active_share.toFixed(1)}%`}>
+            <div data-tip={`活跃占比 ${app.active_share.toFixed(1)}%`}>
               <i
                 className="intensity-active"
                 style={{ width: app.active_share + "%" }}
@@ -1098,7 +1127,7 @@ export function SessionHours({
           <div
             className={"session-hour " + (bin.count ? "has-data" : "")}
             key={bin.hour}
-            title={`${bin.label}:00 · ${bin.count} 段 · ${number(bin.inputs)} 次输入`}
+            data-tip={`${bin.label}:00 · ${bin.count} 段 · ${number(bin.inputs)} 次输入`}
           >
             <i
               style={{
@@ -1174,50 +1203,108 @@ export const fgAxisTick = (seconds: number): string => {
 };
 
 /** Shared plot skeleton: Y axis ticks + gridlines + columns + X labels.
- *  One renderer for the 24h day view and the per-day week/month view. */
+ *  One renderer for the 24h day view and the per-day week/month view.
+ *  Hovering a column opens a portaled tooltip card (period heading +
+ *  per-category breakdown + total) in the same surface language as the
+ *  dropdown menus; the browser's native `title` bubble is never used. */
 function FgBarPlot({
   columns,
   yMax,
   xLabels,
+  ticks,
 }: {
-  columns: { key: string; label: string; title: string; categories: Cat[]; sum: number }[];
+  columns: {
+    key: string;
+    /** Tooltip heading: "09:00" for the day view, "2026-11-25 周二" otherwise. */
+    title: string;
+    categories: Cat[];
+    sum: number;
+  }[];
   yMax: number;
   xLabels: { key: string; label: string; at: number }[];
+  /** Absolute tick values (seconds, ascending, last = yMax). Defaults to quarters. */
+  ticks?: number[];
 }) {
-  const ticks = [0.25, 0.5, 0.75, 1];
+  const tickVals = ticks ?? [0.25, 0.5, 0.75, 1].map((t) => Math.round(yMax * t));
+  const [hover, setHover] = useState<{ key: string; x: number; y: number } | null>(null);
+  const active = hover ? (columns.find((c) => c.key === hover.key) ?? null) : null;
+  // Anchor above the column when there is room, else below; x clamped so the
+  // translateX(-50%) card never pokes out of the viewport.
+  const onColEnter = (key: string, e: ReactMouseEvent<HTMLDivElement>) => {
+    const col = columns.find((c) => c.key === key);
+    if (!col || col.sum <= 0) {
+      setHover(null);
+      return;
+    }
+    const box = e.currentTarget.getBoundingClientRect();
+    const rowCount = col.categories.filter((c) => c.seconds > 0).length;
+    const tipH = 58 + rowCount * 22;
+    const up = box.top - tipH - 8 > 0;
+    setHover({
+      key,
+      x: Math.min(Math.max(box.left + box.width / 2, 132), window.innerWidth - 132),
+      y: up ? box.top - tipH - 6 : box.bottom + 6,
+    });
+  };
+  const tipRows = active
+    ? active.categories
+        .filter((c) => c.seconds > 0)
+        .sort((a, b) => b.seconds - a.seconds)
+    : [];
+  const tip =
+    active && hover ? (
+      <div
+        className="fg-tip"
+        role="tooltip"
+        style={{ left: hover.x, top: hover.y }}
+      >
+        <div className="fg-tip-head">{active.title}</div>
+        {tipRows.map((c) => (
+          <div className="fg-tip-row" key={c.category}>
+            <i style={{ background: fgColor(c.category) }} />
+            <span>{fgLabel(c.category)}</span>
+            <b>{duration(c.seconds)}</b>
+          </div>
+        ))}
+        <div className="fg-tip-total">
+          <span>合计</span>
+          <b>{duration(active.sum)}</b>
+        </div>
+      </div>
+    ) : null;
   return (
     <div className="fg-plot">
       <div className="fg-plot-area">
         <div className="fg-y-axis">
-          {ticks.map((t) => (
+          {tickVals.map((v) => (
             <span
-              key={t}
-              style={{ bottom: `${t * 100}%` }}
+              key={v}
+              style={{ bottom: `${(v / yMax) * 100}%` }}
             >
-              {fgAxisTick(Math.round(yMax * t))}
+              {fgAxisTick(v)}
             </span>
           ))}
         </div>
         <div className="fg-plot-canvas">
-          {ticks.map((t) => (
+          {tickVals.map((v) => (
             <i
-              key={t}
+              key={v}
               className="fg-gridline"
-              style={{ bottom: `${t * 100}%` }}
+              style={{ bottom: `${(v / yMax) * 100}%` }}
               aria-hidden="true"
             />
           ))}
-          <div className="fg-bars">
+          <div className="fg-bars" onMouseLeave={() => setHover(null)}>
             {columns.map((col) => {
               const sum = Math.max(1, col.sum);
               return (
                 <div
                   className="fg-bar-col"
                   key={col.key}
-                  title={col.title}
+                  onMouseEnter={(e) => onColEnter(col.key, e)}
                 >
                   <div
-                    className={"fg-bar" + (col.sum === 0 ? " empty" : "")}
+                    className={"fg-bar" + (col.sum === 0 ? " blank" : "")}
                     style={{ height: `${(col.sum / yMax) * 100}%` }}
                   >
                     {col.sum > 0 &&
@@ -1244,6 +1331,7 @@ function FgBarPlot({
           </span>
         ))}
       </div>
+      {tip && createPortal(tip, document.body)}
     </div>
   );
 }
@@ -1260,14 +1348,21 @@ export function HourStackChart({
     0,
     ...hours.map((h) => h.categories.reduce((s, c) => s + c.seconds, 0)),
   );
-  // 1h baseline, snapped up to the next whole hour once the peak passes it
-  const yMax = peak <= 3600 ? 3600 : Math.ceil(peak / 3600) * 3600;
+  // Nice Y scale: coarsest step (15m/30m/1h/2h/3h/4h) with at most 4 divisions,
+  // top snapped up to a whole step so every gridline label stays round. A 31m
+  // peak gets a 45m axis instead of a mostly-empty 1h one.
+  const hour = 3600;
+  const step = ([900, 1800, hour, 2 * hour, 3 * hour, 4 * hour].find(
+    (s) => peak <= 4 * s,
+  ) ) ?? 4 * hour;
+  const yMax = peak <= 0 ? hour : Math.max(2, Math.ceil(peak / step)) * step;
+  const ticks = Array.from({ length: yMax / step }, (_, i) => (i + 1) * step);
   const columns = hours.map((h) => {
     const sum = h.categories.reduce((s, c) => s + c.seconds, 0);
     return {
       key: String(h.hour),
       label: "",
-      title: `${String(h.hour).padStart(2, "0")}:00 · ${duration(sum)}`,
+      title: `${String(h.hour).padStart(2, "0")}:00`,
       categories: h.categories,
       sum,
     };
@@ -1278,7 +1373,7 @@ export function HourStackChart({
     at: h / 24,
   }));
   return (
-    <FgBarPlot columns={columns} yMax={yMax} xLabels={xLabels} />
+    <FgBarPlot columns={columns} yMax={yMax} xLabels={xLabels} ticks={ticks} />
   );
 }
 
@@ -1316,7 +1411,10 @@ export function DayStackChart({
     columns.push({
       key,
       label: labelMode === "weekday" ? WEEKDAYS[(d.getDay() + 6) % 7] : String(d.getDate()),
-      title: `${key} · ${duration(sum)}`,
+      title:
+        labelMode === "weekday"
+          ? `${key} 周${WEEKDAYS[(d.getDay() + 6) % 7]}`
+          : key,
       categories,
       sum,
     });
@@ -1351,8 +1449,8 @@ export function CategoryDonut({
   categories: Cat[];
   total: number;
 }) {
-  const size = 168;
-  const thickness = 26;
+  const size = 150;
+  const thickness = 24;
   const cx = size / 2;
   const cy = size / 2;
   const outerR = size / 2 - 2;
@@ -1376,7 +1474,7 @@ export function CategoryDonut({
   ): string => {
     const da = endRad - startRad;
     if (da <= 0) return "";
-    const rc = thickness / 2;
+    const rc = Math.min(5, thickness / 2); // small corner, not a full pill
     const sinHalf = Math.sin(Math.min(da / 2, Math.PI / 2 - 0.001));
     const rcMax = (innerR * sinHalf) / Math.max(1 - sinHalf, 0.0001);
     const r = Math.max(0, Math.min(rc, (outerR - innerR) / 2, rcMax));
@@ -1448,9 +1546,7 @@ export function CategoryDonut({
             const d = arcPath(a0, a1);
             if (!d) return null;
             return (
-              <path key={c.category} d={d} fill={fgColor(c.category)}>
-                <title>{`${fgLabel(c.category)} · ${duration(c.seconds)}`}</title>
-              </path>
+              <path key={c.category} d={d} fill={fgColor(c.category)} data-tip={`${fgLabel(c.category)} · ${duration(c.seconds)}`} />
             );
           })}
       </svg>
@@ -1467,34 +1563,53 @@ export function ForegroundRanking({
   apps,
   total,
   icons = {},
+  filterCategory,
 }: {
   apps: ForegroundApp[];
   total: number;
   icons?: Record<string, string>;
+  /** Current category filter; null shows all apps. */
+  filterCategory?: string | null;
 }) {
   const denom = Math.max(1, total);
+  const visible = filterCategory
+    ? apps.filter((a) => a.category === filterCategory)
+    : apps;
+  const shown = visible.length > 0 ? visible : [];
   return (
-    <ol className="fg-rank-list">
-      {apps.map((app, i) => {
-        const icon = icons[app.app];
-        return (
+    <>
+      {filterCategory && (
+        <div className="fg-filter-bar">
+          <span>只看 {fgLabel(filterCategory)}</span>
+          <small>
+            {shown.length} / {apps.length} 个应用
+          </small>
+        </div>
+      )}
+      <ol className="fg-rank-list">
+        {shown.map((app, i) => (
           <li key={app.app} className="fg-rank-item">
             <span className="fg-rank-no">{i + 1}</span>
-            {icon ? (
-              <img className="fg-rank-icon" src={icon} alt="" draggable={false} />
-            ) : (
-              <span
-                className="fg-rank-icon"
-                style={{ background: fgColor(app.category) }}
-              >
-                {appName(app.app).slice(0, 1).toUpperCase()}
-              </span>
-            )}
+            <AppIcon
+              app={app.app}
+              icon={icons[app.app]}
+              iconClass="fg-rank-icon"
+              letterClass="fg-rank-icon"
+              letterStyle={{ background: fgColor(app.category) }}
+            />
             <span className="fg-rank-meta">
-              <b>{appName(app.app)}</b>
-              <small>
-                {fgLabel(app.category)} · {app.app}
-              </small>
+              <span className="fg-rank-title">
+                <b>{appName(app.app)}</b>
+                {(() => {
+                  const cat = fgLabel(app.category);
+                  const name = appName(app.app);
+                  // Same text (e.g. built-in label equals display name):
+                  // showing both would render the word twice in a row.
+                  return cat.toLowerCase() === name.toLowerCase() ? null : (
+                    <small>{cat}</small>
+                  );
+                })()}
+              </span>
               <span className="fg-rank-track">
                 <i
                   style={{
@@ -1506,9 +1621,9 @@ export function ForegroundRanking({
             </span>
             <span className="fg-rank-secs">{duration(app.seconds)}</span>
           </li>
-        );
-      })}
-    </ol>
+        ))}
+      </ol>
+    </>
   );
 }
 
@@ -1517,9 +1632,15 @@ export function ForegroundRanking({
 export function ForegroundCategories({
   categories,
   total,
+  selected = null,
+  onSelect,
 }: {
   categories: { category: string; seconds: number }[];
   total: number;
+  /** Currently selected category filter (highlighted row). */
+  selected?: string | null;
+  /** Click handler; passing a category toggles the filter, null clears it. */
+  onSelect?: (category: string | null) => void;
 }) {
   const denom = Math.max(1, total);
   const ICONS: Record<string, ReactNode> = {
@@ -1536,16 +1657,72 @@ export function ForegroundCategories({
     <ol className="fg-cat-list">
       {categories.map((cat, i) => (
         <li key={cat.category} className="fg-cat-item">
+          <button
+            type="button"
             className={`fg-cat-btn${selected === cat.category ? " selected" : ""}`}
+            aria-pressed={selected === cat.category}
+            data-tip={`只看 ${fgLabel(cat.category)} 的应用`}
+            onClick={() => onSelect?.(selected === cat.category ? null : cat.category)}
           >
+            <span className="fg-rank-no">{i + 1}</span>
+            <span
               className="fg-cat-icon"
+              style={{ background: fgColor(cat.category) }}
+            >
+              {ICONS[cat.category] ?? ICONS.other}
             </span>
+            <span className="fg-rank-meta">
+              <b>{fgLabel(cat.category)}</b>
+              <span className="fg-rank-track">
+                <i
+                  style={{
+                    width: `${(cat.seconds / denom) * 100}%`,
+                    background: fgColor(cat.category),
+                  }}
+                />
+              </span>
+            </span>
+            <span className="fg-rank-secs">
+              {Math.round((cat.seconds / denom) * 100)}%
+              <small>{duration(cat.seconds)}</small>
+            </span>
+          </button>
         </li>
       ))}
     </ol>
   );
 }
 
+/** Year heatmap: 7 rows (weekday) x one column per week, 5 shade levels.
+ *  Rendered as ONE CSS grid with column flow so every day is a grid item —
+ *  no per-week wrapper, which previously stretched/collapsed into vertical
+ *  bars whenever a column had fewer than 7 cells. */
+/** 图例（少/多 + 空格底色 + 4 档彩色）：渲染在卡片标题行的操作区，
+ *  不随热力图网格排版。 */
+export function FgHeatLegend() {
+  const shades = [
+    "var(--heat-l1)",
+    "var(--heat-l2)",
+    "var(--heat-l3)",
+    "var(--heat-l4)",
+  ];
+  return (
+    <div className="fg-heat-legend" aria-label="热力图色阶">
+      <span>少</span>
+      <i className="blank" />
+      {shades.map((c, i) => (
+        <i key={i} style={{ background: c }} />
+      ))}
+      <span>多</span>
+    </div>
+  );
+}
+
+/** 年热力图（Hindsight 式骨架，clean-room 重写）：
+ *  - 每列一周、列优先单一 grid，格子 1:1 正方形，minmax(0, 22px) 自适应；
+ *  - months 行与 grid 共用同一份列模板，标签写在"该列含 1 号"的那列；
+ *  - 分隔线不占宽度：画在格子右侧 3px 缝隙正中的伪元素上，跨月画实线。
+ */
 export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
   const byDate = new Map(
     days.map((d) => [d.date, d.categories.reduce((s, c) => s + c.seconds, 0)]),
@@ -1554,56 +1731,96 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
   const year = days[0]?.date.slice(0, 4) ?? String(new Date().getFullYear());
   const start = new Date(`${year}-01-01T00:00:00`);
   const end = new Date(`${year}-12-31T00:00:00`);
-  const weeks: { date: string; secs: number; level: number }[][] = [];
-  const cur: { date: string; secs: number; level: number }[] = Array(7).fill(
-    null,
-  ) as any;
+
+  type Cell = { date: string; secs: number; level: number } | null;
+  const cells: Cell[] = [];
   const lead = (start.getDay() + 6) % 7; // Monday = 0
-  for (let i = 0; i < lead; i++) cur[i] = null as any;
+  for (let i = 0; i < lead; i++) cells.push(null);
   for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const secs = byDate.get(key) ?? 0;
     const level = secs === 0 ? 0 : Math.min(4, Math.ceil((secs / max) * 4));
-    const idx = (d.getDay() + 6) % 7;
-    cur[idx] = { date: key, secs, level };
-    if (idx === 6) {
-      weeks.push([...cur]);
-      for (let k = 0; k < 7; k++) cur[k] = null as any;
-    }
+    cells.push({ date: key, secs, level });
   }
-  if (cur.some(Boolean)) weeks.push([...cur]);
-  // Level 0 keeps a visible faint base (Hindsight style) — `transparent`
-  // as an inline background would erase the CSS cell底色 and leave the whole
-  // year looking empty.
-  const shades = ["", "#c7d2e8", "#9fb3d9", "#6f8fc9", "#3f5f9f"];
+  while (cells.length % 7 !== 0) cells.push(null);
+  const weeks: Cell[][] = [];
+  for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+
+  const MONTHS = ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"];
+  // 列头标签：该列里有"1 号"的那列写当月；首列不是 1 号开头时补首列月份。
+  const monthCols: { month: number; col: number }[] = [];
+  weeks.forEach((week, col) => {
+    const hit = week.find((c) => c && c.date.endsWith("-01"));
+    if (hit) monthCols.push({ month: Number(hit.date.slice(5, 7)) - 1, col });
+  });
+  const firstReal = weeks[0]?.find((c) => c);
+  if (
+    firstReal &&
+    !firstReal.date.endsWith("-01") &&
+    !monthCols.some((m) => m.col <= 2)
+  ) {
+    monthCols.unshift({ month: Number(firstReal.date.slice(5, 7)) - 1, col: 0 });
+  }
+  // 右缝线：该格与右侧格子不同月。
+  const monthLine = (col: number, row: number) =>
+    weeks[col][row] &&
+    weeks[col][row]!.date.slice(0, 7) !== weeks[col + 1]?.[row]?.date.slice(0, 7);
+  // 下缝线：该格与下方格子不同月（同列内垂直边界，如 1/31 → 2/1）。
+  const monthLineBelow = (col: number, row: number) =>
+    !!weeks[col][row] &&
+    !!weeks[col][row + 1] && // 最后一行下方无格：不画（否则整条底边冒出来）
+    weeks[col][row]!.date.slice(0, 7) !== weeks[col][row + 1]!.date.slice(0, 7);
+
+  const shades = [
+    "",
+    "var(--heat-l1)",
+    "var(--heat-l2)",
+    "var(--heat-l3)",
+    "var(--heat-l4)",
+  ];
+  const cols = weeks.length;
+
   return (
     <div className="fg-heatmap">
-      <div className="fg-heat-grid">
-        {weeks.map((week, wi) => (
-          <div className="fg-heat-week" key={wi}>
-            {week.map((cell, di) => (
-              <span
-                key={di}
-                className={`fg-heat-cell${cell ? "" : " empty"}`}
-                style={
-                  cell && cell.level > 0
-                    ? { background: shades[cell.level] }
-                    : undefined
-                }
-                title={
-                  cell ? `${cell.date} · ${duration(cell.secs)}` : undefined
-                }
-              />
-            ))}
-          </div>
+      <div className="fg-heat-months" aria-hidden="true">
+        {monthCols.map(({ month, col }) => (
+          <span key={col} style={{ gridColumnStart: col + 1 }}>
+            {MONTHS[month]}
+          </span>
         ))}
       </div>
-      <div className="fg-heat-legend">
-        <span>少</span>
-        {shades.map((c, i) => (
-          <i key={i} style={{ background: c }} />
-        ))}
-        <span>多</span>
+      <div className="fg-heat-weekdays" aria-hidden="true">
+        <span>周一</span>
+        <span>周四</span>
+        <span>周日</span>
+      </div>
+      <div className="fg-heat-grid" style={{ ["--fg-heat-cols" as any]: cols }}>
+        {weeks.flatMap((week, col) =>
+          week.map((item, row) => (
+            <span
+              key={`${col}-${row}`}
+              className={`fg-heat-cell${item ? "" : " blank"}`}
+              style={
+                {
+                  ...(item && item.level > 0
+                    ? { backgroundColor: shades[item.level] }
+                    : {}),
+                  ...(monthLine(col, row)
+                    ? ({ "--heat-month-edge": "1" } as React.CSSProperties)
+                    : {}),
+                  // 月份边界也发生在同一列内垂直方向（1/31 → 2/1 相邻两行），
+                  // 那条分割线画在该格下缝。
+                  ...(monthLineBelow(col, row)
+                    ? ({ "--heat-month-bottom": "1" } as React.CSSProperties)
+                    : {}),
+                }
+              }
+              data-tip={
+                item ? `${item.date} · ${duration(item.secs)}` : undefined
+              }
+            />
+          )),
+        )}
       </div>
     </div>
   );

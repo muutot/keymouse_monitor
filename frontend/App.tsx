@@ -38,6 +38,8 @@ import {
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { installTip } from "./tip";
+import { DateField } from "./DateField";
 import type { ForegroundReport, Page, Report, Status } from "./types";
 import { fgColor, fgLabel } from "./fgTheme";
 
@@ -47,6 +49,7 @@ import {
   CategoryDonut,
   ForegroundRanking,
   ForegroundCategories,
+  FgHeatLegend,
   YearHeatmap,
 } from "./components";
 import {
@@ -78,6 +81,7 @@ import {
 } from "./appearance";
 import FloatingOverview from "./FloatingOverview";
 import CategorySettings from "./CategorySettings";
+import { AppIcon } from "./AppIcon";
 import { setDynamicCategories } from "./fgTheme";
 import { keyCapCount } from "./compactCount";
 import WindowDragRegion from "./WindowDragRegion";
@@ -199,6 +203,9 @@ export default function App() {
     };
     schedule();
     return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    installTip();
   }, []);
   const [demo, setDemo] = useState(service.initialDemo);
   const [page, setPage] = useState<Page>("overview");
@@ -450,6 +457,13 @@ export default function App() {
         if (!cancelled) {
           setReport(r);
           setError("");
+          // Real app icons resolve only while the process is running; request
+          // them after the report arrives and keep previous results cached.
+          service.ingestAppIcons(
+            setAppIcons,
+            r.current.activity.apps.map((a) => a.app),
+            () => cancelled,
+          );
         }
       } catch (e) {
         if (!cancelled) setError(String(e));
@@ -476,7 +490,13 @@ export default function App() {
     [fgPreset, fgAnchor, today],
   );
   const fgIsCurrent = fgRange.end === today;
+  // Single app-icon cache shared by every surface (apps page, overview,
+  // floating panel, settings). Fed by both the report and foreground
+  // effects below; `""` marks a still-unresolved app that the next report
+  // refresh retries. Rust side caches successful resolutions per exe name.
+  const [appIcons, setAppIcons] = useState<Record<string, string>>({});
   const [fgCatFilter, setFgCatFilter] = useState<string | null>(null);
+  // Category filter for the foreground ranking (click a category row).
   useEffect(() => {
     if (!demo && !service.desktop) {
       setForeground(null);
@@ -491,6 +511,11 @@ export default function App() {
         setDynamicCategories(r.categories_meta);
         // Real app icons resolve only while the process is running; request
         // them after the ranking arrives and keep previous results cached.
+        service.ingestAppIcons(
+          setAppIcons,
+          r.apps.map((a) => a.app),
+          () => cancelled,
+        );
       })
       .catch(() => {
         if (!cancelled) setForeground(null);
@@ -778,6 +803,7 @@ export default function App() {
         loading={loading}
         error={error}
         demo={demo}
+        icons={appIcons}
         animateInput={keyAnimation && !still}
         rangePreset={range.preset}
         onRangeChange={selectRange}
@@ -867,6 +893,38 @@ export default function App() {
       <div className="main-shell" data-window-drag-blank>
         <main data-window-drag-blank>
           <div className="main-corner-tools" data-window-drag-blank>
+            <button
+              className="secondary-button"
+              data-tip="在新窗口中打开悬浮总览"
+              aria-label="打开悬浮总览"
+              onClick={openFloatingOverview}
+            >
+              <PictureInPicture2 size={15} />
+              <span>悬浮总览</span>
+            </button>
+            <button
+              className="icon-button"
+              data-tip="刷新统计"
+              aria-label="刷新统计"
+              onClick={refresh}
+            >
+              <RefreshCw size={17} className={loading ? "spinning" : ""} />
+            </button>
+            <button
+              className="secondary-button"
+              aria-label={status?.paused ? "继续采集" : "暂停采集"}
+              disabled={!status || busy || status.capture_enabled === false}
+              onClick={() =>
+                void act(
+                  async () =>
+                    setStatus(await service.pause(!status!.paused, demo)),
+                  status?.paused ? "采集已继续" : "采集已暂停",
+                )
+              }
+            >
+              {status?.paused ? <Play size={15} /> : <Pause size={15} />}
+              <span>{status?.paused ? "继续采集" : "暂停采集"}</span>
+            </button>
             <span
               className={
                 "live-status " +
@@ -894,7 +952,7 @@ export default function App() {
               <button
                 className="main-window-control"
                 aria-label="最小化"
-                title="最小化"
+                data-tip="最小化"
                 onClick={minimizeMainWindow}
               >
                 <Minus size={13} />
@@ -902,7 +960,7 @@ export default function App() {
               <button
                 className="main-window-control"
                 aria-label="最大化或还原"
-                title="最大化或还原"
+                data-tip="最大化或还原"
                 onClick={toggleMainWindow}
               >
                 <Maximize2 size={12} />
@@ -910,7 +968,7 @@ export default function App() {
               <button
                 className="main-window-control close"
                 aria-label="关闭到托盘"
-                title="关闭到托盘"
+                data-tip="关闭到托盘"
                 onClick={hideMainWindow}
               >
                 <X size={14} />
@@ -948,48 +1006,6 @@ export default function App() {
                             ? "以输入活动划分会话，回看一天中的连续工作片段。"
                             : "把工作台调整成你喜欢的样子。"}
               </p>
-            </div>
-            <div className="heading-actions">
-              <button
-                className="secondary-button floating-launch-button"
-                title="在新窗口中打开悬浮总览"
-                aria-label="打开悬浮总览"
-                onClick={openFloatingOverview}
-              >
-                <PictureInPicture2 size={15} />
-                <span>悬浮总览</span>
-              </button>
-              <button
-                className="icon-button"
-                title="刷新统计"
-                aria-label="刷新统计"
-                onClick={refresh}
-              >
-                <RefreshCw size={17} className={loading ? "spinning" : ""} />
-              </button>
-              <button
-                className="secondary-button"
-                aria-label={status?.paused ? "继续采集" : "暂停采集"}
-                disabled={!status || busy || status.capture_enabled === false}
-                onClick={() =>
-                  void act(
-                    async () =>
-                      setStatus(await service.pause(!status!.paused, demo)),
-                    status?.paused ? "采集已继续" : "采集已暂停",
-                  )
-                }
-              >
-                {status?.paused ? <Play size={15} /> : <Pause size={15} />}
-                <span>{status?.paused ? "继续采集" : "暂停采集"}</span>
-              </button>
-              <button
-                className="primary-button"
-                disabled={!report || busy}
-                onClick={() => setModal("export")}
-              >
-                <Download size={15} />
-                导出数据
-              </button>
             </div>
           </div>
           {demo && (
@@ -1217,10 +1233,11 @@ export default function App() {
                         <p>
                           开启后保留上次拖动的位置和窗口尺寸；关闭则每次打开都固定在主窗口右侧。
                         </p>
+                      </div>
+                      <div className="setting-row-side">
                         {panelRemember && panelHasSaved && (
                           <button
                             className="secondary-button"
-                            style={{ marginTop: 8, padding: "4px 10px" }}
                             disabled={!panelReady}
                             onClick={() =>
                               void act(async () => {
@@ -1232,30 +1249,30 @@ export default function App() {
                             重置保存的位置
                           </button>
                         )}
+                        <button
+                          className={"switch " + (panelRemember ? "on" : "")}
+                          role="switch"
+                          aria-label="悬浮面板记住位置与大小"
+                          aria-checked={panelRemember}
+                          disabled={!service.desktop || !panelReady}
+                          onClick={() =>
+                            void act(
+                              async () => {
+                                const next = !panelRemember;
+                                await service.setPanelRemember(next);
+                                setPanelRemember(next);
+                                if (!next) setPanelHasSaved(false);
+                                return true;
+                              },
+                              panelRemember
+                                ? "已改为每次固定位置"
+                                : "已开启记住上次位置",
+                            )
+                          }
+                        >
+                          <i />
+                        </button>
                       </div>
-                      <button
-                        className={"switch " + (panelRemember ? "on" : "")}
-                        role="switch"
-                        aria-label="悬浮面板记住位置与大小"
-                        aria-checked={panelRemember}
-                        disabled={!service.desktop || !panelReady}
-                        onClick={() =>
-                          void act(
-                            async () => {
-                              const next = !panelRemember;
-                              await service.setPanelRemember(next);
-                              setPanelRemember(next);
-                              if (!next) setPanelHasSaved(false);
-                              return true;
-                            },
-                            panelRemember
-                              ? "已改为每次固定位置"
-                              : "已开启记住上次位置",
-                          )
-                        }
-                      >
-                        <i />
-                      </button>
                     </div>
                   </Panel>
                 )}
@@ -1446,8 +1463,23 @@ export default function App() {
                     </div>
                   </Panel>
                 )}
+                {settingsTab === "categories" && (
+                  <Panel
                     title="应用分类"
+                    eyebrow="CUSTOM CATEGORIES"
+                    action={
+                      <span className="panel-tag">
+                        {number(foreground?.categories.length ?? 0)} 类
+                      </span>
+                    }
+                  >
                     <CategorySettings
+                      assignments={foreground?.assignments ?? []}
+                      icons={appIcons}
+                      onChange={refresh}
+                    />
+                  </Panel>
+                )}
               </div>
             </>
           ) : loading && !report ? (
@@ -1582,7 +1614,7 @@ export default function App() {
                         </ViewLink>
                       }
                     >
-                      <AppList period={current} />
+                      <AppList period={current} icons={appIcons} />
                       <div className="panel-footnote">
                         按键与点击总量排行 · 不含滚动
                       </div>
@@ -1853,40 +1885,44 @@ export default function App() {
                         <article className="app-ranking-row" key={app.app}>
                           <span className="app-rank-index">{i + 1}</span>
                           <div className="app-rank-app">
-                            <span className={"app-avatar app-" + (i % 5)}>
-                              {appName(app.app).slice(0, 1).toUpperCase()}
-                            </span>
-                            <div>
-                              <b>{appName(app.app)}</b>
-                              <small>{app.app}</small>
+                            <AppIcon
+                              app={app.app}
+                              icon={appIcons[app.app]}
+                              letterClass={"app-avatar app-" + (i % 5)}
+                              iconClass="app-rank-icon"
+                            />
+                              <div>
+                                <b>{appName(app.app)}</b>
+                                <small>{app.app}</small>
+                              </div>
                             </div>
-                          </div>
-                          <div className="app-rank-stat">
-                            <span>键盘输入</span>
-                            <b>{number(app.keys)}</b>
-                          </div>
-                          <div className="app-rank-stat">
-                            <span>鼠标点击</span>
-                            <b>{number(app.clicks)}</b>
-                          </div>
-                          <div className="app-rank-share">
-                            <div>
-                              <span>输入占比</span>
-                              <b>{app.share.toFixed(1)}%</b>
+                            <div className="app-rank-stat">
+                              <span>键盘输入</span>
+                              <b>{number(app.keys)}</b>
                             </div>
-                            <div className="app-bar">
-                              <i style={{ width: app.share + "%" }} />
+                            <div className="app-rank-stat">
+                              <span>鼠标点击</span>
+                              <b>{number(app.clicks)}</b>
                             </div>
-                          </div>
-                          <div className="app-rank-stat app-rank-time">
-                            <span>输入活跃</span>
-                            <b>{duration(app.active_seconds)}</b>
-                            <small>
-                              {app.inputs_per_minute.toFixed(1)} 次/分
-                            </small>
-                          </div>
-                        </article>
-                      ))}
+                            <div className="app-rank-share">
+                              <div>
+                                <span>输入占比</span>
+                                <b>{app.share.toFixed(1)}%</b>
+                              </div>
+                              <div className="app-bar">
+                                <i style={{ width: app.share + "%" }} />
+                              </div>
+                            </div>
+                            <div className="app-rank-stat app-rank-time">
+                              <span>
+                                输入活跃 <b>{duration(app.active_seconds)}</b>
+                              </span>
+                              <small>
+                                {app.inputs_per_minute.toFixed(1)} 次/分
+                              </small>
+                            </div>
+                          </article>
+                        ))}
                     </div>
                     {!visibleApps.length && <Empty text="没有匹配的应用记录" />}
                     <Note>
@@ -1895,10 +1931,10 @@ export default function App() {
                   </Panel>
                   <div className="analytics-grid app-analysis-grid">
                     <Panel title="应用输入构成" eyebrow="INPUT FINGERPRINTS">
-                      <AppComposition apps={visibleApps} />
+                      <AppComposition apps={visibleApps} icons={appIcons} />
                     </Panel>
                     <Panel title="活跃投入与输入强度" eyebrow="TIME VS. VOLUME">
-                      <AppIntensity apps={visibleApps} />
+                      <AppIntensity apps={visibleApps} icons={appIcons} />
                     </Panel>
                   </div>
                 </>
@@ -1912,6 +1948,7 @@ export default function App() {
                     eyebrow="FOREGROUND SCREEN TIME"
                     action={
                       <div className="fg-card-actions">
+                        {fgPreset === "year" && <FgHeatLegend />}
                         {fgPreset !== "year" && (
                           <div className="fg-view-toggle" role="group" aria-label="图表视图">
                             <button
@@ -1955,7 +1992,7 @@ export default function App() {
                           <button
                             className="fg-period-pill"
                             disabled={fgIsCurrent}
-                            title={fgIsCurrent ? undefined : "回到当前时段"}
+                            data-tip={fgIsCurrent ? undefined : "回到当前时段"}
                             onClick={() => setFgAnchor(today)}
                           >
                             {fgRangeLabel(fgPreset, fgRange.start, fgRange.end)}
@@ -2041,11 +2078,25 @@ export default function App() {
 
                   {/* 双列排行卡片：最常用应用 | 最常用分类 */}
                   <div className="fg-ranking-grid">
+                    <Panel
+                      title="最常占用应用"
+                      eyebrow="TOP APPLICATIONS"
+                      action={
                         fgCatFilter ? (
+                          <button
+                            className="fg-filter-clear"
+                            onClick={() => setFgCatFilter(null)}
+                          >
+                            清除分类筛选
+                          </button>
+                        ) : undefined
+                      }
+                    >
                       {foreground && foreground.apps.length > 0 ? (
                         <ForegroundRanking
                           apps={foreground.apps}
                           total={foreground.total_seconds}
+                          icons={appIcons}
                           filterCategory={fgCatFilter}
                         />
                       ) : (
@@ -2058,6 +2109,7 @@ export default function App() {
                           categories={foreground.categories}
                           total={foreground.total_seconds}
                           selected={fgCatFilter}
+                          onSelect={setFgCatFilter}
                         />
                       ) : (
                         <Empty text="暂无分类记录" />
@@ -2213,23 +2265,19 @@ export default function App() {
             <div className="date-fields">
               <label>
                 开始日期
-                <input
-                  aria-label="开始日期"
+                <DateField
+                  ariaLabel="开始日期"
                   name="start"
-                  required
-                  type="date"
-                  defaultValue={custom.start}
+                  value={custom.start}
                   max={today}
                 />
               </label>
               <label>
                 结束日期
-                <input
-                  aria-label="结束日期"
+                <DateField
+                  ariaLabel="结束日期"
                   name="end"
-                  required
-                  type="date"
-                  defaultValue={custom.end}
+                  value={custom.end}
                   max={today}
                 />
               </label>
