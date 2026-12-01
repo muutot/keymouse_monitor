@@ -497,11 +497,28 @@ export default function App() {
   const [appIcons, setAppIcons] = useState<Record<string, string>>({});
   const [fgCatFilter, setFgCatFilter] = useState<string | null>(null);
   // Category filter for the foreground ranking (click a category row).
+  // Foreground data changes only on flush / import / category CRUD, never
+  // per keystroke; typing revisions are irrelevant to it. Throttle to the
+  // data's own grain so fast typing cannot trigger a full IPC + 6-query
+  // fetch every 1.2s (the report effect stays live — it owns key counts).
+  const fgFetchInflight = useRef(false);
+  const lastFgFetchAt = useRef(0);
+  const lastFgRangeKey = useRef("");
   useEffect(() => {
     if (!demo && !service.desktop) {
       setForeground(null);
       return;
     }
+    const rangeKey = fgRange.start + "|" + fgRange.end;
+    if (
+      fgFetchInflight.current ||
+      (lastFgRangeKey.current === rangeKey &&
+        Date.now() - lastFgFetchAt.current < 30000)
+    ) {
+      return;
+    }
+    lastFgRangeKey.current = rangeKey;
+    fgFetchInflight.current = true;
     let cancelled = false;
     service
       .getForegroundTime(fgRange.start, fgRange.end, demo)
@@ -519,9 +536,16 @@ export default function App() {
       })
       .catch(() => {
         if (!cancelled) setForeground(null);
+      })
+      .finally(() => {
+        fgFetchInflight.current = false;
+        lastFgFetchAt.current = Date.now();
       });
     return () => {
       cancelled = true;
+      // A cancelled fetch must not block the next effect run (StrictMode
+      // remount / dependency change): it will start a fresh fetch.
+      fgFetchInflight.current = false;
     };
   }, [fgRange.start, fgRange.end, demo, revision]);
   useEffect(() => {
