@@ -265,6 +265,10 @@ export async function getAppIcons(apps: string[]): Promise<Record<string, string
  * launched later (e.g. Qoder) then picks up its icon without a restart.
  * Shared by the report and foreground effects — both feed the same one cache.
  */
+// Dedupe StrictMode's double-invocation of state updaters: without this, each
+// updater replay would fire another IPC request for the same unresolved apps.
+const iconRequestsInFlight = new Set<string>();
+
 export function ingestAppIcons(
   setIcons: (updater: (prev: Record<string, string>) => Record<string, string>) => void,
   names: string[],
@@ -273,12 +277,19 @@ export function ingestAppIcons(
   setIcons((prev) => {
     // Falsy (`""` placeholder or absent) = still needs resolving; a real
     // data URL is truthy and is never re-requested.
-    const missing = names.filter((app) => !prev[app]);
+    const missing = names.filter((app) => !prev[app] && !iconRequestsInFlight.has(app));
     if (missing.length === 0) return prev;
-    getAppIcons(missing).then((icons) => {
-      if (!isCancelled() && Object.keys(icons).length > 0)
-        setIcons((cur) => ({ ...cur, ...icons }));
-    });
+    for (const app of missing) iconRequestsInFlight.add(app);
+    // One batched IPC for all newly unresolved apps; StrictMode replays of
+    // this updater see the in-flight markers and fire no extra request.
+    getAppIcons(missing)
+      .then((icons) => {
+        if (!isCancelled() && Object.keys(icons).length > 0)
+          setIcons((cur) => ({ ...cur, ...icons }));
+      })
+      .finally(() => {
+        for (const app of missing) iconRequestsInFlight.delete(app);
+      });
     return { ...prev, ...Object.fromEntries(missing.map((m) => [m, ""])) };
   });
 }
