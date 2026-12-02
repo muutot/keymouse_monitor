@@ -493,7 +493,8 @@ export default function App() {
   // Single app-icon cache shared by every surface (apps page, overview,
   // floating panel, settings). Fed by both the report and foreground
   // effects below; `""` marks a still-unresolved app that the next report
-  // refresh retries. Rust side caches successful resolutions per exe name.
+  // refresh retries. Rust side caches successful resolutions per exe name in
+  // memory plus a persistent icons/ dir (apps keep their icon while closed).
   const [appIcons, setAppIcons] = useState<Record<string, string>>({});
   const [fgCatFilter, setFgCatFilter] = useState<string | null>(null);
   // Category filter for the foreground ranking (click a category row).
@@ -526,8 +527,9 @@ export default function App() {
         if (cancelled) return;
         setForeground(r);
         setDynamicCategories(r.categories_meta);
-        // Real app icons resolve only while the process is running; request
-        // them after the ranking arrives and keep previous results cached.
+        // Real app icons resolve fresh while the process runs (self-healing
+        // on icon changes); closed apps fall back to the persistent icons/
+        // cache. Request them after the ranking arrives; results stay cached.
         service.ingestAppIcons(
           setAppIcons,
           r.apps.map((a) => a.app),

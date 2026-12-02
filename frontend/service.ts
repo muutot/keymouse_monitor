@@ -251,8 +251,9 @@ export async function getStatus(demo: boolean): Promise<Status> {
   if (!desktop) throw new Error("桌面采集器未连接");
   return invoke("get_status");
 }
-/// Display icons for foreground apps (exe name -> PNG data URL). Only apps
-/// whose process is currently running resolve; others come back absent.
+/// Display icons for foreground apps (exe name -> PNG data URL). Running apps
+/// resolve fresh from their process; apps that are merely closed come back
+/// from the persistent icons/ disk cache; never-seen apps come back absent.
 export async function getAppIcons(apps: string[]): Promise<Record<string, string>> {
   if (!desktop || apps.length === 0) return {};
   return invoke<Record<string, string>>("get_app_icons", { apps });
@@ -260,10 +261,11 @@ export async function getAppIcons(apps: string[]): Promise<Record<string, string
 
 /**
  * Merge freshly resolved icons into an icon cache state. A `""` value marks a
- * request that came back empty (the app was not running yet); it is retried
- * on the next report refresh instead of being treated as permanent — an app
- * launched later (e.g. Qoder) then picks up its icon without a restart.
- * Shared by the report and foreground effects — both feed the same one cache.
+ * request that came back empty (the app was never seen, not even on disk); it
+ * is retried on the next report refresh instead of being treated as
+ * permanent — an app launched later (e.g. Qoder) then picks up its icon
+ * without a restart. Shared by the report and foreground effects — both feed
+ * the same one cache.
  */
 // Dedupe StrictMode's double-invocation of state updaters: without this, each
 // updater replay would fire another IPC request for the same unresolved apps.

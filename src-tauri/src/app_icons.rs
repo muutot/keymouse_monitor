@@ -1,31 +1,57 @@
 //! Resolve display icons for foreground apps by extracting the executable's
 //! shell icon and encoding it as a PNG data URL. Only currently-running
-//! processes can be resolved: the database stores exe basenames, never full
-//! paths (reading or persisting paths would widen the privacy surface). Apps
-//! that are not running, or whose icon extraction fails, return None and the
-//! frontend keeps its letter avatar.
+//! processes can be freshly resolved: the database stores exe basenames,
+//! never full paths (reading or persisting paths would widen the privacy
+//! surface). Apps that are not running, or whose icon extraction fails,
+//! return None and the frontend keeps its letter avatar.
+//!
+//! Persistent storage is a plain PNG cache directory (`<data_dir>/icons/`,
+//! one `<sanitized exe>-<hash>.png` per app), deliberately NOT the database:
+//! icons are regenerated content with no query semantics, both DB backends
+//! (SQLite + encrypted MongoDB) would need parallel implementations, and
+//! every backup/export would carry megabytes of re-derivable data. The
+//! directory doubles as the invalidation switch — delete it and every icon
+//! re-resolves. Lookup order per exe name: running process (source of truth,
+//! always re-extracted so a changed icon self-heals; the result back-fills
+//! both layers) -> this-run memory -> disk cache (the only way an icon
+//! exists for a not-running app). Extraction failures are never cached
+//! anywhere: the next report refresh retries, so an app launched later picks
+//! up its icon without restarting Keymouse.
 
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Extracted icons are displayed at 26 CSS px; 48 device px keeps them crisp
 /// on 2x displays without extracting the (much larger) 256px variant.
 const ICON_SIZE: i32 = 48;
 
-/// Cache per exe name (lowercased). Only successful resolutions are cached:
-/// a miss almost always means the process was not running yet, and freezing
-/// that miss would leave the app iconless until the next Keymouse restart.
+/// Anything larger cannot be one of our 48px PNGs; a corrupt or planted
+/// oversize file is dropped instead of being decoded on every refresh.
+const MAX_CACHE_FILE_BYTES: usize = 512 * 1024;
+
+const DATA_URL_PREFIX: &str = "data:image/png;base64,";
+
+/// Process-memory layer: a hit means the icon was freshly extracted (or disk
+/// loaded) in this run, so later refreshes skip both process enumeration and
+/// disk reads for that exe.
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 fn cache() -> &'static Mutex<HashMap<String, String>> {
     ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// PNG data URL for `app`'s icon, or None when unavailable. Failures are NOT
-/// cached: the next report refresh (focus/visibility change) retries, so an
-/// app launched later picks up its icon without restarting Keymouse.
-pub fn resolve(app: &str) -> Option<String> {
+/// Uniqueness for temp files during atomic cache writes; concurrent callers
+/// for the same exe must not overwrite each other's temp file.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// PNG data URL for `app`'s icon, or None when unavailable. `cache_dir` is
+/// the persistent `<data_dir>/icons` directory (None in tests). Failures are
+/// NOT cached: the next report refresh (focus/visibility change) retries, so
+/// an app launched later picks up its icon without restarting Keymouse.
+pub fn resolve(app: &str, cache_dir: Option<&Path>) -> Option<String> {
     if app.is_empty() {
         return None;
     }
@@ -33,16 +59,132 @@ pub fn resolve(app: &str) -> Option<String> {
     if let Some(hit) = cache().lock().unwrap().get(&key).cloned() {
         return Some(hit);
     }
-    let resolved = resolve_uncached(&key);
+    let resolved = resolve_uncached(&key, cache_dir);
     if let Some(url) = &resolved {
         cache().lock().unwrap().insert(key, url.clone());
     }
     resolved
 }
 
-fn resolve_uncached(exe_name: &str) -> Option<String> {
-    let path = find_running_process_path(exe_name)?;
-    extract_icon_data_url(&path)
+fn resolve_uncached(exe_name: &str, cache_dir: Option<&Path>) -> Option<String> {
+    // A running process is the source of truth: re-extract so a changed app
+    // icon self-heals, then write the result through to the disk cache. The
+    // memory layer (checked by `resolve`) short-circuits repeat calls.
+    if let Some(path) = find_running_process_path(exe_name) {
+        let url = extract_icon_data_url(&path);
+        if let Some(url) = &url {
+            write_disk_cache(cache_dir, exe_name, url);
+        }
+        return url;
+    }
+    // Not running: the disk cache is the only way an icon exists at all.
+    read_disk_cache(cache_dir, exe_name)
+}
+
+/// Map an exe name to a safe, stable cache-file stem inside `cache_dir`
+/// (callers always append `.png`). Only `[A-Za-z0-9._-]` survive (the rest
+/// becomes `_`), a Windows reserved device stem is escaped, everything is
+/// truncated (MAX_STEM_CHARS) to stay within the NTFS 255-char component
+/// limit, and a hash of the original name is appended so two exes that
+/// sanitize identically (e.g. two differently-named CJK exes, or one
+/// truncated name) never alias one file. The hash suffix also means the
+/// component can never be exactly "." or "..".
+fn cache_file_stem(exe_name: &str) -> Option<String> {
+    const WINDOWS_RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    const MAX_STEM_CHARS: usize = 80;
+    let sanitized: String = exe_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        return None;
+    }
+    let base = sanitized.split('.').next().unwrap_or_default();
+    let stem = if WINDOWS_RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(base))
+    {
+        format!("_{sanitized}")
+    } else {
+        sanitized
+    };
+    let stem: String = stem.chars().take(MAX_STEM_CHARS).collect();
+    Some(format!("{stem}-{:08x}", fnv1a(exe_name)))
+}
+
+/// 32-bit FNV-1a: dependency-free hash keeping distinct exe names on
+/// distinct cache files even when sanitization collides.
+fn fnv1a(text: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in text.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+fn cache_path(cache_dir: &Path, exe_name: &str) -> Option<PathBuf> {
+    Some(cache_dir.join(format!("{}.png", cache_file_stem(exe_name)?)))
+}
+
+fn read_disk_cache(cache_dir: Option<&Path>, exe_name: &str) -> Option<String> {
+    let path = cache_dir.and_then(|dir| cache_path(dir, exe_name))?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() > MAX_CACHE_FILE_BYTES {
+        return None;
+    }
+    // Decode validates the file is a real PNG: a corrupt or hand-edited
+    // cache file must be ignored, not served to the UI.
+    data_url_from_png_bytes(&bytes)
+}
+
+fn write_disk_cache(cache_dir: Option<&Path>, exe_name: &str, url: &str) {
+    let Some(dir) = cache_dir else { return };
+    let Some(path) = cache_path(dir, exe_name) else {
+        return;
+    };
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let Some(png) = png_bytes_from_data_url(url) else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    // Atomic publish: readers only ever see a complete PNG, and a crash
+    // mid-write leaves a stray temp file instead of a truncated icon.
+    let tmp = dir.join(format!(
+        "{name}.tmp{}",
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::write(&tmp, &png).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn data_url_from_png_bytes(bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    image::load_from_memory(bytes).ok()?;
+    Some(format!(
+        "{DATA_URL_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn png_bytes_from_data_url(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let b64 = url.strip_prefix(DATA_URL_PREFIX)?;
+    base64::engine::general_purpose::STANDARD.decode(b64).ok()
 }
 
 /// Enumerate running processes and return the full image path of the first
@@ -108,16 +250,13 @@ unsafe fn query_image_path(pid: u32) -> Option<String> {
 /// data URL (`data:image/png;base64,...`) ready for <img src>.
 fn extract_icon_data_url(exe_path: &str) -> Option<String> {
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetDC, ReleaseDC, BITMAPINFO,
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO,
         BITMAPINFOHEADER, DIB_RGB_COLORS,
     };
     use windows_sys::Win32::UI::Shell::SHDefExtractIconW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
-    let wide: Vec<u16> = exe_path
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut hicon: HICON = std::ptr::null_mut();
     let ok = unsafe {
         SHDefExtractIconW(
@@ -201,7 +340,115 @@ fn encode_png_data_url(rgba: &[u8], width: u32, height: u32) -> Option<String> {
     let mut png = Cursor::new(Vec::new());
     img.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(format!(
-        "data:image/png;base64,{}",
+        "{DATA_URL_PREFIX}{}",
         base64::engine::general_purpose::STANDARD.encode(png.into_inner())
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_stem_blocks_path_traversal_and_windows_traps() {
+        // Separators never survive sanitization, whatever the exe name.
+        for evil in ["..\\..\\evil.exe", "../../evil.exe", "a/b\\c.exe"] {
+            let stem = cache_file_stem(evil).unwrap();
+            assert!(
+                !stem.contains('\\') && !stem.contains('/'),
+                "{evil} -> {stem}"
+            );
+        }
+        // A drive-relative name ("c:...") already loses its colon to
+        // sanitization, so it stays inside the cache dir as a plain name.
+        assert!(cache_file_stem("c:evil.exe").unwrap().starts_with("c_"));
+        // Reserved device stems are escaped.
+        assert!(cache_file_stem("nul.exe").unwrap().starts_with('_'));
+        assert!(cache_file_stem("COM1.exe").unwrap().starts_with('_'));
+        // Oversize names are truncated but keep their unique hash suffix.
+        let long = format!("{}.exe", "x".repeat(400));
+        assert_eq!(cache_file_stem(&long).unwrap().chars().count(), 80 + 9);
+        // Stable for identical input, distinct for distinct inputs (the hash
+        // also keeps CJK-only names from aliasing one file).
+        assert_eq!(
+            cache_file_stem("code.exe").unwrap(),
+            cache_file_stem("code.exe").unwrap()
+        );
+        assert_ne!(
+            cache_file_stem("a.exe").unwrap(),
+            cache_file_stem("b.exe").unwrap()
+        );
+        assert_ne!(
+            cache_file_stem("微信.exe").unwrap(),
+            cache_file_stem("钉钉.exe").unwrap()
+        );
+    }
+
+    #[test]
+    fn png_data_url_roundtrip_validates_content() {
+        let img = image::RgbaImage::from_raw(1, 1, vec![1, 2, 3, 4]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = data_url_from_png_bytes(png.get_ref()).unwrap();
+        assert!(url.starts_with(DATA_URL_PREFIX));
+        assert_eq!(png_bytes_from_data_url(&url).unwrap(), png.into_inner());
+        // Junk in either direction is rejected instead of poisoning a layer.
+        assert!(data_url_from_png_bytes(b"not a png").is_none());
+        assert!(png_bytes_from_data_url("data:image/png;base64,####").is_none());
+        assert!(png_bytes_from_data_url("https://example.org/icon.png").is_none());
+    }
+
+    #[test]
+    fn disk_cache_roundtrip_and_corruption_fallback() {
+        let dir = std::env::temp_dir().join(format!("keymouse-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let name = "km-cache-probe.exe";
+        // Nothing written yet: a miss is None, not an error.
+        assert!(read_disk_cache(Some(&dir), name).is_none());
+
+        let img = image::RgbaImage::from_raw(2, 2, vec![10u8; 16]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = data_url_from_png_bytes(png.get_ref()).unwrap();
+        write_disk_cache(Some(&dir), name, &url);
+        assert_eq!(
+            read_disk_cache(Some(&dir), name).as_deref(),
+            Some(url.as_str())
+        );
+
+        // A corrupt file reads back as None (fresh extraction wins next).
+        let path = cache_path(&dir, name).unwrap();
+        std::fs::write(&path, b"junk").unwrap();
+        assert!(read_disk_cache(Some(&dir), name).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_layers_memory_then_disk_then_none() {
+        let dir = std::env::temp_dir().join(format!("keymouse-icons-r-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let name = "km-resolve-probe.exe"; // not a running process
+                                           // Not running and no disk file: None, and nothing is cached.
+        assert!(resolve(name, Some(&dir)).is_none());
+        assert!(!cache().lock().unwrap().contains_key(name));
+
+        // Seed the disk cache directly (extraction itself needs the real
+        // process, which does not exist); resolve must now serve from disk.
+        let img = image::RgbaImage::from_raw(1, 1, vec![9, 9, 9, 255]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = data_url_from_png_bytes(png.get_ref()).unwrap();
+        write_disk_cache(Some(&dir), name, &url);
+        assert_eq!(resolve(name, Some(&dir)).as_deref(), Some(url.as_str()));
+        // The disk hit is promoted into the process-memory layer.
+        assert_eq!(
+            cache().lock().unwrap().get(name).map(String::as_str),
+            Some(url.as_str())
+        );
+
+        // No cache dir at all (tests): unresolvable apps stay None.
+        assert!(resolve("km-resolve-probe-2.exe", None).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
