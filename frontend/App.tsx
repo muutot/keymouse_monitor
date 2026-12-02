@@ -96,6 +96,7 @@ import {
   Empty,
   Note,
   ViewLink,
+  HeatScale,
   AppComposition,
   DropdownSelect,
   AppIntensity,
@@ -1614,9 +1615,12 @@ export default function App() {
                       title="键位热力"
                       eyebrow="KEYBOARD HEATMAP"
                       action={
-                        <ViewLink onClick={() => setPage("keyboard")}>
-                          完整热力图
-                        </ViewLink>
+                        <div className="keyboard-panel-tools">
+                          <HeatScale />
+                          <ViewLink onClick={() => setPage("keyboard")}>
+                            完整热力图
+                          </ViewLink>
+                        </div>
                       }
                     >
                       <KeyboardMap

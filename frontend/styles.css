@@ -672,6 +672,8 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
   font-size: var(--font-caption); font-weight: 600; letter-spacing: .11em; text-transform: uppercase;
 }
 .keyboard-label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* Overview keyboard card: legend + link share the panel heading row. */
+.keyboard-panel-tools { position:relative; z-index:2; display:flex; align-items:center; gap:14px; padding-top:12px; }
 .heat-scale { display: inline-flex; align-items: center; gap: 6px; letter-spacing: normal; text-transform: none; white-space: nowrap; }
 .heat-scale i {
   width: 68px; height: 5px; border-radius: var(--radius-sm);
@@ -3167,18 +3169,14 @@ main { position: relative; }
 }
 
 /* Multi-hue keyboard heat (warm muted): gray-blue → sage → bronze → coral → brown. */
+/* No container chrome: mouse keys sit on the panel with the keyboard keys. */
 .keyboard-mouse-panel {
   display: flex;
   justify-content: center;
   margin: 5px 0 9px;
-  padding: 7px 9px;
-  border: 1px solid rgba(220,232,235,.075);
-  border-radius: var(--radius-sm);
-  background: linear-gradient(90deg,
-    rgba(150,148,140,.055),
-    rgba(150,162,132,.045) 35%,
-    rgba(148,118,58,.045) 65%,
-    rgba(162,142,122,.06));
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .keyboard-mouse-row {
   display: flex;

@@ -22,7 +22,12 @@ import {
   useEffect,
   useCallback,
 } from "react";
-import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import type {
+  CSSProperties,
+  MouseEvent as ReactMouseEvent,
+  ReactNode,
+  Ref,
+} from "react";
 import {
   AreaChart,
   Area,
@@ -208,6 +213,14 @@ export function Panel({
       </div>
       {children}
     </section>
+  );
+}
+/** "低 — 高" heat legend strip; ref receives live-count patching root. */
+export function HeatScale({ ref }: { ref?: Ref<HTMLSpanElement> }) {
+  return (
+    <span className="heat-scale" aria-label="热度从低到高" ref={ref}>
+      低 <i /> 高
+    </span>
   );
 }
 export function Change({
@@ -647,7 +660,7 @@ function KeyboardMapImpl({
   // 纯展示热力图：键位不支持点击选中，但也不渲染成禁用/只读的样子。
   const frameRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const legendRef = useRef<HTMLDivElement>(null);
+  const legendRef = useRef<HTMLSpanElement>(null);
   useLiveKeyCounts(
     stageRef,
     legendRef,
@@ -722,18 +735,12 @@ function KeyboardMapImpl({
           >
             <div className="heatmap-zone heatmap-top-zone">
               <section className="keyboard-section keyboard-main-area">
-                <div className="keyboard-section-label keyboard-label-row">
-                  <span>
-                    {hideFunctionRow ? "主键盘区" : "主键区 · Esc / F 区"}
-                  </span>
-                  <span
-                    className="heat-scale"
-                    aria-label="热度从低到高"
-                    ref={legendRef}
-                  >
-                    低 <i /> 高
-                  </span>
-                </div>
+                {!hideFunctionRow && (
+                  <div className="keyboard-section-label keyboard-label-row">
+                    <span>主键区 · Esc / F 区</span>
+                    <HeatScale ref={legendRef} />
+                  </div>
+                )}
                 {showMouseButtons && (
                   <div
                     className="keyboard-mouse-panel"
