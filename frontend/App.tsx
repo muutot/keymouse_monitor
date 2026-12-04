@@ -82,10 +82,9 @@ import {
 import FloatingOverview from "./FloatingOverview";
 import CategorySettings from "./CategorySettings";
 import { AppIcon } from "./AppIcon";
-import { setDynamicCategories } from "./fgTheme";
 import { keyCapCount } from "./compactCount";
 import WindowDragRegion from "./WindowDragRegion";
-import { createStatsRefresh } from "./statsRefresh";
+import { useDashboardData } from "./useDashboardData";
 import {
   Panel,
   Metrics,
@@ -218,13 +217,6 @@ export default function App() {
     const preset: RangePreset = panelMode ? "day" : "7d";
     return { ...presetRange(preset, today)!, preset };
   });
-  const [report, setReport] = useState<Report | null>(null);
-  const [foreground, setForeground] = useState<ForegroundReport | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [revision, setRevision] = useState(0);
-  const [statusRevision, setStatusRevision] = useState(0);
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<
@@ -441,43 +433,6 @@ export default function App() {
       delete root.dataset.panelRuntime;
     };
   }, [panelMode]);
-  useEffect(() => {
-    let cancelled = false,
-      running = false;
-    setLoading(true);
-    setError("");
-    async function load() {
-      // Demo data is generated locally and instant; skipping it while the
-      // document is hidden would leave `loading` stuck (no desktop events
-      // ever re-trigger the load in browser mode).
-      if (!demo && document.hidden) return;
-      if (running) return;
-      running = true;
-      try {
-        const r = await service.getReport(range.start, range.end, demo);
-        if (!cancelled) {
-          setReport(r);
-          setError("");
-          // Real app icons resolve only while the process is running; request
-          // them after the report arrives and keep previous results cached.
-          service.ingestAppIcons(
-            setAppIcons,
-            r.current.activity.apps.map((a) => a.app),
-            () => cancelled,
-          );
-        }
-      } catch (e) {
-        if (!cancelled) setError(String(e));
-      } finally {
-        running = false;
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [range.start, range.end, demo, revision]);
   // Foreground usage time is a separate dataset with its own SQLite store;
   // fetch it with the report so the apps page can show both metrics side by side.
   // The foreground page has its own day/week/month/year picker, independent of
@@ -498,96 +453,22 @@ export default function App() {
   // memory plus a persistent icons/ dir (apps keep their icon while closed).
   const [appIcons, setAppIcons] = useState<Record<string, string>>({});
   const [fgCatFilter, setFgCatFilter] = useState<string | null>(null);
-  // Category filter for the foreground ranking (click a category row).
-  // Foreground data changes only on flush / import / category CRUD, never
-  // per keystroke; typing revisions are irrelevant to it. Throttle to the
-  // data's own grain so fast typing cannot trigger a full IPC + 6-query
-  // fetch every 1.2s (the report effect stays live — it owns key counts).
-  const fgFetchInflight = useRef(false);
-  const lastFgFetchAt = useRef(0);
-  const lastFgRangeKey = useRef("");
-  useEffect(() => {
-    if (!demo && !service.desktop) {
-      setForeground(null);
-      return;
-    }
-    const rangeKey = fgRange.start + "|" + fgRange.end;
-    if (
-      fgFetchInflight.current ||
-      (lastFgRangeKey.current === rangeKey &&
-        Date.now() - lastFgFetchAt.current < 30000)
-    ) {
-      return;
-    }
-    lastFgRangeKey.current = rangeKey;
-    fgFetchInflight.current = true;
-    let cancelled = false;
-    service
-      .getForegroundTime(fgRange.start, fgRange.end, demo)
-      .then((r) => {
-        if (cancelled) return;
-        setForeground(r);
-        setDynamicCategories(r.categories_meta);
-        // Real app icons resolve fresh while the process runs (self-healing
-        // on icon changes); closed apps fall back to the persistent icons/
-        // cache. Request them after the ranking arrives; results stay cached.
-        service.ingestAppIcons(
-          setAppIcons,
-          r.apps.map((a) => a.app),
-          () => cancelled,
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setForeground(null);
-      })
-      .finally(() => {
-        fgFetchInflight.current = false;
-        lastFgFetchAt.current = Date.now();
-      });
-    return () => {
-      cancelled = true;
-      // A cancelled fetch must not block the next effect run (StrictMode
-      // remount / dependency change): it will start a fresh fetch.
-      fgFetchInflight.current = false;
-    };
-  }, [fgRange.start, fgRange.end, demo, revision]);
-  useEffect(() => {
-    let cancelled = false,
-      running = false;
-    async function load() {
-      if (document.hidden) return;
-      if (running) return;
-      running = true;
-      try {
-        const s = await service.getStatus(demo);
-        if (!cancelled) setStatus(s);
-      } catch {
-        if (!cancelled) setStatus(null);
-      } finally {
-        running = false;
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-    // `revision` only changes report data; status has its own revision so a
-    // report refresh never triggers a redundant status fetch.
-  }, [demo, statusRevision]);
+  // All dashboard data fetching (report / status / foreground) lives in one
+  // hook: one set of fetch guards instead of three hand-rolled ones.
+  const {
+    report,
+    foreground,
+    status,
+    error,
+    loading,
+    refresh: refreshData,
+  } = useDashboardData(range, demo, fgRange, setAppIcons);
+  // Desktop error toasts are a UI concern; the data-refresh wiring
+  // (stats-changed / focus / visibility) lives in useDashboardData.
   useEffect(() => {
     if (!service.desktop) return;
     let disposed = false;
-    const reportRefresh = createStatsRefresh(() => {
-      if (!disposed) setRevision((value) => value + 1);
-    }, 0);
     const offs: (() => void)[] = [];
-    const bumpStatus = () => {
-      if (!disposed && !document.hidden)
-        setStatusRevision((value) => value + 1);
-    };
-    const scheduleReportRefresh = () => {
-      if (!document.hidden) reportRefresh.schedule();
-    };
     const register = (promise: Promise<() => void>) => {
       void promise.then((off) => {
         // A listen() promise can resolve after this effect has been cleaned
@@ -607,36 +488,9 @@ export default function App() {
         if (!disposed) setToast("保存失败，未退出：" + event.payload);
       }),
     );
-    register(
-      listen("stats-changed", () => {
-        bumpStatus();
-        scheduleReportRefresh();
-      }),
-    );
-    // NOTE: there is no `collector-changed` event on the Rust side; status
-    // updates arrive via `stats-changed`, focus/visibility changes, and the
-    // explicit refresh action. Do not re-add a listener for a phantom event.
-    const onFocus = () => {
-      void invoke("sync_ui_events").catch(() => {});
-      bumpStatus();
-      scheduleReportRefresh();
-    };
-    const onVisibility = () => {
-      if (!document.hidden) onFocus();
-      else {
-        reportRefresh.cancel();
-        void invoke("sync_ui_events").catch(() => {});
-      }
-    };
-    void invoke("sync_ui_events").catch(() => {});
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disposed = true;
-      reportRefresh.cancel();
       offs.forEach((off) => off());
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
   useEffect(() => {
@@ -649,8 +503,7 @@ export default function App() {
     try {
       const result = await fn();
       if (success && result !== false) setToast(success);
-      setRevision((r) => r + 1);
-      setStatusRevision((r) => r + 1);
+      refreshData();
     } catch (e) {
       setToast(String(e));
     } finally {
@@ -660,10 +513,6 @@ export default function App() {
   const selectRange = (preset: RangePreset) => {
     const next = presetRange(preset, today);
     if (next) setRange({ ...next, preset });
-  };
-  const refresh = () => {
-    setRevision((r) => r + 1);
-    setStatusRevision((r) => r + 1);
   };
   const openFloatingOverview = () => {
     if (service.desktop) {
@@ -933,7 +782,7 @@ export default function App() {
               className="icon-button"
               data-tip="刷新统计"
               aria-label="刷新统计"
-              onClick={refresh}
+              onClick={refreshData}
             >
               <RefreshCw size={17} className={loading ? "spinning" : ""} />
             </button>
@@ -943,8 +792,7 @@ export default function App() {
               disabled={!status || busy || status.capture_enabled === false}
               onClick={() =>
                 void act(
-                  async () =>
-                    setStatus(await service.pause(!status!.paused, demo)),
+                  async () => service.pause(!status!.paused, demo),
                   status?.paused ? "采集已继续" : "采集已暂停",
                 )
               }
@@ -1504,7 +1352,7 @@ export default function App() {
                     <CategorySettings
                       assignments={foreground?.assignments ?? []}
                       icons={appIcons}
-                      onChange={refresh}
+                      onChange={refreshData}
                     />
                   </Panel>
                 )}
@@ -1530,7 +1378,7 @@ export default function App() {
               <div className="button-row">
                 <button
                   className="primary-button"
-                  onClick={() => (service.desktop ? refresh() : setDemo(true))}
+                  onClick={() => (service.desktop ? refreshData() : setDemo(true))}
                 >
                   {service.desktop ? "重试连接" : "打开演示预览"}
                   <ArrowRight size={16} />
