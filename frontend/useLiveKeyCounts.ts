@@ -23,6 +23,11 @@ export function useLiveKeyCounts(
   const store = useRef<ReturnType<typeof createLiveCountStore> | null>(null);
   if (!store.current) store.current = createLiveCountStore();
   const display = useRef<ReturnType<typeof createKeyCountDisplay> | null>(null);
+  // The DOM index (querySelectorAll over every key) only depends on the
+  // root elements; rebuilding it on every render -- including pure
+  // selection-only renders -- is wasted work. Reconcile still runs each
+  // render, but reuses the index while the roots are the same elements.
+  const rootsRef = useRef<readonly HTMLElement[] | null>(null);
   // Reconcile even selection-only renders: React may restore report text,
   // but a delayed report must never overwrite a newer authoritative count.
   useLayoutEffect(() => {
@@ -30,8 +35,11 @@ export function useLiveKeyCounts(
     const roots = [stage.current, legend.current].filter(
       (root): root is HTMLElement => root !== null,
     );
-    display.current = createKeyCountDisplay(roots, formatCount);
-    display.current.patch(display.current.keys(), (key) =>
+    if (rootsRef.current !== roots) {
+      rootsRef.current = roots;
+      display.current = createKeyCountDisplay(roots, formatCount);
+    }
+    display.current?.patch(display.current.keys(), (key) =>
       store.current!.get(key),
     );
   });
