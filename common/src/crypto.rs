@@ -573,7 +573,12 @@ pub fn decrypt(b64: &str, passphrase: &str) -> Result<Vec<u8>, String> {
     if let Ok(buf) = imp::base64_decode(b64) {
         if !buf.is_empty() && (buf[0] == 0x02) {
             let key = imp::derive_key_v2(passphrase)?;
-            return imp::decrypt_v2(b64, &key);
+            // A v1 envelope whose random salt happens to start with 0x02
+            // (1/256) reaches the v2 path; its hash check fails there, so
+            // fall through to the legacy decoder instead of erroring out.
+            if let Ok(out) = imp::decrypt_v2(b64, &key) {
+                return Ok(out);
+            }
         }
     }
     imp::decrypt(b64, passphrase)
