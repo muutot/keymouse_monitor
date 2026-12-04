@@ -121,6 +121,21 @@ pub struct MongoBackend {
     sync: Option<SyncState>,
 }
 
+/// E2E-encrypted MongoDB operations, isolated from the plaintext data path.
+/// `MongoBackend` delegates to this when `sync` is configured, so the
+/// encryption storage strategy stays out of the data-access trait.
+struct SecureOps<'a> {
+    sync: &'a SyncState,
+    client: &'a mongodb::Client,
+    rt: &'a Runtime,
+    db_name: &'a str,
+    collection_name: &'a str,
+}
+
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 impl MongoBackend {
     pub fn new(cfg: &MongoConfig) -> Self {
         let uri = build_uri(cfg);
@@ -281,29 +296,15 @@ impl MongoBackend {
             .collection(&format!("{}_app_secure", self.collection_name))
     }
 
-    fn encrypt_map(&self, data: &HashMap<String, u64>) -> Result<String, String> {
-        let json = serde_json::to_string(data).map_err(|e| format!("serialize day: {e}"))?;
-        let key = &self.sync.as_ref().unwrap().key;
-        // Use the cached-key v2 envelope directly (no per-record PBKDF2).
-        crypto::encrypt_v2_public(json.as_bytes(), key)
-    }
-
-    fn decrypt_blob(&self, blob: &str) -> Result<HashMap<String, u64>, String> {
-        let key = &self.sync.as_ref().unwrap().key;
-        let bytes = crypto::decrypt_v2_public(blob, key)?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted day: {e}"))
-    }
-
-    fn encrypt_app_map(&self, data: &HashMap<String, (u64, u64)>) -> Result<String, String> {
-        let json = serde_json::to_string(data).map_err(|e| format!("serialize app day: {e}"))?;
-        let key = &self.sync.as_ref().unwrap().key;
-        crypto::encrypt_v2_public(json.as_bytes(), key)
-    }
-
-    fn decrypt_app_blob(&self, blob: &str) -> Result<HashMap<String, (u64, u64)>, String> {
-        let key = &self.sync.as_ref().unwrap().key;
-        let bytes = crypto::decrypt_v2_public(blob, key)?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted app day: {e}"))
+    /// Delegate to the encrypted path when E2E sync is configured.
+    fn secure_ops(&self) -> Option<SecureOps<'_>> {
+        self.sync.as_ref().map(|sync| SecureOps {
+            sync,
+            client: &self.client,
+            rt: &self.rt,
+            db_name: &self.db_name,
+            collection_name: &self.collection_name,
+        })
     }
 
     /// One-time migration: rewrite legacy v1 (random-salt, per-record PBKDF2)
@@ -367,7 +368,7 @@ impl MongoBackend {
                     "$set": {
                         "blob": new_blob,
                         "revision": rev as i64,
-                        "updated_at": Self::now_secs(),
+                        "updated_at": now_secs(),
                     }
                 };
                 if col.update_one(filter, update).await.is_ok() {
@@ -379,13 +380,6 @@ impl MongoBackend {
             }
         });
     }
-
-    fn now_secs() -> i64 {
-        chrono::Utc::now().timestamp()
-    }
-
-
-
 }
 impl DatabaseBackend for MongoBackend {
     fn backend_type(&self) -> BackendType {
@@ -403,8 +397,8 @@ impl DatabaseBackend for MongoBackend {
     }
 
     fn get_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
-        if self.sync.is_some() {
-            return self.get_stats_for_day_secure(date_str);
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_stats_for_day(date_str);
         }
         let collection = self.raw_collection();
         self.rt.block_on(async {
@@ -424,8 +418,8 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, u64>, String> {
-        if self.sync.is_some() {
-            return self.get_stats_for_range_secure(start_date, end_date);
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_stats_for_range(start_date, end_date);
         }
         let raw = self.raw_collection();
         let pipeline = vec![
@@ -493,8 +487,8 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<Vec<(String, u64)>, String> {
-        if self.sync.is_some() {
-            return self.get_daily_totals_secure(start_date, end_date);
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_daily_totals(start_date, end_date);
         }
         let raw = self.raw_collection();
         let pipeline = vec![
@@ -531,8 +525,8 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, HashMap<String, u64>>, String> {
-        if self.sync.is_some() {
-            return self.get_stats_by_day_secure(start_date, end_date);
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_stats_by_day(start_date, end_date);
         }
         let raw = self.raw_collection();
         // One cursor over the whole range instead of the trait default's
@@ -562,8 +556,8 @@ impl DatabaseBackend for MongoBackend {
     }
 
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
-        if self.sync.is_some() {
-            return self.upsert_day_stats_secure(date_str, data);
+        if let Some(ops) = self.secure_ops() {
+            return ops.upsert_day_stats(date_str, data);
         }
         let raw = self.raw_collection();
         let t0 = Instant::now();
@@ -615,8 +609,8 @@ impl DatabaseBackend for MongoBackend {
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
-        if self.sync.is_some() {
-            return self.merge_incremental_stats_secure(date_str, data);
+        if let Some(ops) = self.secure_ops() {
+            return ops.merge_incremental_stats(date_str, data);
         }
         let raw = self.raw_collection();
         let t0 = Instant::now();
@@ -729,8 +723,8 @@ impl DatabaseBackend for MongoBackend {
         date_str: &str,
         app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
-        if self.sync.is_some() {
-            return self.upsert_daily_app_stats_secure(date_str, app_stats);
+        if let Some(ops) = self.secure_ops() {
+            return ops.upsert_daily_app_stats(date_str, app_stats);
         }
         // The map is the full-day cumulative; replace (not add) it.
         let col = self.app_stats_collection();
@@ -771,8 +765,8 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
-        if self.sync.is_some() {
-            return self.get_daily_app_stats_range_secure(start_date, end_date);
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_daily_app_stats_range(start_date, end_date);
         }
         let col = self.app_stats_collection();
         let pipeline = vec![
@@ -809,8 +803,8 @@ impl DatabaseBackend for MongoBackend {
         start_date: &str,
         end_date: &str,
     ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
-        if self.sync.is_some() {
-            return self.get_daily_app_stats_by_day_secure(start_date, end_date);
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_daily_app_stats_by_day(start_date, end_date);
         }
         let col = self.app_stats_collection();
         // One cursor over the range instead of the trait default's per-date
@@ -842,8 +836,8 @@ impl DatabaseBackend for MongoBackend {
         end_date: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
-        if self.sync.is_some() {
-            return self.export_to_json_secure(format, start_date, end_date, progress);
+        if let Some(ops) = self.secure_ops() {
+            return ops.export_to_json(format, start_date, end_date, progress);
         }
         let raw = self.raw_collection();
 
@@ -973,8 +967,8 @@ impl DatabaseBackend for MongoBackend {
         })
     }
     fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
-        if self.sync.is_some() {
-            return self.import_from_json_secure(json_str, mode);
+        if let Some(ops) = self.secure_ops() {
+            return ops.import_from_json(json_str, mode);
         }
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
@@ -1113,8 +1107,8 @@ impl DatabaseBackend for MongoBackend {
     }
 
     fn get_dates(&self) -> Result<Vec<String>, String> {
-        if self.sync.is_some() {
-            return self.get_dates_secure();
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_dates();
         }
         let raw = self.raw_collection();
         let dates = self.rt.block_on(async {
@@ -1133,8 +1127,8 @@ impl DatabaseBackend for MongoBackend {
     }
 
     fn clear_all(&self) -> Result<(), String> {
-        if self.sync.is_some() {
-            return self.clear_all_secure();
+        if let Some(ops) = self.secure_ops() {
+            return ops.clear_all();
         }
         let raw = self.raw_collection();
         let summary = self.summary_collection();
@@ -1158,8 +1152,47 @@ impl DatabaseBackend for MongoBackend {
     }
 }
 
-impl MongoBackend {
-    fn get_stats_by_day_secure(
+impl<'a> SecureOps<'a> {
+    fn secure_collection(&self) -> mongodb::Collection<SecureStat> {
+        self.client
+            .database(self.db_name)
+            .collection(self.collection_name)
+    }
+
+    fn secure_app_collection(&self) -> mongodb::Collection<SecureAppStat> {
+        self.client
+            .database(self.db_name)
+            .collection(&format!("{}_app_secure", self.collection_name))
+    }
+
+    fn summary_collection(&self) -> mongodb::Collection<FlatSummary> {
+        self.client
+            .database(self.db_name)
+            .collection(&format!("{}_summary", self.collection_name))
+    }
+
+    fn encrypt_map(&self, data: &HashMap<String, u64>) -> Result<String, String> {
+        let json = serde_json::to_string(data).map_err(|e| format!("serialize day: {e}"))?;
+        // Use the cached-key v2 envelope directly (no per-record PBKDF2).
+        crypto::encrypt_v2_public(json.as_bytes(), &self.sync.key)
+    }
+
+    fn decrypt_blob(&self, blob: &str) -> Result<HashMap<String, u64>, String> {
+        let bytes = crypto::decrypt_v2_public(blob, &self.sync.key)?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted day: {e}"))
+    }
+
+    fn encrypt_app_map(&self, data: &HashMap<String, (u64, u64)>) -> Result<String, String> {
+        let json = serde_json::to_string(data).map_err(|e| format!("serialize app day: {e}"))?;
+        crypto::encrypt_v2_public(json.as_bytes(), &self.sync.key)
+    }
+
+    fn decrypt_app_blob(&self, blob: &str) -> Result<HashMap<String, (u64, u64)>, String> {
+        let bytes = crypto::decrypt_v2_public(blob, &self.sync.key)?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted app day: {e}"))
+    }
+
+    fn get_stats_by_day(
         &self,
         start_date: &str,
         end_date: &str,
@@ -1188,7 +1221,7 @@ impl MongoBackend {
         })
     }
 
-    fn get_daily_app_stats_by_day_secure(
+    fn get_daily_app_stats_by_day(
         &self,
         start_date: &str,
         end_date: &str,
@@ -1219,7 +1252,7 @@ impl MongoBackend {
         })
     }
 
-    fn get_stats_for_day_secure(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+    fn get_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
         // Stream the cursor: a day can have one document per device, and we
         // must not hold all encrypted blobs + decrypted maps in memory at once.
         let col = self.secure_collection();
@@ -1243,7 +1276,7 @@ impl MongoBackend {
         })
     }
 
-    fn get_stats_for_range_secure(
+    fn get_stats_for_range(
         &self,
         start_date: &str,
         end_date: &str,
@@ -1269,7 +1302,7 @@ impl MongoBackend {
         })
     }
 
-    fn get_daily_totals_secure(
+    fn get_daily_totals(
         &self,
         start_date: &str,
         end_date: &str,
@@ -1298,13 +1331,13 @@ impl MongoBackend {
         })
     }
 
-    fn upsert_day_stats_secure(
+    fn upsert_day_stats(
         &self,
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
         let blob = self.encrypt_map(data)?;
-        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let device_id = self.sync.device_id.clone();
         let col = self.secure_collection();
         self.rt.block_on(async {
             // Monotonic revision: every accepted write increments it, so the
@@ -1325,7 +1358,7 @@ impl MongoBackend {
                     "device_id": &device_id,
                     "date": date_str,
                     "blob": blob,
-                    "updated_at": Self::now_secs(),
+                    "updated_at": now_secs(),
                 },
                 "$inc": { "revision": 1i64 },
             };
@@ -1338,12 +1371,12 @@ impl MongoBackend {
         Ok(())
     }
 
-    fn merge_incremental_stats_secure(
+    fn merge_incremental_stats(
         &self,
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
-        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let device_id = self.sync.device_id.clone();
         let col = self.secure_collection();
         // Read this device's existing snapshot for the day, merge, re-encrypt.
         let existing: Option<SecureStat> = self.rt.block_on(async {
@@ -1373,7 +1406,7 @@ impl MongoBackend {
                     "device_id": &device_id,
                     "date": date_str,
                     "blob": blob,
-                    "updated_at": Self::now_secs(),
+                    "updated_at": now_secs(),
                 },
                 "$inc": { "revision": 1i64 },
             };
@@ -1386,12 +1419,12 @@ impl MongoBackend {
         Ok(())
     }
 
-    fn upsert_daily_app_stats_secure(
+    fn upsert_daily_app_stats(
         &self,
         date_str: &str,
         app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
-        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let device_id = self.sync.device_id.clone();
         let blob = self.encrypt_app_map(app_stats)?;
         let col = self.secure_app_collection();
         self.rt.block_on(async {
@@ -1410,7 +1443,7 @@ impl MongoBackend {
                     "device_id": &device_id,
                     "date": date_str,
                     "blob": blob,
-                    "updated_at": Self::now_secs(),
+                    "updated_at": now_secs(),
                 },
                 "$inc": { "revision": 1i64 },
             };
@@ -1423,7 +1456,7 @@ impl MongoBackend {
         Ok(())
     }
 
-    fn get_daily_app_stats_range_secure(
+    fn get_daily_app_stats_range(
         &self,
         start_date: &str,
         end_date: &str,
@@ -1453,7 +1486,7 @@ impl MongoBackend {
         })
     }
 
-    fn export_to_json_secure(
+    fn export_to_json(
         &self,
         format: &str,
         start_date: Option<&str>,
@@ -1551,7 +1584,7 @@ impl MongoBackend {
         Ok(out)
     }
 
-    fn import_from_json_secure(&self, json_str: &str, mode: ImportMode) -> Result<(), String> {
+    fn import_from_json(&self, json_str: &str, mode: ImportMode) -> Result<(), String> {
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
         let records_map: HashMap<String, HashMap<String, u64>> = match value["records"] {
@@ -1572,7 +1605,7 @@ impl MongoBackend {
             chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
                 .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))?;
         }
-        let device_id = self.sync.as_ref().unwrap().device_id.clone();
+        let device_id = self.sync.device_id.clone();
         let col = self.secure_collection();
 
         // Pre-load all existing snapshots for merge mode in one query, then
@@ -1602,7 +1635,7 @@ impl MongoBackend {
             HashMap::new()
         };
 
-        let now = Self::now_secs();
+        let now = now_secs();
             // Sequential upserts instead of one bulk_write: the bulk write
             // feature is rejected by MongoDB servers older than 8.0, and
             // per-date upserts are the same operation one at a time.
@@ -1654,7 +1687,7 @@ impl MongoBackend {
         Ok(())
     }
 
-    fn get_dates_secure(&self) -> Result<Vec<String>, String> {
+    fn get_dates(&self) -> Result<Vec<String>, String> {
         let col = self.secure_collection();
         let dates: Vec<String> = self.rt.block_on(async {
             let mut cursor = col
@@ -1670,7 +1703,7 @@ impl MongoBackend {
         Ok(dates)
     }
 
-    fn clear_all_secure(&self) -> Result<(), String> {
+    fn clear_all(&self) -> Result<(), String> {
         let col = self.secure_collection();
         let apps = self.secure_app_collection();
         // The plain summary collection is written in secure mode too
@@ -1890,11 +1923,14 @@ mod integration_tests {
             s.len()
         });
 
-        // A fresh device importing the merged export sees the full day.
+        // A fresh device importing the merged export lands its own snapshot
+        // (a:12, c:2). get_stats_for_day aggregates ACROSS devices by
+        // design, so the day total is now a: 7+5+12 = 24, c: 2+2 = 4 -- the
+        // delta over the pre-import total (12 / 2) proves the import landed.
         let mut backend_c = MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")));
         backend_c.import_from_json(&nested, ImportMode::Overwrite).unwrap();
         let reread = DatabaseBackend::get_stats_for_day(&backend_c, "2026-12-03").unwrap();
-        assert_eq!(reread.get("a"), Some(&12));
-        assert_eq!(reread.get("c"), Some(&2));
+        assert_eq!(reread.get("a"), Some(&24));
+        assert_eq!(reread.get("c"), Some(&4));
     }
 }
