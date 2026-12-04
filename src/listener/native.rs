@@ -82,6 +82,35 @@ unsafe fn msg_to_event(wparam: WPARAM, lparam: LPARAM) -> Option<EventType> {
             Some(EventType::ButtonRelease(Button::Unknown(code)))
         }
         WM_MOUSEMOVE => None,
+        // Non-client clicks (title bar, borders, scrollbars) arrive as
+        // WM_NC* variants: without these the native backend silently drops
+        // every click outside a window's client area, unlike the rawinput
+        // and rdev backends which capture all mouse input.
+        WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN => {
+            let button = match msg {
+                WM_NCRBUTTONDOWN => Button::Right,
+                WM_NCMBUTTONDOWN => Button::Middle,
+                _ => Button::Left,
+            };
+            Some(EventType::ButtonPress(button))
+        }
+        WM_NCLBUTTONUP | WM_NCRBUTTONUP | WM_NCMBUTTONUP => {
+            let button = match msg {
+                WM_NCRBUTTONUP => Button::Right,
+                WM_NCMBUTTONUP => Button::Middle,
+                _ => Button::Left,
+            };
+            Some(EventType::ButtonRelease(button))
+        }
+        WM_NCXBUTTONDOWN | WM_NCXBUTTONUP => {
+            let mouse = &*(lparam as *const MSLLHOOKSTRUCT);
+            let code = (mouse.mouseData >> 16) as u8;
+            Some(if msg == WM_NCXBUTTONDOWN {
+                EventType::ButtonPress(Button::Unknown(code))
+            } else {
+                EventType::ButtonRelease(Button::Unknown(code))
+            })
+        }
         WM_MOUSEWHEEL => {
             let mouse = &*(lparam as *const MSLLHOOKSTRUCT);
             let delta = (mouse.mouseData >> 16) as i16;
