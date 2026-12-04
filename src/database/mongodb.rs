@@ -289,13 +289,6 @@ impl MongoBackend {
             .collection(&format!("{}_app", self.collection_name))
     }
 
-    /// Per-day, per-app encrypted companion collection (secure mode only).
-    fn secure_app_collection(&self) -> mongodb::Collection<SecureAppStat> {
-        self.client
-            .database(&self.db_name)
-            .collection(&format!("{}_app_secure", self.collection_name))
-    }
-
     /// Delegate to the encrypted path when E2E sync is configured.
     fn secure_ops(&self) -> Option<SecureOps<'_>> {
         self.sync.as_ref().map(|sync| SecureOps {
