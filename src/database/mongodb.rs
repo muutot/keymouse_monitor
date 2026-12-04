@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Document};
-use mongodb::options::{DeleteManyModel, InsertOneModel, UpdateOneModel, WriteModel};
+
 
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
@@ -526,6 +526,41 @@ impl DatabaseBackend for MongoBackend {
         })
     }
 
+    fn get_stats_by_day(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, u64>>, String> {
+        if self.sync.is_some() {
+            return self.get_stats_by_day_secure(start_date, end_date);
+        }
+        let raw = self.raw_collection();
+        // One cursor over the whole range instead of the trait default's
+        // per-date loop (an N+1 of round trips on every Hindsight report).
+        self.rt.block_on(async {
+            let mut cursor = raw
+                .find(doc! { "_id": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query stats by day: {e}"))?;
+            let mut out = HashMap::new();
+            while let Some(doc) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor stats by day: {e}"))?
+            {
+                let Some(date) = doc
+                    .get("_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                else {
+                    continue;
+                };
+                out.insert(date, wide_doc_to_map(&doc));
+            }
+            Ok(out)
+        })
+    }
+
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
         if self.sync.is_some() {
             return self.upsert_day_stats_secure(date_str, data);
@@ -699,8 +734,6 @@ impl DatabaseBackend for MongoBackend {
         }
         // The map is the full-day cumulative; replace (not add) it.
         let col = self.app_stats_collection();
-        let ns = col.namespace();
-        let client = &self.client;
         self.rt.block_on(async {
             if app_stats.is_empty() {
                 col.delete_many(doc! { "date": date_str })
@@ -708,32 +741,27 @@ impl DatabaseBackend for MongoBackend {
                     .map_err(|e| format!("delete app stats: {e}"))?;
                 return Ok(());
             }
-            let mut models: Vec<WriteModel> = Vec::with_capacity(1 + app_stats.len());
-            models.push(
-                DeleteManyModel::builder()
-                    .namespace(ns.clone())
-                    .filter(doc! { "date": date_str })
-                    .build()
-                    .into(),
-            );
-            for (app, (keys, clicks)) in app_stats {
-                models.push(
-                    InsertOneModel::builder()
-                        .namespace(ns.clone())
-                        .document(doc! {
-                            "date": date_str,
-                            "app": app,
-                            "keys": *keys as i64,
-                            "clicks": *clicks as i64,
-                        })
-                        .build()
-                        .into(),
-                );
-            }
-            client
-                .bulk_write(models)
+            let documents: Vec<AppStatDoc> = app_stats
+                .iter()
+                .map(|(app, (keys, clicks))| AppStatDoc {
+                    date: date_str.to_string(),
+                    app: app.clone(),
+                    keys: *keys,
+                    clicks: *clicks,
+                })
+                .collect();
+            // A mixed DeleteManyModel+InsertOneModel bulk_write requires
+            // MongoDB 8.0+; on older servers it fails with "the bulk write
+            // feature is only supported on MongoDB 8.0+". delete_many +
+            // insert_many keeps this path portable across server versions.
+            col.delete_many(doc! { "date": date_str })
                 .await
-                .map_err(|e| format!("upsert app stats: {e}"))?;
+                .map_err(|e| format!("delete app stats: {e}"))?;
+            if !documents.is_empty() {
+                col.insert_many(documents)
+                    .await
+                    .map_err(|e| format!("insert app stats: {e}"))?;
+            }
             Ok::<(), String>(())
         })
     }
@@ -771,6 +799,37 @@ impl DatabaseBackend for MongoBackend {
                 ) {
                     out.insert(app, (keys, clicks));
                 }
+            }
+            Ok(out)
+        })
+    }
+
+    fn get_daily_app_stats_by_day(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
+        if self.sync.is_some() {
+            return self.get_daily_app_stats_by_day_secure(start_date, end_date);
+        }
+        let col = self.app_stats_collection();
+        // One cursor over the range instead of the trait default's per-date
+        // loop (an N+1 of round trips on every Hindsight report).
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query app stats by day: {e}"))?;
+            let mut out: HashMap<String, HashMap<String, (u64, u64)>> = HashMap::new();
+            while let Some(doc) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor app stats by day: {e}"))?
+            {
+                let entry = out.entry(doc.date.clone()).or_default();
+                let e = entry.entry(doc.app.clone()).or_insert((0, 0));
+                e.0 += doc.keys;
+                e.1 += doc.clicks;
             }
             Ok(out)
         })
@@ -1100,6 +1159,66 @@ impl DatabaseBackend for MongoBackend {
 }
 
 impl MongoBackend {
+    fn get_stats_by_day_secure(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, u64>>, String> {
+        let col = self.secure_collection();
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query secure stats by day: {e}"))?;
+            // One document per (device, date): sum each device's snapshot into
+            // the day's map, mirroring get_stats_for_day_secure per day.
+            let mut out: HashMap<String, HashMap<String, u64>> = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor secure stats by day: {e}"))?
+            {
+                let map = self.decrypt_blob(&d.blob)?;
+                let entry = out.entry(d.date.clone()).or_default();
+                for (k, v) in map {
+                    *entry.entry(k).or_insert(0) += v;
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn get_daily_app_stats_by_day_secure(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
+        let col = self.secure_app_collection();
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! { "date": { "$gte": start_date, "$lte": end_date } })
+                .await
+                .map_err(|e| format!("query secure app stats by day: {e}"))?;
+            // One document per (device, date): sum each device's snapshot into
+            // the day's per-app map, mirroring get_daily_app_stats_range_secure.
+            let mut out: HashMap<String, HashMap<String, (u64, u64)>> = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor secure app stats by day: {e}"))?
+            {
+                let map = self.decrypt_app_blob(&d.blob)?;
+                let entry = out.entry(d.date.clone()).or_default();
+                for (app, (keys, clicks)) in map {
+                    let e = entry.entry(app).or_insert((0, 0));
+                    e.0 += keys;
+                    e.1 += clicks;
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn get_stats_for_day_secure(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
         // Stream the cursor: a day can have one document per device, and we
         // must not hold all encrypted blobs + decrypted maps in memory at once.
@@ -1366,20 +1485,33 @@ impl MongoBackend {
         write_json_str(&mut out, &exported_at);
         out.push_str(",\"records\":");
 
+        // Secure mode stores one document per (device, date). Merge every
+        // device's snapshot per date BEFORE emitting: writing one object per
+        // document would produce duplicate JSON keys for a day seen by
+        // multiple devices (parsers keep the last, silently dropping the
+        // others), and flat records would repeat the same (date, key).
+        let mut by_date: BTreeMap<String, HashMap<String, u64>> = BTreeMap::new();
+        for (i, d) in docs.iter().enumerate() {
+            let map = self.decrypt_blob(&d.blob)?;
+            progress.update_current(i as u64 + 1);
+            let entry = by_date.entry(d.date.clone()).or_default();
+            for (k, v) in map {
+                *entry.entry(k).or_insert(0) += v;
+            }
+        }
+
         if format == "flat" {
             out.push('[');
             let mut first = true;
-            for (i, d) in docs.iter().enumerate() {
-                let map = self.decrypt_blob(&d.blob)?;
-                for (k, v) in &map {
-                    progress.update_current(i as u64 + 1);
+            for (date, map) in &by_date {
+                for (k, v) in map {
                     if first {
                         first = false;
                     } else {
                         out.push(',');
                     }
                     out.push_str("{\"date\":");
-                    write_json_str(&mut out, &d.date);
+                    write_json_str(&mut out, date);
                     out.push_str(",\"key\":");
                     write_json_str(&mut out, k);
                     out.push_str(",\"count\":");
@@ -1392,18 +1524,16 @@ impl MongoBackend {
             // Nested format: { "YYYY-MM-DD": { "key": count, ... }, ... }
             out.push('{');
             let mut first_date = true;
-            for (i, d) in docs.iter().enumerate() {
-                let map = self.decrypt_blob(&d.blob)?;
-                progress.update_current(i as u64 + 1);
+            for (date, map) in &by_date {
                 if first_date {
                     first_date = false;
                 } else {
                     out.push(',');
                 }
-                write_json_str(&mut out, &d.date);
+                write_json_str(&mut out, date);
                 out.push_str(":{");
                 let mut first_key = true;
-                for (k, v) in &map {
+                for (k, v) in map {
                     if first_key {
                         first_key = false;
                     } else {
@@ -1473,57 +1603,48 @@ impl MongoBackend {
         };
 
         let now = Self::now_secs();
-        let mut models: Vec<WriteModel> = Vec::with_capacity(records_map.len());
-        for (date, incoming) in &records_map {
-            let merged = if mode == ImportMode::Merge {
-                let mut m = match existing_map.get(date) {
-                    Some(d) => self.decrypt_blob(&d.blob)?,
-                    None => HashMap::new(),
-                };
-                for (k, v) in incoming {
-                    *m.entry(k.clone()).or_insert(0) += *v;
-                }
-                m
-            } else {
-                incoming.clone()
-            };
-            let blob = self.encrypt_map(&merged)?;
-            let filter = doc! {
-                "device_id": &device_id,
-                "date": date,
-                "$or": [
-                    { "revision": { "$exists": false } },
-                    { "revision": { "$lt": i64::MAX } },
-                ],
-            };
-            let update = doc! {
-                "$set": {
-                    "device_id": &device_id,
-                    "date": date,
-                    "blob": blob,
-                    "updated_at": now,
-                },
-                "$inc": { "revision": 1i64 },
-            };
-            models.push(
-                UpdateOneModel::builder()
-                    .namespace(col.namespace())
-                    .filter(filter)
-                    .update(update)
-                    .upsert(true)
-                    .build()
-                    .into(),
-            );
-        }
-        if !models.is_empty() {
-            let client = &self.client;
+            // Sequential upserts instead of one bulk_write: the bulk write
+            // feature is rejected by MongoDB servers older than 8.0, and
+            // per-date upserts are the same operation one at a time.
             self.rt.block_on(async {
-                client
-                    .bulk_write(models)
-                    .await
-                    .map_err(|e| format!("import secure days: {e}"))
+                for (date, incoming) in &records_map {
+                    let merged = if mode == ImportMode::Merge {
+                        let mut m = match existing_map.get(date) {
+                            Some(d) => self.decrypt_blob(&d.blob)?,
+                            None => HashMap::new(),
+                        };
+                        for (k, v) in incoming {
+                            *m.entry(k.clone()).or_insert(0) += *v;
+                        }
+                        m
+                    } else {
+                        incoming.clone()
+                    };
+                    let blob = self.encrypt_map(&merged)?;
+                    let filter = doc! {
+                        "device_id": &device_id,
+                        "date": date,
+                        "$or": [
+                            { "revision": { "$exists": false } },
+                            { "revision": { "$lt": i64::MAX } },
+                        ],
+                    };
+                    let update = doc! {
+                        "$set": {
+                            "device_id": &device_id,
+                            "date": date,
+                            "blob": blob,
+                            "updated_at": now,
+                        },
+                        "$inc": { "revision": 1i64 },
+                    };
+                    col.update_one(filter, update)
+                        .upsert(true)
+                        .await
+                        .map_err(|e| format!("import secure day {date}: {e}"))?;
+                }
+                Ok::<(), String>(())
             })?;
-        }
         tinfo!(
             "mongodb",
             "Secure-imported {} date records (mode: {:?}).",
@@ -1570,5 +1691,210 @@ impl MongoBackend {
             Ok::<(), String>(())
         })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    //! Live-server tests for the MongoDB backend. Skipped unless
+    //! MONGO_TEST_URI is set (e.g. a locally started mongod):
+    //!   MONGO_TEST_URI=mongodb://127.0.0.1:27017 cargo test --lib mongo_integration -- --ignored
+    //! Validates the by-day query overrides and the secure-mode export
+    //! aggregation against a real server, including the multi-device case
+    //! (one document per device per date) that unit tests cannot cover.
+    use super::*;
+    use crate::config::MongoConfig;
+
+    fn live_uri() -> Option<String> {
+        match std::env::var("MONGO_TEST_URI") {
+            Ok(u) if !u.is_empty() => Some(u),
+            _ => None,
+        }
+    }
+
+    fn cfg(database: &str, device_id: Option<&str>, passphrase: Option<&str>) -> MongoConfig {
+        // Derive the host from the same URI the test was gated on, so a
+        // remote MONGO_TEST_URI works too.
+        let host = live_uri()
+            .and_then(|u| {
+                u.strip_prefix("mongodb://")
+                    .and_then(|rest| rest.split('/').next())
+                    .filter(|h| !h.is_empty())
+                    .map(|h| h.to_string())
+            })
+            .unwrap_or_else(|| "127.0.0.1:27017".to_string());
+        MongoConfig {
+            database: database.to_string(),
+            hosts: Some(vec![host]),
+            ssl: false,
+            server_selection_timeout_ms: 2000,
+            sync: match (device_id, passphrase) {
+                (Some(d), Some(p)) => Some(keymouse_common::config::MongoSyncConfig {
+                    passphrase: Some(p.to_string()),
+                    device_id: Some(d.to_string()),
+                }),
+                _ => None,
+            },
+            ..MongoConfig::default()
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a live MongoDB server (set MONGO_TEST_URI)"]
+    fn plaintext_by_day_queries_and_export_roundtrip() {
+        let Some(_uri) = live_uri() else {
+            eprintln!("MONGO_TEST_URI not set; skipping");
+            return;
+        };
+        let db_name = format!("keymouse_it_plain_{}", std::process::id());
+        let mut backend = MongoBackend::new(&cfg(&db_name, None, None));
+        let day1: HashMap<String, u64> =
+            HashMap::from([("a".to_string(), 10), ("b".to_string(), 5)]);
+        let day2: HashMap<String, u64> = HashMap::from([("a".to_string(), 3)]);
+        backend.upsert_day_stats("2026-12-01", &day1).unwrap();
+        backend.upsert_day_stats("2026-12-02", &day2).unwrap();
+
+        // One query over the whole range (trait override), not per-date.
+        let by_day = DatabaseBackend::get_stats_by_day(&backend, "2026-12-01", "2026-12-02").unwrap();
+        assert_eq!(by_day.get("2026-12-01").and_then(|m| m.get("a")), Some(&10));
+        assert_eq!(by_day.get("2026-12-01").and_then(|m| m.get("b")), Some(&5));
+        assert_eq!(by_day.get("2026-12-02").and_then(|m| m.get("a")), Some(&3));
+
+        let apps: HashMap<String, (u64, u64)> = HashMap::from([
+            ("code.exe".to_string(), (10, 2)),
+            ("explorer.exe".to_string(), (0, 3)),
+        ]);
+        backend
+            .upsert_daily_app_stats("2026-12-01", &apps)
+            .unwrap();
+        let apps_by_day = DatabaseBackend::get_daily_app_stats_by_day(&backend, "2026-12-01", "2026-12-02").unwrap();
+        assert_eq!(
+            apps_by_day.get("2026-12-01").and_then(|m| m.get("code.exe")),
+            Some(&(10, 2))
+        );
+        assert_eq!(
+            apps_by_day.get("2026-12-01").and_then(|m| m.get("explorer.exe")),
+            Some(&(0, 3))
+        );
+        assert!(apps_by_day.get("2026-12-02").is_none());
+
+        let progress = ExportProgress::with_sink(None);
+        let nested = backend.export_to_json("nested", None, None, &progress).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&nested).unwrap();
+        let records = value["records"].as_object().unwrap();
+        assert_eq!(records.get("2026-12-01").and_then(|d| d["a"].as_u64()), Some(10));
+        assert_eq!(records.get("2026-12-01").and_then(|d| d["b"].as_u64()), Some(5));
+        assert_eq!(records.get("2026-12-02").and_then(|d| d["a"].as_u64()), Some(3));
+
+        // Flat export + overwrite import round trip.
+        let flat = backend.export_to_json("flat", None, None, &ExportProgress::with_sink(None)).unwrap();
+        let flat_value: serde_json::Value = serde_json::from_str(&flat).unwrap();
+        let entries = flat_value["records"].as_array().unwrap();
+        assert_eq!(entries.len(), 3, "one flat record per (date, key)");
+        let mut pairs: Vec<(String, String)> = entries
+            .iter()
+            .map(|e| {
+                (
+                    e["date"].as_str().unwrap().to_string(),
+                    e["key"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        pairs.sort();
+        let unique = {
+            let mut s: Vec<(String, String)> = pairs.clone();
+            s.dedup();
+            s.len()
+        };
+        assert_eq!(unique, 3, "flat export must not repeat (date, key)");
+        backend
+            .import_from_json(&nested, ImportMode::Overwrite)
+            .unwrap();
+        let reread = DatabaseBackend::get_stats_for_day(&backend, "2026-12-01").unwrap();
+        assert_eq!(reread.get("a"), Some(&10));
+        assert_eq!(reread.get("b"), Some(&5));
+    }
+
+    #[test]
+    #[ignore = "needs a live MongoDB server (set MONGO_TEST_URI)"]
+    fn secure_multi_device_by_day_sums_and_export_has_no_duplicate_dates() {
+        let Some(_uri) = live_uri() else {
+            eprintln!("MONGO_TEST_URI not set; skipping");
+            return;
+        };
+        let db_name = format!("keymouse_it_secure_{}", std::process::id());
+        let backend_a = MongoBackend::new(&cfg(&db_name, Some("dev-a"), Some("test-passphrase")));
+        // Secure mode silently falls back to plaintext when the platform
+        // crypto is unavailable; multi-device per-date documents then do not
+        // exist, so there is nothing to validate here. Skip loudly instead
+        // of asserting plaintext semantics under a secure-mode name.
+        if backend_a.sync.is_none() {
+            eprintln!(
+                "E2E crypto unavailable on this machine (CNG PBKDF2 failure?); secure multi-device test skipped"
+            );
+            return;
+        }
+        // A second device writes to the SAME collection: secure mode stores
+        // one document per (device, date).
+        let backend_b = MongoBackend::new(&cfg(&db_name, Some("dev-b"), Some("test-passphrase")));
+
+        backend_a
+            .upsert_day_stats("2026-12-03", &HashMap::from([("a".to_string(), 7)]))
+            .unwrap();
+        backend_b
+            .upsert_day_stats(
+                "2026-12-03",
+                &HashMap::from([("a".to_string(), 5), ("c".to_string(), 2)]),
+            )
+            .unwrap();
+
+        // By-day must sum every device's snapshot for the day.
+        let by_day = DatabaseBackend::get_stats_by_day(&backend_a, "2026-12-03", "2026-12-03").unwrap();
+        assert_eq!(by_day.get("2026-12-03").and_then(|m| m.get("a")), Some(&12));
+        assert_eq!(by_day.get("2026-12-03").and_then(|m| m.get("c")), Some(&2));
+
+        // Nested export: one merged object per date, never duplicate keys.
+        let progress = ExportProgress::with_sink(None);
+        let nested = backend_a.export_to_json("nested", None, None, &progress).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&nested).unwrap();
+        let records = value["records"].as_object().unwrap();
+        assert_eq!(
+            records.get("2026-12-03").and_then(|d| d["a"].as_u64()),
+            Some(12),
+            "devices must be summed before export"
+        );
+        assert_eq!(records.len(), 1, "one key per date, not one per device");
+        assert_eq!(
+            records.get("2026-12-03").and_then(|d| d["c"].as_u64()),
+            Some(2)
+        );
+
+        // Flat export: no repeated (date, key) pairs across devices.
+        let flat = backend_a.export_to_json("flat", None, None, &ExportProgress::with_sink(None)).unwrap();
+        let flat_value: serde_json::Value = serde_json::from_str(&flat).unwrap();
+        let entries = flat_value["records"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "a:12 + c:2, one entry each");
+        let mut pairs: Vec<(String, String)> = entries
+            .iter()
+            .map(|e| {
+                (
+                    e["date"].as_str().unwrap().to_string(),
+                    e["key"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        pairs.sort();
+        assert_eq!(pairs.len(), {
+            let mut s: Vec<(String, String)> = pairs.clone();
+            s.dedup();
+            s.len()
+        });
+
+        // A fresh device importing the merged export sees the full day.
+        let mut backend_c = MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")));
+        backend_c.import_from_json(&nested, ImportMode::Overwrite).unwrap();
+        let reread = DatabaseBackend::get_stats_for_day(&backend_c, "2026-12-03").unwrap();
+        assert_eq!(reread.get("a"), Some(&12));
+        assert_eq!(reread.get("c"), Some(&2));
     }
 }
