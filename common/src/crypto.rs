@@ -128,8 +128,18 @@ mod imp {
 
     fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; KEY_LEN], String> {
         unsafe {
+            // BCryptDeriveKeyPBKDF2's hPrf must be an HMAC-mode hash
+            // provider (opened with BCRYPT_ALG_HANDLE_HMAC_FLAG), not the
+            // PBKDF2 algorithm provider: the latter opens fine but the
+            // derive call rejects it with STATUS_INVALID_HANDLE.
             let mut h: BCRYPT_ALG_HANDLE = null_mut();
-            if BCryptOpenAlgorithmProvider(&mut h, BCRYPT_PBKDF2_ALGORITHM, null_mut(), 0) != 0 {
+            if BCryptOpenAlgorithmProvider(
+                &mut h,
+                BCRYPT_SHA256_ALGORITHM,
+                null_mut(),
+                BCRYPT_ALG_HANDLE_HMAC_FLAG,
+            ) != 0
+            {
                 return Err("open PBKDF2 provider failed".into());
             }
             let mut key = [0u8; KEY_LEN];
