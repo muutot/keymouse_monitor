@@ -70,11 +70,4 @@ export function useKeyFeedback(
       motion.removeEventListener("change", sync);
     };
   }, [root, enabled]);
-  return (key: string) => {
-    if (
-      !document.hidden &&
-      !matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      animator.current?.play(key);
-  };
 }

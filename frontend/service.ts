@@ -41,7 +41,6 @@ function demoForeground(
   const shiftDate = (d: string, days: number) =>
     dateKey(new Date(dayMs(d) + days * 86400000));
   const weekdayOf = (d: string) => new Date(d + "T12:00:00").getDay();
-  const rand = fgSeedRandom("fg-" + start + "-" + end);
   const PROFILE = [
     { app: "Code.exe", category: "code", weight: 0.34 },
     { app: "chrome.exe", category: "browse", weight: 0.26 },
@@ -97,7 +96,6 @@ function demoForeground(
       })),
     });
   }
-  void rand;
   const total = [...perApp.values()].reduce((s, v) => s + v, 0);
   const categories = new Map<string, number>();
   for (const day of byDate) {

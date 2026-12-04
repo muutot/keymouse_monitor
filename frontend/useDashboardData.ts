@@ -37,7 +37,11 @@ export function useDashboardData(
   useEffect(() => {
     let cancelled = false,
       running = false;
-    setLoading(true);
+    // Loading belongs to the first load only: refreshing an already
+    // loaded report must not flip the flag, or the refresh icon spins on
+    // every revision-driven refresh. Read from this render's `report`
+    // without subscribing to it (a report change must not re-run this).
+    if (!report) setLoading(true);
     setError("");
     async function load() {
       // Demo data is generated locally and instant; skipping it while the
