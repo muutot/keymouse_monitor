@@ -267,33 +267,45 @@ export async function getAppIcons(apps: string[]): Promise<Record<string, string
  * without a restart. Shared by the report and foreground effects — both feed
  * the same one cache.
  */
-// Dedupe StrictMode's double-invocation of state updaters: without this, each
-// updater replay would fire another IPC request for the same unresolved apps.
+// Dedupe StrictMode's double-invocation of effects and share one cache across
+// every caller (report + foreground effects feed the same icon state).
 const iconRequestsInFlight = new Set<string>();
+// Mirror of the React icon state so `missing` can be computed OUTSIDE a state
+// updater: side effects inside updaters are unsafe under Concurrent React
+// (a discarded updater would still fire its IPC request).
+const iconCache: Record<string, string> = {};
 
 export function ingestAppIcons(
   setIcons: (updater: (prev: Record<string, string>) => Record<string, string>) => void,
   names: string[],
   isCancelled: () => boolean,
 ) {
+  // Falsy (`""` placeholder or absent) = still needs resolving; a real data
+  // URL is truthy and is never re-requested.
+  const missing = names.filter(
+    (app) => !iconCache[app] && !iconRequestsInFlight.has(app),
+  );
+  if (missing.length === 0) return;
+  for (const app of missing) {
+    iconRequestsInFlight.add(app);
+    iconCache[app] = "";
+  }
+  // Pure updater: marks placeholders only, no side effects.
   setIcons((prev) => {
-    // Falsy (`""` placeholder or absent) = still needs resolving; a real
-    // data URL is truthy and is never re-requested.
-    const missing = names.filter((app) => !prev[app] && !iconRequestsInFlight.has(app));
-    if (missing.length === 0) return prev;
-    for (const app of missing) iconRequestsInFlight.add(app);
-    // One batched IPC for all newly unresolved apps; StrictMode replays of
-    // this updater see the in-flight markers and fire no extra request.
-    getAppIcons(missing)
-      .then((icons) => {
-        if (!isCancelled() && Object.keys(icons).length > 0)
-          setIcons((cur) => ({ ...cur, ...icons }));
-      })
-      .finally(() => {
-        for (const app of missing) iconRequestsInFlight.delete(app);
-      });
-    return { ...prev, ...Object.fromEntries(missing.map((m) => [m, ""])) };
+    const next = { ...prev };
+    for (const app of missing) if (!next[app]) next[app] = "";
+    return next;
   });
+  // One batched IPC for all newly unresolved apps.
+  getAppIcons(missing)
+    .then((icons) => {
+      Object.assign(iconCache, icons);
+      if (!isCancelled() && Object.keys(icons).length > 0)
+        setIcons((cur) => ({ ...cur, ...icons }));
+    })
+    .finally(() => {
+      for (const app of missing) iconRequestsInFlight.delete(app);
+    });
 }
 export async function pause(value: boolean, demo: boolean) {
   if (demo) {

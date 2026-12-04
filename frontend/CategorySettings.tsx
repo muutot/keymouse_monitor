@@ -93,18 +93,24 @@ export default function CategorySettings({
     }
   };
 
+  const [creating, setCreating] = useState(false);
   const create = () => {
     const trimmed = name.trim();
-    if (!trimmed) return;
-    const id =
-      trimmed
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "") || "cat";
+    if (!trimmed || creating) return;
+    // Non-latin names (e.g. Chinese) slug to nothing; a plain "cat" fallback
+    // would make the second such category fail the id unique constraint.
+    // Fall back to a stable short hash of the name instead.
+    const slug =
+      trimmed.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    let hash = 0;
+    for (const ch of trimmed) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+    const base = slug || `cat-${hash.toString(36)}`;
+    const id = catById.has(base) ? `${base}-2` : base;
+    setCreating(true);
     void apply(async () => {
       await service.createCategory({ id, name: trimmed, color });
       setName("");
-    });
+    }).finally(() => setCreating(false));
   };
 
   const startRename = (cat: CategoryDef) => {
@@ -172,7 +178,7 @@ export default function CategorySettings({
         </div>
         <button
           className="secondary-button"
-          disabled={!name.trim()}
+          disabled={!name.trim() || creating}
           onClick={create}
         >
           <Plus size={14} /> 新建

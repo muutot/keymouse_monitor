@@ -57,13 +57,19 @@ describe("ingestAppIcons 缓存重试", () => {
 
   it("只请求缺失项，已有真图标的应用被跳过", async () => {
     const h = harness();
-    h.setIcons(() => ({ "Code.exe": "data:image/png;base64,REAL" }));
-    inv.mockResolvedValueOnce({ "Qoder.exe": "data:image/png;base64,Q" });
-    ingestAppIcons(h.setIcons, ["Code.exe", "Qoder.exe"], () => false);
+    // Seed through the real flow with names this test owns (the module-level
+    // icon cache persists across tests in this file): VSCode resolves on the
+    // first report, so the second report must only request Zed.exe.
+    inv.mockResolvedValueOnce({ "VSCode.exe": "data:image/png;base64,REAL" });
+    ingestAppIcons(h.setIcons, ["VSCode.exe"], () => false);
     await tick();
-    expect(inv).toHaveBeenCalledTimes(1);
-    expect(inv.mock.calls[0][1]).toEqual({ apps: ["Qoder.exe"] });
-    expect(h.state["Code.exe"]).toBe("data:image/png;base64,REAL");
-    expect(h.state["Qoder.exe"]).toBe("data:image/png;base64,Q");
+    inv.mockResolvedValueOnce({ "Zed.exe": "data:image/png;base64,Z" });
+    ingestAppIcons(h.setIcons, ["VSCode.exe", "Zed.exe"], () => false);
+    await tick();
+    expect(inv).toHaveBeenLastCalledWith("get_app_icons", {
+      apps: ["Zed.exe"],
+    });
+    expect(h.state["VSCode.exe"]).toBe("data:image/png;base64,REAL");
+    expect(h.state["Zed.exe"]).toBe("data:image/png;base64,Z");
   });
 });
