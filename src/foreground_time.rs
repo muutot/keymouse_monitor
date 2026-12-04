@@ -475,21 +475,29 @@ impl UsageStore {
         // same behaviour as the other category views.
         let category = self.category_of(app);
         let category = category.as_str();
-        let conn = self.conn.lock();
-        conn.execute(
+        let mut conn = self.conn.lock();
+        // Both buckets describe the same sealed segment: wrap them in one
+        // transaction so a failure on the hourly write cannot leave the daily
+        // row committed alone (daily/hourly divergence would corrupt the
+        // 24h chart against the daily report).
+        let tx = conn
+            .transaction()
+            .map_err(|e| e.to_string())?;
+        tx.execute(
             "INSERT INTO daily_usage(local_date, process_name, seconds, category)
              VALUES(?1,?2,?3,?4)
              ON CONFLICT(local_date, process_name) DO UPDATE SET
                seconds = seconds + excluded.seconds",
             params![date, app, secs, category],
         ).map_err(|e| e.to_string())?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
              VALUES(?1,?2,?3,?4)
              ON CONFLICT(local_date, local_hour, process_name) DO UPDATE SET
                seconds = seconds + excluded.seconds",
             params![date, hour as i64, app, secs],
         ).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -794,7 +802,9 @@ impl Sampler {
             .unwrap_or(false);
         if slept {
             let seal_at = prev_tick.unwrap_or(now);
-            self.seal_and_reopen(seal_at, now, idle_secs, None, &mut open)?;
+            // Reopen the now-focused app immediately: waiting for the next
+            // 5s tick would silently drop up to POLL_SECS of its usage.
+            self.seal_and_reopen(seal_at, now, idle_secs, new_app.as_deref(), &mut open)?;
             *prev_tick = Some(now);
             return Ok(());
         }
@@ -823,6 +833,9 @@ impl Sampler {
 
         let snapshot = open.clone();
         let has_open = !snapshot.app.is_empty();
+        // Filter placeholders once, up front, so the sleep path below can
+        // reopen the now-focused app immediately too.
+        let app = app.and_then(Self::usable);
 
         // Sleep/suspend: seal at the PREVIOUS tick, not the post-wake clock.
         let slept = prev_tick
@@ -830,14 +843,12 @@ impl Sampler {
             .unwrap_or(false);
         if slept {
             let seal_at = prev_tick.unwrap_or(snapshot.started);
-            self.seal_and_reopen(seal_at, now, idle_secs, None, &mut open)?;
+            self.seal_and_reopen(seal_at, now, idle_secs, app, &mut open)?;
             *prev_tick = Some(now);
             return Ok(());
         }
         *prev_tick = Some(now);
 
-        // Filter placeholders at the boundary; on_focus_change does the same.
-        let app = app.and_then(Self::usable);
         match decide(if has_open { Some(&snapshot) } else { None }, app, now, idle_secs) {
             Decision::Continue => {
                 if idle_secs < IDLE_AFTER_SECS {
