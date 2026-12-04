@@ -70,17 +70,29 @@ pub fn redact_credentials(uri: &str) -> String {
 }
 
 fn url_encode(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            ':' => "%3A".to_string(),
-            '/' => "%2F".to_string(),
-            '@' => "%40".to_string(),
-            '#' => "%23".to_string(),
-            '?' => "%3F".to_string(),
-            '&' => "%26".to_string(),
-            '=' => "%3D".to_string(),
-            ' ' => "%20".to_string(),
-            _ => c.to_string(),
-        })
-        .collect()
+    // Percent-encode everything the MongoDB URI grammar treats specially,
+    // plus any non-ASCII byte: credentials with %, +, ; or CJK characters
+    // would otherwise拼出 a malformed URI that fails auth or dials the
+    // wrong host.
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b':' => out.push_str("%3A"),
+                b'/' => out.push_str("%2F"),
+                b'@' => out.push_str("%40"),
+                b'#' => out.push_str("%23"),
+                b'?' => out.push_str("%3F"),
+                b'&' => out.push_str("%26"),
+                b'=' => out.push_str("%3D"),
+                b' ' => out.push_str("%20"),
+                b'+' => out.push_str("%2B"),
+                b';' => out.push_str("%3B"),
+                b'%' => out.push_str("%25"),
+                _ if (b as char).is_ascii_graphic() => out.push(b as char),
+                _ => {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+        }
+    }
+    out
 }

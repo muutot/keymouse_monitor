@@ -281,7 +281,11 @@ impl CategoryStore {
     }
 
     pub fn assign_app(&self, app: &str, category_id: &str) -> Result<(), String> {
-        let app = app.trim();
+        // Normalize to lowercase so the DB row and the in-memory index
+        // (keyed by lowercase) never diverge: assigning "Code.exe" and
+        // "code.exe" must be one row, and unassigning either variant must
+        // not delete the other's mapping.
+        let app = app.trim().to_ascii_lowercase();
         if app.is_empty() || app.len() > 160 {
             return Err("进程名不能为空或过长".into());
         }
