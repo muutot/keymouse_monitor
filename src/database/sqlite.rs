@@ -90,6 +90,11 @@ impl SqliteBackend {
             .expect("Failed to set WAL mode");
         conn.execute_batch("PRAGMA synchronous=NORMAL")
             .expect("Failed to set synchronous mode");
+        // Match ActivityStore: category CRUD can land while a 30s rollover
+        // flush holds the write lock; without this the app would hit an
+        // immediate SQLITE_BUSY instead of waiting.
+        conn.execute_batch("PRAGMA busy_timeout=5000")
+            .expect("Failed to set busy timeout");
         let table_name = cfg.table.clone();
         let backend = Self {
             conn,

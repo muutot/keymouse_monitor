@@ -315,6 +315,24 @@ impl MongoBackend {
             return;
         };
         let col = self.secure_collection();
+        // A marker in a sibling meta collection skips the full-collection
+        // scan on every steady-state boot; the scan itself is O(collection)
+        // network traffic that buys nothing once every doc is v2+revision.
+        // The marker is only set when a scan ran to completion, so an
+        // interrupted migration (cursor error) is retried next boot.
+        let meta = self
+            .client
+            .database(&self.db_name)
+            .collection::<mongodb::bson::Document>(&format!("{}_meta", self.collection_name));
+        let already_done: bool = self.rt.block_on(async {
+            meta.find_one(doc! { "_id": "secure_v2_migrated" })
+                .await
+                .map(|o| o.is_some())
+                .unwrap_or(false)
+        });
+        if already_done {
+            return;
+        }
         self.rt.block_on(async {
             // Find docs that are either legacy (no `revision` field) or whose
             // blob does not start with the v2 version byte.
@@ -327,10 +345,14 @@ impl MongoBackend {
             };
             let mut migrated = 0usize;
             use futures::TryStreamExt;
+            let mut completed = false;
             loop {
                 let doc = match cursor.try_next().await {
                     Ok(Some(doc)) => doc,
-                    Ok(None) => break,
+                    Ok(None) => {
+                    completed = true;
+                    break;
+                }
                     Err(e) => {
                         // Migration is best-effort; stop loudly rather than
                         // silently treating a network error as EOF.
@@ -377,6 +399,12 @@ impl MongoBackend {
             }
             if migrated > 0 {
                 tinfo!("mongodb", "Migrated {} legacy secure records to v2.", migrated);
+            }
+            if completed {
+                // Record completion so steady-state boots skip the scan.
+                let _ = meta
+                    .insert_one(doc! { "_id": "secure_v2_migrated" })
+                    .await;
             }
         });
     }
@@ -1498,18 +1526,17 @@ impl<'a> SecureOps<'a> {
         if let (Some(s), Some(e)) = (start_date, end_date) {
             filter = doc! { "date": { "$gte": s, "$lte": e } };
         }
-        let docs: Vec<SecureStat> = self.rt.block_on(async {
-            col.find(filter)
+        // Count first so progress has a total, then stream the cursor
+        // straight into the per-date merge: materializing every encrypted
+        // document (Vec<SecureStat>) would hold the whole collection twice.
+        let total: u64 = self.rt.block_on(async {
+            col.count_documents(filter.clone())
                 .await
-                .map_err(|e| format!("query secure export: {e}"))?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(|e| format!("collect secure export: {e}"))
+                .map_err(|e| format!("count secure export: {e}"))
         })?;
-
-        progress.set_total(docs.len() as u64);
+        progress.set_total(total);
         let exported_at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        let mut out = String::with_capacity(docs.len().saturating_mul(200));
+        let mut out = String::with_capacity(total.saturating_mul(200) as usize);
         out.push('{');
         write_json_str(&mut out, "backend");
         out.push_str(":\"mongodb-secure\",");
@@ -1524,14 +1551,27 @@ impl<'a> SecureOps<'a> {
         // multiple devices (parsers keep the last, silently dropping the
         // others), and flat records would repeat the same (date, key).
         let mut by_date: BTreeMap<String, HashMap<String, u64>> = BTreeMap::new();
-        for (i, d) in docs.iter().enumerate() {
-            let map = self.decrypt_blob(&d.blob)?;
-            progress.update_current(i as u64 + 1);
-            let entry = by_date.entry(d.date.clone()).or_default();
-            for (k, v) in map {
-                *entry.entry(k).or_insert(0) += v;
+        let mut current = 0u64;
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(filter)
+                .await
+                .map_err(|e| format!("query secure export: {e}"))?;
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor secure export: {e}"))?
+            {
+                let map = self.decrypt_blob(&d.blob)?;
+                current += 1;
+                progress.update_current(current);
+                let entry = by_date.entry(d.date.clone()).or_default();
+                for (k, v) in map {
+                    *entry.entry(k).or_insert(0) += v;
+                }
             }
-        }
+            Ok::<(), String>(())
+        })?;
 
         if format == "flat" {
             out.push('[');
