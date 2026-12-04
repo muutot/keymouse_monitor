@@ -163,14 +163,16 @@ pub trait DatabaseBackend: Send {
     }
     /// Per-day total counts for a date range, sorted ascending by date.
     /// Used by the frontend trend chart. Returns `(date, total)`.
+    ///
+    /// No default: a backend that silently returns an empty series would
+    /// render a blank trend chart instead of failing loudly. Every backend
+    /// must implement this.
     fn get_daily_totals(
         &self,
-        start_date: &str,
-        end_date: &str,
+        _start_date: &str,
+        _end_date: &str,
     ) -> Result<Vec<(String, u64)>, String> {
-        let _ = start_date;
-        let _ = end_date;
-        Ok(Vec::new())
+        panic!("DatabaseBackend::get_daily_totals not implemented for this backend");
     }
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String>;
     fn merge_incremental_stats(
@@ -187,8 +189,11 @@ pub trait DatabaseBackend: Send {
         peak_cps: u64,
     ) -> Result<(), String>;
     /// Load the daily peak (kps, cps) for a date, if recorded.
+    ///
+    /// No default: silently returning `None` would hide a missing
+    /// implementation behind "no peaks recorded". Every backend must implement.
     fn get_daily_summary(&self, _date_str: &str) -> Result<Option<(u64, u64)>, String> {
-        Ok(None)
+        panic!("DatabaseBackend::get_daily_summary not implemented for this backend");
     }
     /// Per-day peak KPS/CPS for a date range, sorted ascending by date.
     /// Used by the stats page. Returns `(date, peak_kps, peak_cps)`.
@@ -197,16 +202,19 @@ pub trait DatabaseBackend: Send {
         _start_date: &str,
         _end_date: &str,
     ) -> Result<Vec<(String, u64, u64)>, String> {
-        Ok(Vec::new())
+        panic!("DatabaseBackend::get_daily_summary_range not implemented for this backend");
     }
     /// Persist the per-app (keys, clicks) cumulative for a date. The map is
     /// the full-day value (not a delta), so backends replace rather than add.
+    ///
+    /// No default: silently succeeding would drop every app attribution on
+    /// backends that skip this. Every backend must implement.
     fn upsert_daily_app_stats(
         &self,
         _date_str: &str,
         _app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
-        Ok(())
+        panic!("DatabaseBackend::upsert_daily_app_stats not implemented for this backend");
     }
     /// Aggregate per-app (keys, clicks) across a date range, summed per app.
     /// Used by the stats page "top apps" ranking.
@@ -215,7 +223,7 @@ pub trait DatabaseBackend: Send {
         _start_date: &str,
         _end_date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
-        Ok(HashMap::new())
+        panic!("DatabaseBackend::get_daily_app_stats_range not implemented for this backend");
     }
     /// Per-day per-app stats in one call (see `get_stats_by_day`).
     fn get_daily_app_stats_by_day(
@@ -246,12 +254,15 @@ pub trait DatabaseBackend: Send {
     fn try_ping(&self) -> Result<(), String>;
     fn backend_type(&self) -> BackendType;
     /// Get distinct dates that have data (used for fallback/backup sync).
+    ///
+    /// No default: an empty date list would make backup sync a silent
+    /// no-op. Every backend must implement.
     fn get_dates(&self) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
+        panic!("DatabaseBackend::get_dates not implemented for this backend");
     }
     /// Delete all data (used after syncing fallback to primary).
     fn clear_all(&self) -> Result<(), String> {
-        Ok(())
+        panic!("DatabaseBackend::clear_all not implemented for this backend");
     }
 }
 

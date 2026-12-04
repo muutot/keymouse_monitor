@@ -1786,14 +1786,6 @@ body::after { opacity: var(--glass-noise); }
 .app-rank-share { gap: 4px; }
 .app-rank-index { width: 20px; height: 20px; font-size: var(--font-caption); }
 
-/* Card grain follows the same strength as the global frost layer. */
-:root[data-theme="dark"] .app-shell {
-  background:
-    radial-gradient(circle at 82% 16%, rgba(126,168,190,.13), transparent 28%),
-    radial-gradient(circle at 18% 72%, rgba(128,172,154,.09), transparent 30%),
-    radial-gradient(circle at 92% 88%, rgba(169,147,191,.07), transparent 28%),
-    linear-gradient(135deg, #111315 0%, #17191c 48%, #1a1c1f 72%, #141619 100%);
-}
 .metric,
 .panel {
   background-image:
@@ -1877,13 +1869,6 @@ body::after { opacity: var(--glass-noise); }
 }
 
 /* Ambient color depth behind the frosted surfaces. */
-:root[data-theme="dark"] .app-shell {
-  background:
-    radial-gradient(ellipse at 84% -6%, rgba(126,176,204,.22), transparent 35%),
-    radial-gradient(ellipse at 7% 20%, rgba(105,144,162,.12), transparent 29%),
-    radial-gradient(ellipse at 76% 88%, rgba(128,178,155,.10), transparent 32%),
-    linear-gradient(145deg, #101216 0%, #171a1e 48%, #1a1d21 70%, #111417 100%);
-}
 :root[data-theme="dark"] .scene-grid { opacity: .28; }
 :root[data-theme="dark"] .scene-orb-a {
   opacity: .58;
