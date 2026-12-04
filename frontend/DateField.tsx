@@ -26,6 +26,11 @@ export function DateField({
 }) {
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState(value);
+  // `picked` must follow external value changes (e.g. the parent resetting
+  // the range on open); reading it only at mount left stale dates behind.
+  useEffect(() => {
+    setPicked(value);
+  }, [value]);
   const [view, setView] = useState(() => {
     const [y, m] = value.split("-").map(Number);
     return { y: y || new Date().getFullYear(), m: m || new Date().getMonth() + 1 };
