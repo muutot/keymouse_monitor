@@ -3483,6 +3483,8 @@ main { position: relative; }
 /* Unified dialogs: compact heading, aligned close control and clearer forms. */
 .dialog {
   width: min(470px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  overflow: visible;
   padding: 22px;
   border-radius: var(--radius-lg);
   background:
@@ -4235,7 +4237,12 @@ textarea { font-size: inherit; }
   transition: border-color .15s ease, background .15s ease;
 }
 .fg-datefield-trigger:hover { border-color: var(--primary-bg); }
-.fg-datepicker { position: fixed; z-index: 1000; width: 252px; padding: 10px; display: grid; gap: 8px; }
+.fg-datepicker {
+  position: absolute; z-index: 2147483647; width: 252px; padding: 10px;
+  display: grid; gap: 8px;
+  border: 1px solid var(--glass-edge); border-radius: var(--radius-md);
+  background: var(--tooltip); box-shadow: var(--shadow);
+}
 .fg-datepicker-head { display: flex; align-items: center; justify-content: space-between; color: var(--text); font-size: var(--font-caption); }
 .fg-datepicker-head button {
   display: grid; place-items: center; width: 24px; height: 24px;
@@ -4248,11 +4255,12 @@ textarea { font-size: inherit; }
 .fg-datepicker-week i { font-style: normal; }
 .fg-datepicker-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
 .fg-datepicker-grid button {
-  min-height: 28px; border-radius: var(--radius-sm);
+  display: grid; place-items: center; width: 100%; min-height: 28px;
+  padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm);
   color: var(--text); font-size: var(--font-caption); font-variant-numeric: tabular-nums;
-  transition: background .15s ease;
+  transition: border-color .15s ease, background .15s ease;
 }
 .fg-datepicker-grid button:hover { background: rgba(255, 255, 255, .08); }
 :root[data-theme="light"] .fg-datepicker-grid button:hover { background: rgba(39, 43, 48, .07); }
-.fg-datepicker-grid button.selected { color: var(--primary-text); background: var(--primary-bg); }
+.fg-datepicker-grid button.selected { color: var(--accent-blue); border-color: var(--accent-blue); background: transparent; }
 .fg-datepicker-grid button.disabled { color: var(--faint); opacity: .45; cursor: not-allowed; }

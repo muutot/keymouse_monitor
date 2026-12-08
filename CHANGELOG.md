@@ -1,3 +1,7 @@
+## [3.3.1]
+
+- Fixed the custom statistics date picker: its calendar now renders inside the modal dialog's top layer, anchors to the trigger with measured popup height, flips upward when needed, and uses a centered date cell with a themed outline for the selected day.
+
 ## [3.3.0]
 
 - **E2E encryption actually works now**: `derive_key` opened the PBKDF2 algorithm provider, but `BCryptDeriveKeyPBKDF2` requires an HMAC-mode hash provider as its PRF -- the PBKDF2 provider opens fine yet the derive call rejects it with STATUS_INVALID_HANDLE, so every machine silently fell back to plaintext backups. Derivation now opens SHA256 with the HMAC flag; users who set a sync passphrase get real AES-256-GCM backups.

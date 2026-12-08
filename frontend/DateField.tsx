@@ -39,22 +39,24 @@ export function DateField({
   const popRef = useRef<HTMLDivElement>(null);
   const trigRef = useRef<HTMLButtonElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null);
-  // A native <dialog> opened with showModal() lives in the browser's top
-  // layer, which sits above every normal document node regardless of
-  // z-index. Portal the calendar into that same dialog so it paints above
-  // the dialog content instead of being dimmed behind the modal backdrop.
-  // Resolve the target in an effect (not during render) so the trigger ref
-  // is guaranteed to be mounted.
+  // A modal <dialog> lives in the browser's top layer, above any body-level
+  // portal. Keep the calendar inside that dialog but position it absolutely
+  // relative to the dialog: the dialog's backdrop-filter turns fixed
+  // coordinates into dialog-relative ones, which pushed the grid offscreen.
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
 
   const place = () => {
     const box = trigRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const gridH = 300;
-    const up = box.bottom + 8 + gridH > window.innerHeight;
+    const host = trigRef.current?.closest("dialog")?.getBoundingClientRect();
+    const pop = popRef.current?.getBoundingClientRect();
+    if (!box || !host) return;
+    // Use the rendered popup height (months differ by one row); the old fixed
+    // 300px estimate lifted the calendar away from its trigger.
+    const gridH = pop?.height ?? 280;
+    const up = box.bottom - host.top + 8 + gridH > host.height;
     setPos({
-      left: Math.min(Math.max(box.left, 8), window.innerWidth - 268),
-      top: up ? box.top - gridH - 8 : box.bottom + 8,
+      left: Math.min(Math.max(box.left - host.left, 8), Math.max(8, host.width - 268)),
+      top: up ? box.top - host.top - gridH - 8 : box.bottom - host.top + 8,
       up,
     });
   };
