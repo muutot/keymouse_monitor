@@ -89,7 +89,10 @@ describe("待办字段校验（与 Rust 侧同规则）", () => {
 });
 
 describe("到期状态", () => {
-  const now = new Date("2026-12-09T12:00:00+08:00");
+  // Local calendar fields keep these assertions timezone-independent: CI runs
+  // in UTC while local development runs in UTC+8, and due dates/timestamps are
+  // deliberately interpreted in the machine's local zone.
+  const now = new Date(2026, 11, 9, 12, 0);
 
   it("无截止日期不算到期", () => {
     expect(dueState(item({ id: "a" }), now)).toBe("none");
@@ -285,15 +288,23 @@ describe("日历分桶", () => {
 });
 
 describe("时间戳渲染", () => {
-  const now = new Date("2026-12-09T20:00:00+08:00");
+  const now = new Date(2026, 11, 9, 20, 0);
 
   it("今天只显示时刻", () => {
-    expect(formatTodoTime("2026-12-09T09:05:00+08:00", now)).toBe("今天 09:05");
+    // Build both stamps from local calendar fields so the "same day" case
+    // holds in any runner timezone (CI uses UTC, local dev uses UTC+8).
+    const today = new Date(2026, 11, 9, 9, 5);
+    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}T09:05:00`;
+    expect(formatTodoTime(iso, new Date(2026, 11, 9, 20, 0))).toBe("今天 09:05");
   });
 
   it("跨年保留年份，空值与坏值为空串", () => {
+    // The stamp is rendered in the machine's local zone, so derive the
+    // expectation from the same Date rather than hard-coding UTC+8 (CI runs UTC).
+    const old = new Date("2025-01-02T07:08:00+08:00");
+    const clock = `${String(old.getHours()).padStart(2, "0")}:${String(old.getMinutes()).padStart(2, "0")}`;
     expect(formatTodoTime("2025-01-02T07:08:00+08:00", now)).toBe(
-      "2025-01-02 07:08",
+      `${old.getFullYear()}-${String(old.getMonth() + 1).padStart(2, "0")}-${String(old.getDate()).padStart(2, "0")} ${clock}`,
     );
     expect(formatTodoTime(null, now)).toBe("");
     expect(formatTodoTime("not-a-date", now)).toBe("");
