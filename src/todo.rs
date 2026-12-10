@@ -1,0 +1,1328 @@
+//! Local to-do list stored as one JSON file next to the other data files.
+//!
+//! The whole list is kept in memory behind a mutex: the top level is capped at
+//! `MAX_ITEMS`, so every mutation re-sorts and rewrites the full file atomically
+//! instead of patching it in place. Sorting happens before the write so the
+//! on-disk order is exactly what `list` returns — an optional client-side sort
+//! reorders only an in-memory copy, never the stored file.
+//!
+//! Parents and children share one flat table (`parent_id` links them, one level
+//! only). Completion cascades: finishing a parent finishes its children, and
+//! finishing the last child finishes the parent.
+
+use std::cmp::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+
+use chrono::{Datelike, Local, NaiveDate};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+/// Hard cap on top-level items; keeps the JSON rewrite cost bounded.
+pub const MAX_ITEMS: usize = 500;
+/// `char`-based (not byte) caps so CJK text counts the way the user sees it.
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_NOTES_CHARS: usize = 2000;
+pub const MAX_TAG_CHARS: usize = 24;
+pub const MAX_TAGS: usize = 8;
+pub const MAX_CHILDREN: usize = 100;
+pub const MAX_PROGRESS_ENTRIES: usize = 200;
+pub const MAX_PROGRESS_CHARS: usize = 500;
+
+const ERR_EMPTY_TITLE: &str = "待办内容不能为空";
+const ERR_TITLE_TOO_LONG: &str = "待办内容最多 200 个字符";
+const ERR_FULL: &str = "待办数量已达上限 500 条";
+const ERR_MISSING_ID: &str = "待办不存在";
+const ERR_NOTES_TOO_LONG: &str = "备注最多 2000 个字符";
+const ERR_BAD_DATE: &str = "截止日期格式应为 YYYY-MM-DD";
+const ERR_BAD_TIME: &str = "截止时间格式应为 HH:MM 或 HH:MM:SS";
+const ERR_TIME_NEEDS_DATE: &str = "截止时间必须配合截止日期";
+const ERR_BAD_PRIORITY: &str = "优先级必须是 0 到 3";
+const ERR_TOO_MANY_TAGS: &str = "标签最多 8 个";
+const ERR_TAG_TOO_LONG: &str = "单个标签最多 24 个字符";
+const ERR_MISSING_PARENT: &str = "父待办不存在";
+const ERR_TOO_DEEP: &str = "只支持一层子项";
+const ERR_TOO_MANY_CHILDREN: &str = "同一父待办下最多 100 个子项";
+const ERR_EMPTY_PROGRESS: &str = "进展内容不能为空";
+const ERR_PROGRESS_TOO_LONG: &str = "进展内容最多 500 个字符";
+const ERR_TOO_MANY_PROGRESS: &str = "进展记录最多 200 条";
+const ERR_MISSING_PROGRESS: &str = "进展记录不存在";
+
+/// One appended progress note. `at` is an RFC 3339 local timestamp.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressEntry {
+    pub at: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub notes: String,
+    pub done: bool,
+    pub created_at: String,
+    #[serde(default)]
+    pub done_at: Option<String>,
+    #[serde(default)]
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub due_time: Option<String>,
+    /// Simple recurrence: "daily" | "weekly" | "monthly" | none.
+    #[serde(default)]
+    pub repeat_rule: Option<String>,
+    /// Planned duration in minutes. None means a single point in time.
+    #[serde(default)]
+    pub duration_minutes: Option<u32>,
+    /// Per-task early reminder. None uses the global setting; 0 = at due only.
+    #[serde(default)]
+    pub reminder_lead_seconds: Option<u32>,
+    /// 0 = none, 1 = low, 2 = medium, 3 = high.
+    #[serde(default)]
+    pub priority: u8,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub progress: Vec<ProgressEntry>,
+}
+
+impl TodoItem {
+    fn is_child(&self) -> bool {
+        self.parent_id.is_some()
+    }
+}
+
+/// Fields accepted when creating an item. Every field but `title` may be absent.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TodoInput {
+    pub title: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub due_time: Option<String>,
+    #[serde(default)]
+    pub repeat_rule: Option<String>,
+    #[serde(default)]
+    pub duration_minutes: Option<u32>,
+    #[serde(default)]
+    pub reminder_lead_seconds: Option<u32>,
+    #[serde(default = "default_priority")]
+    pub priority: u8,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+}
+
+fn default_priority() -> u8 {
+    0
+}
+
+/// Sparse update. A field that is absent is left alone; a field that is present
+/// as `null` is cleared. `double_option` is what distinguishes the two on the
+/// wire, since plain `Option<T>` collapses them into one case.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TodoPatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Cleared with an explicit `null`, which a plain `Option` cannot express:
+    /// absent (unchanged) and null (clear) would both deserialize to `None`.
+    #[serde(default, deserialize_with = "double_option")]
+    pub due_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub due_time: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_rule: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub duration_minutes: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub reminder_lead_seconds: Option<Option<u32>>,
+    #[serde(default)]
+    pub priority: Option<u8>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
+fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(de).map(Some)
+}
+
+/// The answer to a completion toggle: the target itself plus every other item
+/// the cascade changed.
+#[derive(Clone, Debug, Serialize)]
+pub struct TodoDoneResult {
+    pub item: TodoItem,
+    pub cascaded: Vec<TodoItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TodoFile {
+    version: u32,
+    #[serde(default)]
+    items: Vec<TodoItem>,
+}
+
+/// Persisted to-do list. Cheap to share: all state sits behind one mutex.
+pub struct TodoStore {
+    file: PathBuf,
+    items: Mutex<Vec<TodoItem>>,
+    /// Bumped per `create` so two items made in the same millisecond still get
+    /// distinct ids; a fresh process starts again at 0 and the timestamp part
+    /// keeps it unique across runs.
+    seq: AtomicU64,
+}
+
+impl TodoStore {
+    /// A missing or unreadable file is an empty list. A file that exists but no
+    /// longer parses is moved aside once so the bad content is preserved for
+    /// inspection instead of being silently overwritten on the next save. A
+    /// *newer* schema version is left untouched — an older build must never
+    /// destroy data it cannot read.
+    pub fn load(file: PathBuf) -> Self {
+        let items = match fs::read_to_string(&file) {
+            Ok(text) => match serde_json::from_str::<TodoFile>(&text) {
+                Ok(mut parsed) if parsed.version <= 4 => {
+                    // v4 stored the lead in minutes; v5 stores seconds. Scale so
+                    // an existing "30" means 30 minutes, not 30 seconds.
+                    if parsed.version < 5 {
+                        for item in &mut parsed.items {
+                            item.reminder_lead_seconds = item.reminder_lead_seconds.map(|m| m.saturating_mul(60));
+                        }
+                    }
+                    parsed.items
+                },
+                Ok(parsed) => {
+                    crate::twarn!(
+                        "todo",
+                        "todos.json 版本 {} 高于本程序支持的 5，已跳过读取且不改动文件",
+                        parsed.version
+                    );
+                    Vec::new()
+                }
+                Err(_) => {
+                    quarantine(&file);
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        Self {
+            file,
+            items: Mutex::new(items),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    /// Serialize the whole list in the same v4 file format used on disk, so an
+    /// export is byte-for-byte restorable with `import_json`.
+    pub fn export_json(&self) -> Result<String, String> {
+        let mut items = self.items.lock().clone();
+        sort_items(&mut items);
+        serde_json::to_string_pretty(&TodoFile { version: 5, items })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Replace the current list from an exported JSON text. Validates version,
+    /// count and parent references before touching the live list, so a bad file
+    /// leaves the existing todos untouched.
+    pub fn import_json(&self, text: &str) -> Result<usize, String> {
+        let parsed: TodoFile = serde_json::from_str(text)
+            .map_err(|_| "待办文件格式不正确".to_string())?;
+        if parsed.version == 0 || parsed.version > 4 {
+            return Err("待办文件版本不支持".to_string());
+        }
+        if parsed.items.len() > MAX_ITEMS {
+            return Err(ERR_FULL.to_string());
+        }
+        let ids: std::collections::HashSet<&str> =
+            parsed.items.iter().map(|i| i.id.as_str()).collect();
+        if ids.len() != parsed.items.len() {
+            return Err("待办文件包含重复 ID".to_string());
+        }
+        for item in &parsed.items {
+            if let Some(parent) = item.parent_id.as_deref() {
+                if !ids.contains(parent) {
+                    return Err("待办文件的子项引用了不存在的父项".to_string());
+                }
+            }
+        }
+        let mut items = parsed.items;
+        sort_items(&mut items);
+        let count = items.len();
+        self.persist(&items)?;
+        *self.items.lock() = items;
+        Ok(count)
+    }
+
+    pub fn list(&self) -> Vec<TodoItem> {
+        let mut items = self.items.lock().clone();
+        sort_items(&mut items);
+        items
+    }
+
+    pub fn create(&self, input: TodoInput) -> Result<TodoItem, String> {
+        let title = clean_title(&input.title)?;
+        let notes = clean_notes(input.notes.as_deref().unwrap_or(""))?;
+        let due_date = clean_due_date(input.due_date.as_deref())?;
+        let due_time = clean_due_time(input.due_time.as_deref(), due_date.as_deref())?;
+        check_priority(input.priority)?;
+        let tags = clean_tags(input.tags)?;
+
+        let mut items = self.items.lock();
+        if let Some(parent_id) = input.parent_id.as_deref() {
+            let parent = items
+                .iter()
+                .find(|item| item.id == parent_id)
+                .ok_or_else(|| ERR_MISSING_PARENT.to_string())?;
+            if parent.is_child() {
+                return Err(ERR_TOO_DEEP.to_string());
+            }
+            let siblings = items
+                .iter()
+                .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+                .count();
+            if siblings >= MAX_CHILDREN {
+                return Err(ERR_TOO_MANY_CHILDREN.to_string());
+            }
+        } else if items.iter().filter(|item| !item.is_child()).count() >= MAX_ITEMS {
+            return Err(ERR_FULL.to_string());
+        }
+
+        let now = Local::now();
+        let seq = self
+            .seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let item = TodoItem {
+            id: format!("t{}-{}", now.timestamp_millis(), seq),
+            title,
+            notes,
+            done: false,
+            created_at: now.to_rfc3339(),
+            done_at: None,
+            due_date,
+            due_time,
+                repeat_rule: clean_repeat_rule(input.repeat_rule.as_deref())?,
+            duration_minutes: clean_duration(input.duration_minutes)?,
+            reminder_lead_seconds: clean_reminder_lead(input.reminder_lead_seconds)?,
+            priority: input.priority,
+            tags,
+            parent_id: input.parent_id,
+            progress: Vec::new(),
+        };
+        let mut next = items.clone();
+        next.push(item.clone());
+        sort_items(&mut next);
+        self.persist(&next)?;
+        *items = next;
+        Ok(item)
+    }
+
+    pub fn update(&self, id: &str, patch: TodoPatch) -> Result<TodoItem, String> {
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let (index, current) = next
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.id == id)
+            .map(|(i, item)| (i, item.clone()))
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+
+        let mut updated = current.clone();
+        if let Some(title) = patch.title {
+            updated.title = clean_title(&title)?;
+        }
+        if let Some(notes) = patch.notes {
+            updated.notes = clean_notes(&notes)?;
+        }
+        if let Some(priority) = patch.priority {
+            check_priority(priority)?;
+            updated.priority = priority;
+        }
+        if let Some(tags) = patch.tags {
+            updated.tags = clean_tags(tags)?;
+        }
+        if let Some(due_date) = patch.due_date {
+            updated.due_date = clean_due_date(due_date.as_deref())?;
+        }
+        if let Some(due_time) = patch.due_time {
+            updated.due_time = clean_due_time(due_time.as_deref(), updated.due_date.as_deref())?;
+        }
+        if let Some(repeat_rule) = patch.repeat_rule {
+            updated.repeat_rule = clean_repeat_rule(repeat_rule.as_deref())?;
+        }
+        if let Some(duration) = patch.duration_minutes {
+            updated.duration_minutes = clean_duration(duration)?;
+        }
+        if let Some(lead) = patch.reminder_lead_seconds {
+            updated.reminder_lead_seconds = clean_reminder_lead(lead)?;
+        }
+        // Clearing the date must clear the time too: the pair is one contract,
+        // and a dangling HH:MM would render a due moment with no day.
+        if updated.due_date.is_none() {
+            updated.due_time = None;
+        }
+
+        next[index] = updated.clone();
+        sort_items(&mut next);
+        self.persist(&next)?;
+        *items = next;
+        Ok(updated)
+    }
+
+    pub fn set_done(&self, id: &str, done: bool) -> Result<TodoDoneResult, String> {
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let now = Local::now().to_rfc3339();
+        let mut cascaded: Vec<TodoItem> = Vec::new();
+
+        if next.iter().all(|item| item.id != id) {
+            return Err(ERR_MISSING_ID.to_string());
+        }
+        let is_child = next
+            .iter()
+            .find(|item| item.id == id)
+            .map(TodoItem::is_child)
+            .unwrap_or(false);
+        let parent_id = next
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| item.parent_id.clone());
+
+        apply_done(&mut next, id, done, &now);
+
+        if is_child {
+            // Finishing the last child finishes the parent; reopening one child
+            // reopens the parent so the pair cannot disagree.
+            if let Some(parent_id) = parent_id {
+                let all_done = next
+                    .iter()
+                    .filter(|item| item.parent_id.as_deref() == Some(parent_id.as_str()))
+                    .all(|item| item.done);
+                let parent_done = next
+                    .iter()
+                    .find(|item| item.id == parent_id)
+                    .map(|item| item.done)
+                    .unwrap_or(false);
+                if all_done && !parent_done {
+                    apply_done(&mut next, &parent_id, true, &now);
+                    if let Some(parent) = next.iter().find(|item| item.id == parent_id) {
+                        cascaded.push(parent.clone());
+                    }
+                } else if !all_done && parent_done && !done {
+                    apply_done(&mut next, &parent_id, false, &now);
+                    if let Some(parent) = next.iter().find(|item| item.id == parent_id) {
+                        cascaded.push(parent.clone());
+                    }
+                }
+            }
+        } else {
+            // A parent toggle carries its children along.
+            let child_ids: Vec<String> = next
+                .iter()
+                .filter(|item| item.parent_id.as_deref() == Some(id))
+                .map(|item| item.id.clone())
+                .collect();
+            for child_id in child_ids {
+                let before = next.iter().find(|item| item.id == child_id).cloned();
+                apply_done(&mut next, &child_id, done, &now);
+                let after = next.iter().find(|item| item.id == child_id).cloned();
+                if before != after {
+                    if let Some(after) = after {
+                        cascaded.push(after);
+                    }
+                }
+            }
+        }
+
+        let item = next
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        // Recurrence completes the current cycle and schedules the next one.
+        if done && item.parent_id.is_none() {
+            if let (Some(rule), Some(date)) = (item.repeat_rule.as_deref(), item.due_date.as_deref()) {
+                if let Some(next_date) = next_occurrence(date, rule) {
+                    let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let mut occurrence = item.clone();
+                    occurrence.id = format!("t{}-{}", Local::now().timestamp_millis(), seq);
+                    occurrence.done = false;
+                    occurrence.done_at = None;
+                    occurrence.created_at = Local::now().to_rfc3339();
+                    occurrence.due_date = Some(next_date.clone());
+                    occurrence.progress = Vec::new();
+                    next.push(occurrence);
+                }
+            }
+        }
+        sort_items(&mut next);
+        self.persist(&next)?;
+        *items = next;
+        Ok(TodoDoneResult { item, cascaded })
+    }
+
+    /// Returns how many rows were removed — a parent takes its children with it.
+    pub fn delete(&self, id: &str) -> Result<u32, String> {
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let before = next.len();
+        next.retain(|item| item.id != id && item.parent_id.as_deref() != Some(id));
+        let removed = (before - next.len()) as u32;
+        if removed == 0 {
+            return Err(ERR_MISSING_ID.to_string());
+        }
+        self.persist(&next)?;
+        *items = next;
+        Ok(removed)
+    }
+
+    pub fn clear_done(&self) -> Result<u32, String> {
+        let mut items = self.items.lock();
+        let next: Vec<TodoItem> = items
+            .iter()
+            .filter(|item| {
+                // Keep an unfinished parent even when one of its children is
+                // done: the child row goes, the parent stays trackable.
+                !item.done
+            })
+            .cloned()
+            .collect();
+        let removed = (items.len() - next.len()) as u32;
+        if removed == 0 {
+            return Ok(0);
+        }
+        self.persist(&next)?;
+        *items = next;
+        Ok(removed)
+    }
+
+    pub fn add_progress(&self, id: &str, text: &str) -> Result<TodoItem, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(ERR_EMPTY_PROGRESS.to_string());
+        }
+        if trimmed.chars().count() > MAX_PROGRESS_CHARS {
+            return Err(ERR_PROGRESS_TOO_LONG.to_string());
+        }
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let item = next
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        if item.progress.len() >= MAX_PROGRESS_ENTRIES {
+            return Err(ERR_TOO_MANY_PROGRESS.to_string());
+        }
+        item.progress.push(ProgressEntry {
+            at: Local::now().to_rfc3339(),
+            text: trimmed.to_string(),
+        });
+        let updated = item.clone();
+        self.persist(&next)?;
+        *items = next;
+        Ok(updated)
+    }
+
+    /// Edit one progress entry in place. The timestamp stays put: the note was
+    /// written at the original moment, and only its wording is being corrected.
+    pub fn update_progress(
+        &self,
+        id: &str,
+        index: usize,
+        text: &str,
+    ) -> Result<TodoItem, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(ERR_EMPTY_PROGRESS.to_string());
+        }
+        if trimmed.chars().count() > MAX_PROGRESS_CHARS {
+            return Err(ERR_PROGRESS_TOO_LONG.to_string());
+        }
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let item = next
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        let entry = item
+            .progress
+            .get_mut(index)
+            .ok_or_else(|| ERR_MISSING_PROGRESS.to_string())?;
+        entry.text = trimmed.to_string();
+        let updated = item.clone();
+        self.persist(&next)?;
+        *items = next;
+        Ok(updated)
+    }
+
+    pub fn delete_progress(&self, id: &str, index: usize) -> Result<TodoItem, String> {
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let item = next
+            .iter_mut()
+            .find(|item| item.id == id)
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        if index >= item.progress.len() {
+            return Err(ERR_MISSING_PROGRESS.to_string());
+        }
+        item.progress.remove(index);
+        let updated = item.clone();
+        self.persist(&next)?;
+        *items = next;
+        Ok(updated)
+    }
+
+    /// Write-through with a temp file + rename so a crash mid-save leaves the
+    /// previous todos.json intact rather than a truncated one.
+    fn persist(&self, items: &[TodoItem]) -> Result<(), String> {
+        if let Some(parent) = self.file.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let payload = TodoFile {
+            version: 4,
+            items: items.to_vec(),
+        };
+        let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+        let tmp = sibling(&self.file, ".tmp");
+        fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+/// Flip one item's completion flag. Re-applying the same value is a no-op so a
+/// double click cannot move an already-finished row to the top of its group.
+fn apply_done(items: &mut [TodoItem], id: &str, done: bool, now: &str) {
+    if let Some(item) = items.iter_mut().find(|item| item.id == id) {
+        if item.done != done {
+            item.done = done;
+            item.done_at = if done { Some(now.to_string()) } else { None };
+        }
+    }
+}
+
+fn clean_title(title: &str) -> Result<String, String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(ERR_EMPTY_TITLE.to_string());
+    }
+    if trimmed.chars().count() > MAX_TITLE_CHARS {
+        return Err(ERR_TITLE_TOO_LONG.to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn clean_notes(notes: &str) -> Result<String, String> {
+    let trimmed = notes.trim();
+    if trimmed.chars().count() > MAX_NOTES_CHARS {
+        return Err(ERR_NOTES_TOO_LONG.to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn clean_due_date(date: Option<&str>) -> Result<Option<String>, String> {
+    match date.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(value) => {
+            NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| ERR_BAD_DATE.to_string())?;
+            Ok(Some(value.to_string()))
+        }
+    }
+}
+
+/// `HH:MM` only makes sense next to a date, so the pair is validated together.
+fn next_occurrence(date: &str, rule: &str) -> Option<String> {
+    let d = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let next = match rule {
+        "daily" => d.succ_opt()?,
+        "weekly" => d.succ_opt()?.checked_add_signed(chrono::Duration::days(6))?,
+        "monthly" => {
+            let (y, m) = if d.month() == 12 { (d.year() + 1, 1) } else { (d.year(), d.month() + 1) };
+            let day = d.day().min(28); // clamp to avoid Feb 30 style invalid dates
+            NaiveDate::from_ymd_opt(y, m, day)?
+        }
+        _ => return None,
+    };
+    Some(next.format("%Y-%m-%d").to_string())
+}
+
+fn clean_repeat_rule(value: Option<&str>) -> Result<Option<String>, String> {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some("daily" | "weekly" | "monthly") => Ok(Some(value.unwrap().trim().to_string())),
+        Some(_) => Err("重复规则只能是每天/每周/每月".to_string()),
+    }
+}
+
+fn clean_duration(value: Option<u32>) -> Result<Option<u32>, String> {
+    match value {
+        None | Some(0) => Ok(None),
+        Some(minutes) if minutes > 1440 => Err("时长不能超过 24 小时".to_string()),
+        Some(minutes) => Ok(Some(minutes)),
+    }
+}
+
+fn clean_reminder_lead(value: Option<u32>) -> Result<Option<u32>, String> {
+    match value {
+        None => Ok(None),
+        Some(seconds) if seconds > 86_400 => Err("提前提醒不能超过 1 天".to_string()),
+        Some(seconds) => Ok(Some(seconds)),
+    }
+}
+
+fn clean_due_time(time: Option<&str>, date: Option<&str>) -> Result<Option<String>, String> {
+    let value = match time.map(str::trim).filter(|s| !s.is_empty()) {
+        None => return Ok(None),
+        Some(value) => value,
+    };
+    if date.is_none() {
+        return Err(ERR_TIME_NEEDS_DATE.to_string());
+    }
+    // Accept HH:MM (legacy) and HH:MM:SS; normalize both to HH:MM:SS so the
+    // stored wire format is stable and the UI can always split into six boxes.
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 2 && parts.len() != 3 {
+        return Err(ERR_BAD_TIME.to_string());
+    }
+    if !parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(ERR_BAD_TIME.to_string());
+    }
+    let hour: u8 = parts[0].parse().map_err(|_| ERR_BAD_TIME.to_string())?;
+    let minute: u8 = parts[1].parse().map_err(|_| ERR_BAD_TIME.to_string())?;
+    let second: u8 = if parts.len() == 3 {
+        parts[2].parse().map_err(|_| ERR_BAD_TIME.to_string())?
+    } else {
+        0
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return Err(ERR_BAD_TIME.to_string());
+    }
+    Ok(Some(format!("{hour:02}:{minute:02}:{second:02}")))
+}
+
+fn check_priority(priority: u8) -> Result<(), String> {
+    if priority > 3 {
+        return Err(ERR_BAD_PRIORITY.to_string());
+    }
+    Ok(())
+}
+
+/// Trim, drop empties, de-duplicate keeping first-seen order, then enforce caps.
+fn clean_tags(tags: Vec<String>) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > MAX_TAG_CHARS {
+            return Err(ERR_TAG_TOO_LONG.to_string());
+        }
+        if !out.iter().any(|seen| seen == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.len() > MAX_TAGS {
+        return Err(ERR_TOO_MANY_TAGS.to_string());
+    }
+    Ok(out)
+}
+
+/// Open items first by due date (undated last), then by priority, then age.
+/// Finished items after, newest finish first.
+fn sort_items(items: &mut [TodoItem]) {
+    items.sort_by(|a, b| match (a.done, b.done) {
+        (false, false) => match (&a.due_date, &b.due_date) {
+            (Some(a_due), Some(b_due)) => a_due
+                .cmp(b_due)
+                .then_with(|| b.priority.cmp(&a.priority))
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => b
+                .priority
+                .cmp(&a.priority)
+                .then_with(|| a.created_at.cmp(&b.created_at))
+                .then_with(|| a.id.cmp(&b.id)),
+        },
+        (true, true) => match (&a.done_at, &b.done_at) {
+            (Some(a_done), Some(b_done)) => b_done.cmp(a_done).then_with(|| a.id.cmp(&b.id)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => a.id.cmp(&b.id),
+        },
+        (false, true) => Ordering::Less,
+        (true, false) => Ordering::Greater,
+    });
+}
+
+fn sibling(file: &Path, suffix: &str) -> PathBuf {
+    let mut raw = file.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+fn quarantine(file: &Path) {
+    // A rename can fail (locked file, read-only volume); the caller keeps going
+    // with an empty list either way.
+    let _ = fs::rename(file, sibling(file, ".bad"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Own temp dir per test: unique by name so parallel test threads never
+    /// share a todos.json, and removed when the test ends (also on panic).
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "keymouse-todo-{}-{}",
+                std::process::id(),
+                name
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("todos.json")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn store(dir: &TempDir) -> TodoStore {
+        TodoStore::load(dir.file())
+    }
+
+    fn input(title: &str) -> TodoInput {
+        TodoInput {
+            title: title.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn child(store: &TodoStore, parent: &TodoItem, title: &str) -> TodoItem {
+        store
+            .create(TodoInput {
+                title: title.to_string(),
+                parent_id: Some(parent.id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn create_trims_and_persists() {
+        let dir = TempDir::new("create-trims");
+        let s = store(&dir);
+        let item = s.create(input("  写周报  ")).unwrap();
+        assert_eq!(item.title, "写周报");
+        assert!(!item.done);
+        assert!(item.done_at.is_none());
+        assert_eq!(item.priority, 0);
+        assert!(item.tags.is_empty());
+        assert!(item.progress.is_empty());
+        assert!(item.id.starts_with('t'));
+        assert_eq!(s.list().len(), 1);
+        assert!(dir.file().is_file());
+    }
+
+    #[test]
+    fn ids_are_unique_within_process() {
+        let dir = TempDir::new("ids-unique");
+        let s = store(&dir);
+        let a = s.create(input("a")).unwrap();
+        let b = s.create(input("b")).unwrap();
+        assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn blank_title_is_rejected() {
+        let dir = TempDir::new("blank-title");
+        let s = store(&dir);
+        assert_eq!(s.create(input("   ")).unwrap_err(), ERR_EMPTY_TITLE);
+        assert_eq!(s.create(input("")).unwrap_err(), ERR_EMPTY_TITLE);
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn title_over_limit_is_rejected() {
+        let dir = TempDir::new("long-title");
+        let s = store(&dir);
+        let ok = "待".repeat(MAX_TITLE_CHARS);
+        assert!(s.create(input(&ok)).is_ok());
+        let too_long = "待".repeat(MAX_TITLE_CHARS + 1);
+        assert_eq!(s.create(input(&too_long)).unwrap_err(), ERR_TITLE_TOO_LONG);
+    }
+
+    #[test]
+    fn full_top_level_list_is_rejected() {
+        let dir = TempDir::new("full-list");
+        let s = store(&dir);
+        for i in 0..MAX_ITEMS {
+            s.create(input(&format!("item {i}"))).unwrap();
+        }
+        assert_eq!(s.list().len(), MAX_ITEMS);
+        assert_eq!(s.create(input("one more")).unwrap_err(), ERR_FULL);
+    }
+
+    #[test]
+    fn notes_priority_tags_and_due_are_validated() {
+        let dir = TempDir::new("field-validation");
+        let s = store(&dir);
+
+        let long_notes = "备".repeat(MAX_NOTES_CHARS + 1);
+        assert_eq!(
+            s.create(TodoInput { notes: Some(long_notes), ..input("a") })
+                .unwrap_err(),
+            ERR_NOTES_TOO_LONG
+        );
+        assert_eq!(
+            s.create(TodoInput { priority: 4, ..input("a") }).unwrap_err(),
+            ERR_BAD_PRIORITY
+        );
+        assert_eq!(
+            s.create(TodoInput { due_date: Some("2026-02-30".into()), ..input("a") })
+                .unwrap_err(),
+            ERR_BAD_DATE
+        );
+        assert_eq!(
+            s.create(TodoInput { due_time: Some("9:00".into()), ..input("a") })
+                .unwrap_err(),
+            ERR_TIME_NEEDS_DATE
+        );
+        assert_eq!(
+            s.create(TodoInput {
+                due_date: Some("2026-12-10".into()),
+                due_time: Some("24:00".into()),
+                ..input("a")
+            })
+            .unwrap_err(),
+            ERR_BAD_TIME
+        );
+        assert_eq!(
+            s.create(TodoInput {
+                tags: vec!["标".repeat(MAX_TAG_CHARS + 1)],
+                ..input("a")
+            })
+            .unwrap_err(),
+            ERR_TAG_TOO_LONG
+        );
+        let many: Vec<String> = (0..=MAX_TAGS).map(|i| format!("t{i}")).collect();
+        assert_eq!(
+            s.create(TodoInput { tags: many, ..input("a") }).unwrap_err(),
+            ERR_TOO_MANY_TAGS
+        );
+
+        // Deduplicate + drop empties, keeping first-seen order.
+        let ok = s
+            .create(TodoInput {
+                tags: vec![" 工作 ".into(), "".into(), "工作".into(), "本周".into()],
+                priority: 3,
+                due_date: Some("2026-12-10".into()),
+                due_time: Some("18:00".into()),
+                ..input("a")
+            })
+            .unwrap();
+        assert_eq!(ok.tags, vec!["工作".to_string(), "本周".to_string()]);
+        assert_eq!(ok.priority, 3);
+        assert_eq!(ok.due_time.as_deref(), Some("18:00:00"));
+    }
+
+    #[test]
+    fn patch_clears_due_pair_together() {
+        let dir = TempDir::new("patch-clear");
+        let s = store(&dir);
+        let item = s
+            .create(TodoInput {
+                due_date: Some("2026-12-10".into()),
+                due_time: Some("18:00".into()),
+                ..input("a")
+            })
+            .unwrap();
+        let cleared = s
+            .update(&item.id, TodoPatch { due_date: Some(None), ..Default::default() })
+            .unwrap();
+        assert!(cleared.due_date.is_none());
+        assert!(cleared.due_time.is_none(), "清空日期必须同时清空时间");
+    }
+
+    #[test]
+    fn patch_leaves_absent_fields_alone() {
+        let dir = TempDir::new("patch-sparse");
+        let s = store(&dir);
+        let item = s
+            .create(TodoInput {
+                notes: Some("原始备注".into()),
+                priority: 2,
+                ..input("原样")
+            })
+            .unwrap();
+        let updated = s
+            .update(&item.id, TodoPatch { title: Some("改名".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(updated.title, "改名");
+        assert_eq!(updated.notes, "原始备注");
+        assert_eq!(updated.priority, 2);
+    }
+
+    #[test]
+    fn children_are_limited_to_one_level() {
+        let dir = TempDir::new("one-level");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let kid = child(&s, &parent, "子");
+        assert_eq!(
+            s.create(TodoInput { title: "孙".into(), parent_id: Some(kid.id.clone()), ..Default::default() })
+                .unwrap_err(),
+            ERR_TOO_DEEP
+        );
+        assert_eq!(
+            s.create(TodoInput { title: "孤儿".into(), parent_id: Some("t404".into()), ..Default::default() })
+                .unwrap_err(),
+            ERR_MISSING_PARENT
+        );
+    }
+
+    #[test]
+    fn children_count_is_capped() {
+        let dir = TempDir::new("child-cap");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        for i in 0..MAX_CHILDREN {
+            child(&s, &parent, &format!("子 {i}"));
+        }
+        assert_eq!(
+            s.create(TodoInput { title: "多一个".into(), parent_id: Some(parent.id.clone()), ..Default::default() })
+                .unwrap_err(),
+            ERR_TOO_MANY_CHILDREN
+        );
+    }
+
+    #[test]
+    fn finishing_parent_cascades_to_children() {
+        let dir = TempDir::new("cascade-down");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        child(&s, &parent, "子 A");
+        child(&s, &parent, "子 B");
+
+        let result = s.set_done(&parent.id, true).unwrap();
+        assert!(result.item.done);
+        assert_eq!(result.cascaded.len(), 2);
+        assert!(s.list().iter().all(|item| item.done));
+        assert!(s.list().iter().filter(|item| item.is_child()).all(|item| item.done_at.is_some()));
+
+        let reopened = s.set_done(&parent.id, false).unwrap();
+        assert!(!reopened.item.done);
+        assert_eq!(reopened.cascaded.len(), 2);
+        assert!(s.list().iter().all(|item| !item.done && item.done_at.is_none()));
+    }
+
+    #[test]
+    fn finishing_last_child_finishes_parent() {
+        let dir = TempDir::new("cascade-up");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "子 A");
+        let b = child(&s, &parent, "子 B");
+
+        let first = s.set_done(&a.id, true).unwrap();
+        assert!(first.cascaded.is_empty(), "还有子项未完成，父项不应完成");
+        assert!(!s.list().iter().find(|i| i.id == parent.id).unwrap().done);
+
+        let second = s.set_done(&b.id, true).unwrap();
+        assert_eq!(second.cascaded.len(), 1);
+        assert_eq!(second.cascaded[0].id, parent.id);
+        assert!(second.cascaded[0].done);
+    }
+
+    #[test]
+    fn reopening_one_child_reopens_parent() {
+        let dir = TempDir::new("reopen-child");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "子 A");
+        let b = child(&s, &parent, "子 B");
+        s.set_done(&parent.id, true).unwrap();
+
+        let reopened = s.set_done(&a.id, false).unwrap();
+        assert!(!reopened.item.done);
+        let parent_after = s.list().into_iter().find(|i| i.id == parent.id).unwrap();
+        assert!(!parent_after.done, "子项被重新打开时父项必须跟着打开");
+        assert!(s.list().iter().find(|i| i.id == b.id).unwrap().done);
+    }
+
+    #[test]
+    fn repeated_toggle_is_idempotent() {
+        let dir = TempDir::new("idempotent");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        child(&s, &parent, "子");
+        let first = s.set_done(&parent.id, true).unwrap();
+        let again = s.set_done(&parent.id, true).unwrap();
+        assert!(again.cascaded.is_empty());
+        assert_eq!(again.item.done_at, first.item.done_at, "重复设置不得刷新完成时间");
+    }
+
+    #[test]
+    fn deleting_parent_removes_children() {
+        let dir = TempDir::new("delete-parent");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        child(&s, &parent, "子 A");
+        child(&s, &parent, "子 B");
+        assert_eq!(s.delete(&parent.id).unwrap(), 3);
+        assert!(s.list().is_empty());
+        assert_eq!(s.delete(&parent.id).unwrap_err(), ERR_MISSING_ID);
+    }
+
+    #[test]
+    fn clear_done_removes_children_too() {
+        let dir = TempDir::new("clear-done");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "子 A");
+        child(&s, &parent, "子 B");
+        s.set_done(&a.id, false).unwrap();
+        s.set_done(&parent.id, true).unwrap();
+        assert_eq!(s.clear_done().unwrap(), 3, "父项及其子项都已完成，应一起清掉");
+        assert!(s.list().is_empty());
+
+        // A parent with one finished and one open child stays: only the
+        // finished child row goes. (Finishing the *only* child would cascade
+        // the parent closed, which is the case covered above.)
+        let keep = s.create(input("留下")).unwrap();
+        let done_kid = child(&s, &keep, "已完成子项");
+        child(&s, &keep, "未完成子项");
+        s.set_done(&done_kid.id, true).unwrap();
+        assert_eq!(s.clear_done().unwrap(), 1);
+        let left = s.list();
+        assert_eq!(left.len(), 2, "未完成的父项与其未完成子项必须留下");
+        assert!(left.iter().any(|i| i.id == keep.id && !i.done));
+    }
+
+    #[test]
+    fn progress_can_be_added_and_removed() {
+        let dir = TempDir::new("progress");
+        let s = store(&dir);
+        let item = s.create(input("带进展")).unwrap();
+        let with_one = s.add_progress(&item.id, "  写完一半  ").unwrap();
+        assert_eq!(with_one.progress.len(), 1);
+        assert_eq!(with_one.progress[0].text, "写完一半");
+        assert!(!with_one.progress[0].at.is_empty());
+        s.add_progress(&item.id, "补了测试").unwrap();
+
+        assert_eq!(s.add_progress(&item.id, "   ").unwrap_err(), ERR_EMPTY_PROGRESS);
+        let long = "进".repeat(MAX_PROGRESS_CHARS + 1);
+        assert_eq!(s.add_progress(&item.id, &long).unwrap_err(), ERR_PROGRESS_TOO_LONG);
+
+        let after_delete = s.delete_progress(&item.id, 0).unwrap();
+        assert_eq!(after_delete.progress.len(), 1);
+        assert_eq!(after_delete.progress[0].text, "补了测试");
+        assert_eq!(s.delete_progress(&item.id, 5).unwrap_err(), ERR_MISSING_PROGRESS);
+    }
+
+    #[test]
+    fn list_is_sorted_due_then_priority_then_done() {
+        let dir = TempDir::new("sort");
+        let s = store(&dir);
+        let undated = s.create(input("无期")).unwrap();
+        let later = s
+            .create(TodoInput { due_date: Some("2026-12-20".into()), ..input("晚") })
+            .unwrap();
+        let soon_high = s
+            .create(TodoInput { due_date: Some("2026-12-10".into()), priority: 3, ..input("近期高") })
+            .unwrap();
+        let soon_low = s
+            .create(TodoInput { due_date: Some("2026-12-10".into()), priority: 1, ..input("近期低") })
+            .unwrap();
+        s.set_done(&later.id, true).unwrap();
+
+        let ids: Vec<String> = s.list().into_iter().map(|i| i.id).collect();
+        assert_eq!(
+            ids,
+            vec![soon_high.id, soon_low.id, undated.id, later.id],
+            "未完成按截止日期升序（无期垫底）、同期按优先级降序；已完成在后"
+        );
+    }
+
+    #[test]
+    fn done_items_sort_newest_first() {
+        let dir = TempDir::new("sort-done");
+        let s = store(&dir);
+        let a = s.create(input("a")).unwrap();
+        let b = s.create(input("b")).unwrap();
+        s.set_done(&a.id, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.set_done(&b.id, true).unwrap();
+        let ids: Vec<String> = s.list().iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids, vec![b.id, a.id], "最近完成的排在最前");
+    }
+
+    #[test]
+    fn disk_order_matches_list_order() {
+        let dir = TempDir::new("disk-order");
+        let s = store(&dir);
+        for (title, due) in [("c", None), ("a", Some("2026-12-11")), ("b", Some("2026-12-10"))] {
+            s.create(TodoInput { due_date: due.map(str::to_string), ..input(title) })
+                .unwrap();
+        }
+        let memory: Vec<String> = s.list().into_iter().map(|i| i.title).collect();
+        let reloaded: Vec<String> = store(&dir).list().into_iter().map(|i| i.title).collect();
+        assert_eq!(memory, reloaded);
+        assert_eq!(memory, vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn reload_round_trips_every_field() {
+        let dir = TempDir::new("round-trip");
+        let s = store(&dir);
+        let parent = s
+            .create(TodoInput {
+                title: "父".into(),
+                notes: Some("备注内容".into()),
+                due_date: Some("2026-12-10".into()),
+                due_time: Some("18:30".into()),
+                priority: 2,
+                tags: vec!["工作".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let kid = child(&s, &parent, "子");
+        s.add_progress(&parent.id, "一条进展").unwrap();
+        s.set_done(&kid.id, true).unwrap();
+
+        let items = store(&dir).list();
+        let parent_after = items.iter().find(|i| i.id == parent.id).unwrap();
+        assert_eq!(parent_after.notes, "备注内容");
+        assert_eq!(parent_after.due_date.as_deref(), Some("2026-12-10"));
+        assert_eq!(parent_after.due_time.as_deref(), Some("18:30:00"));
+        assert_eq!(parent_after.priority, 2);
+        assert_eq!(parent_after.tags, vec!["工作".to_string()]);
+        assert_eq!(parent_after.progress.len(), 1);
+        assert!(parent_after.done, "最后一个子项完成后父项也应完成");
+        let kid_after = items.iter().find(|i| i.id == kid.id).unwrap();
+        assert_eq!(kid_after.parent_id.as_deref(), Some(parent.id.as_str()));
+        assert!(kid_after.done);
+    }
+
+    #[test]
+    fn v1_file_is_migrated_without_loss() {
+        let dir = TempDir::new("migrate-v1");
+        fs::write(
+            dir.file(),
+            r#"{"version":1,"items":[{"id":"t1-1","title":"旧待办","done":false,"created_at":"2026-12-01T09:00:00+08:00","done_at":null}]}"#,
+        )
+        .unwrap();
+        let s = store(&dir);
+        let items = s.list();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "旧待办");
+        assert_eq!(items[0].notes, "");
+        assert_eq!(items[0].priority, 0);
+        assert!(items[0].due_date.is_none());
+        assert!(items[0].tags.is_empty());
+        assert!(items[0].parent_id.is_none());
+        assert!(items[0].progress.is_empty());
+
+        s.create(input("新待办")).unwrap();
+        assert!(fs::read_to_string(dir.file()).unwrap().contains("\"version\": 4"));
+    }
+
+    #[test]
+    fn newer_schema_version_is_left_untouched() {
+        let dir = TempDir::new("future-version");
+        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+        assert!(!dir.0.join("todos.json.bad").exists(), "不能把未来版本当作损坏文件");
+    }
+
+    #[test]
+    fn broken_json_does_not_panic_and_is_moved_aside() {
+        let dir = TempDir::new("broken-json");
+        fs::write(dir.file(), "{not json at all").unwrap();
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert!(dir.0.join("todos.json.bad").is_file());
+        assert!(s.create(input("还能用")).is_ok());
+    }
+
+    #[test]
+    fn missing_id_is_reported_for_every_mutation() {
+        let dir = TempDir::new("missing-id");
+        let s = store(&dir);
+        assert_eq!(s.set_done("t404", true).unwrap_err(), ERR_MISSING_ID);
+        assert_eq!(s.delete("t404").unwrap_err(), ERR_MISSING_ID);
+        assert_eq!(s.add_progress("t404", "x").unwrap_err(), ERR_MISSING_ID);
+        assert_eq!(s.delete_progress("t404", 0).unwrap_err(), ERR_MISSING_ID);
+        assert_eq!(s.update("t404", TodoPatch::default()).unwrap_err(), ERR_MISSING_ID);
+    }
+
+    #[test]
+    fn update_progress_edits_text_keeps_time() {
+        let dir = TempDir::new("progress-edit");
+        let s = store(&dir);
+        let item = s.create(input("a")).unwrap();
+        s.add_progress(&item.id, "old").unwrap();
+        let before = s.list().into_iter().find(|i| i.id == item.id).unwrap();
+        let at = before.progress[0].at.clone();
+        let after = s.update_progress(&item.id, 0, "  new text  ").unwrap();
+        assert_eq!(after.progress[0].text, "new text");
+        assert_eq!(after.progress[0].at, at, "修改进展不应改时间戳");
+        assert_eq!(
+            s.update_progress(&item.id, 0, "   ").unwrap_err(),
+            ERR_EMPTY_PROGRESS
+        );
+        assert_eq!(
+            s.update_progress(&item.id, 9, "x").unwrap_err(),
+            ERR_MISSING_PROGRESS
+        );
+    }
+
+    #[test]
+    fn repeating_task_schedules_next_occurrence() {
+        let dir = TempDir::new("repeat-task");
+        let s = store(&dir);
+        let item = s.create(TodoInput {
+            title: "每日站会".to_string(),
+            due_date: Some("2026-12-09".to_string()),
+            repeat_rule: Some("daily".to_string()),
+            ..Default::default()
+        }).unwrap();
+        s.set_done(&item.id, true).unwrap();
+        let items = s.list();
+        let next = items.iter().find(|i| i.id != item.id && i.title == "每日站会").unwrap();
+        assert_eq!(next.due_date.as_deref(), Some("2026-12-10"));
+        assert!(!next.done);
+        assert_eq!(s.list().len(), 2);
+    }
+
+
+}

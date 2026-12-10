@@ -479,7 +479,7 @@ function TrendChartImpl({
           <i className={daily ? "gray-dot" : "mint-dot"} />
           {daily ? "上一时段" : "鼠标点击"}
         </span>
-        <small>
+        <small className="chart-legend-note">
           {daily ? "等长时段 · 按相对日序比较" : "本时段按本机小时汇总"}
         </small>
       </div>

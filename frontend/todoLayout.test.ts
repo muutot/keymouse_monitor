@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import css from "./styles.css?raw";
+
+/**
+ * 待办页复用 .session-overview 的三列概览条，而会话页在样式表后段把
+ * .session-overview 覆盖成了四列/两列。待办规则必须排在那些覆盖之后，
+ * 否则要素会被静默改成四列——这类回归在单元测试里看不出来，只能锁住顺序。
+ */
+const todoRulesAt = css.indexOf(".todo-overview {");
+const sessionOverrides = [...css.matchAll(/\.session-overview \{[^}]*grid-template-columns:\s*repeat\(4/g)];
+
+describe("待办页布局约束", () => {
+  it("待办概览条自带列定义，不依赖 .session-overview 的规则", () => {
+    // .session-overview 的列数是给会话页的；它和 .todo-overview 是两个不同的
+    // 类，永远不会作用到待办页。这条只守「待办自己声明了列数」这一件事，
+    // 早先那条「必须排在会话页规则之后」的断言是错的：顺序从来没起作用，
+    // 第四格折行的真正原因就是这里写死了 3 列。
+    expect(todoRulesAt).toBeGreaterThan(-1);
+    expect(css.slice(todoRulesAt, todoRulesAt + 200)).toContain(
+      "grid-template-columns",
+    );
+    expect(sessionOverrides.length).toBeGreaterThan(0);
+  });
+
+  it("四格计数排成一行（3 列会把第四格挤到第二行）", () => {
+    expect(css).toMatch(
+      /\.todo-overview \{[^}]*grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/,
+    );
+    // The narrow fallback must exist and must come after the base rule.
+    const base = css.indexOf(".todo-overview {");
+    const narrow = css.search(
+      /@media \(max-width: 560px\) \{[^}]*\.todo-overview/,
+    );
+    expect(narrow).toBeGreaterThan(base);
+  });
+
+  it("行不带不透明卡片背景，保持与排行榜一致的浅着色", () => {
+    const row = css.match(/\.todo-row \{([^}]*)\}/)?.[1] ?? "";
+    expect(row).toContain("background: linear-gradient");
+    expect(row).not.toMatch(/background:\s*#/);
+  });
+
+  it("新增行与上方列表之间有间距（贴边会被读成重叠）", () => {
+    // .todo-list is `margin: 0` and its `gap` only separates its own items, so
+    // nothing separated the list from the add-row below it: the last row's
+    // border and the input's border landed on adjacent lines and read as one
+    // overlapped box.
+    const compose = css.match(/\.todo-compose \{([^}]*)\}/)?.[1] ?? "";
+    expect(compose).toMatch(/margin:\s*\d+px 0/);
+    expect(compose).not.toMatch(/margin:\s*0 0/);
+    // The detail panel narrows the gap but must keep a top margin of its own.
+    const detail = css.match(/\.todo-detail \.todo-compose \{([^}]*)\}/)?.[1] ?? "";
+    expect(detail).toMatch(/margin:\s*\d+px 0/);
+  });
+
+  it("行与输入框都定义了浅色主题覆盖", () => {
+    expect(css).toMatch(/:root\[data-theme="light"\] \.todo-row \{/);
+    expect(css).toMatch(/:root\[data-theme="light"\] \.todo-check \{/);
+  });
+});

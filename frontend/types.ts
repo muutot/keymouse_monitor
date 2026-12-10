@@ -116,4 +116,55 @@ export type Page =
   | "apps"
   | "foreground"
   | "sessions"
+  | "todos"
   | "settings";
+/** One appended progress note on a todo. */
+export type TodoProgress = { at: string; text: string };
+/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v4). */
+export type TodoItem = {
+  id: string;
+  title: string;
+  notes: string;
+  done: boolean;
+  created_at: string;
+  done_at: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  repeat_rule: string | null;
+  /** Planned duration in minutes; null means a single point in time. */
+  duration_minutes: number | null;
+  /** Per-task early reminder in minutes; null uses the global setting. */
+  reminder_lead_seconds: number | null;
+  /** 0 = none, 1 = low, 2 = medium, 3 = high. */
+  priority: number;
+  tags: string[];
+  parent_id: string | null;
+  progress: TodoProgress[];
+};
+/** Fields accepted when creating a todo; every field but `title` is optional. */
+export type TodoInput = {
+  title: string;
+  notes?: string;
+  due_date?: string | null;
+  due_time?: string | null;
+  repeat_rule?: string | null;
+  duration_minutes?: number | null;
+  reminder_lead_seconds?: number | null;
+  priority?: number;
+  tags?: string[];
+  parent_id?: string | null;
+};
+/** Sparse update. An omitted key leaves the field alone, `null` clears it. */
+export type TodoPatch = {
+  title?: string;
+  notes?: string;
+  due_date?: string | null;
+  due_time?: string | null;
+  repeat_rule?: string | null;
+  duration_minutes?: number | null;
+  reminder_lead_seconds?: number | null;
+  priority?: number;
+  tags?: string[];
+};
+/** `cascaded` holds every other todo the backend changed as a side effect. */
+export type TodoDoneResult = { item: TodoItem; cascaded: TodoItem[] };

@@ -34,6 +34,7 @@ import {
   PictureInPicture2,
   Minus,
   Maximize2,
+  ListTodo,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
@@ -55,6 +56,7 @@ import {
 import {
   appName,
   dateKey,
+  isValidDateKey,
   duration,
   number,
   appInsights,
@@ -81,6 +83,7 @@ import {
 } from "./appearance";
 import FloatingOverview from "./FloatingOverview";
 import CategorySettings from "./CategorySettings";
+import TodoPage from "./TodoPage";
 import { AppIcon } from "./AppIcon";
 import { keyCapCount } from "./compactCount";
 import WindowDragRegion from "./WindowDragRegion";
@@ -134,6 +137,7 @@ const navigation = [
   { id: "apps", label: "应用洞察", en: "Applications", icon: Layers },
   { id: "foreground", label: "前台时长", en: "Screen time", icon: Activity },
   { id: "sessions", label: "活动会话", en: "Sessions", icon: Clock3 },
+  { id: "todos", label: "待办清单", en: "Todos", icon: ListTodo },
 ] as const;
 function Dialog({
   title,
@@ -208,6 +212,17 @@ export default function App() {
     installTip();
   }, []);
   const [demo, setDemo] = useState(service.initialDemo);
+  // Keep ?demo=1 in step with the demo state: feature-level demo gates (todo
+  // fixtures) re-read the URL on every service call, so toggling from the
+  // top-bar button must land in the URL too, not just in this state.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const has = url.searchParams.get("demo") === "1";
+    if (demo === has) return;
+    if (demo) url.searchParams.set("demo", "1");
+    else url.searchParams.delete("demo");
+    window.history.replaceState(null, "", url.toString());
+  }, [demo]);
   const [page, setPage] = useState<Page>("overview");
   const [range, setRange] = useState<{
     start: string;
@@ -245,6 +260,11 @@ export default function App() {
   );
   const [autostart, setAutostart] = useState(false);
   const [autostartReady, setAutostartReady] = useState(false);
+  const [reminders, setReminders] = useState<service.ReminderSettings>({
+    enabled: false,
+    lead_minutes: 15,
+  });
+  const [remindersReady, setRemindersReady] = useState(false);
   const [panelRemember, setPanelRemember] = useState(false);
   const [panelHasSaved, setPanelHasSaved] = useState(false);
   const [panelReady, setPanelReady] = useState(false);
@@ -261,6 +281,17 @@ export default function App() {
       })
       .catch(() => {
         if (!cancelled) setAutostartReady(true);
+      });
+    service
+      .getReminderSettings()
+      .then((settings) => {
+        if (!cancelled) {
+          setReminders(settings);
+          setRemindersReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRemindersReady(true);
       });
     return () => {
       cancelled = true;
@@ -344,10 +375,91 @@ export default function App() {
         const interactions = await invoke<{ ok: boolean }>(
           "smoke_desktop_actions",
         );
+        // To-do round trip: the store is the only feature that writes its own
+        // JSON file, so the smoke run proves create -> list -> toggle -> rename
+        // -> delete -> clear against the real IPC surface, not just a unit
+        // test of the store.
+        const createdFirst = await service.createTodo({ title: "  写周报  " });
+        const createdSecond = await service.createTodo({
+          title: "写完的",
+          due_date: "2026-12-10",
+          priority: 3,
+          tags: ["工作"],
+        });
+        const patched = await service.updateTodo(createdFirst.id, {
+          notes: "备注内容",
+          due_date: "2026-12-11",
+        });
+        const withProgress = await service.addTodoProgress(
+          createdFirst.id,
+          "写完一半",
+        );
+        const childDone = await service.setTodoDone(createdSecond.id, true);
+        const cascadedParent = await service.createTodo({
+          title: "父项",
+          due_date: "2026-12-12",
+        });
+        const childA = await service.createTodo({
+          title: "子项 A",
+          parent_id: cascadedParent.id,
+        });
+        const childB = await service.createTodo({
+          title: "子项 B",
+          parent_id: cascadedParent.id,
+        });
+        // One child done is not enough: the parent must stay open until the
+        // last one closes, then close itself.
+        const partial = await service.setTodoDone(childB.id, true);
+        const parentOnPartial = (await service.listTodos()).find(
+          (item) => item.id === cascadedParent.id,
+        );
+        const finalStep = await service.setTodoDone(childA.id, true);
+        const parentAfterCascade = (await service.listTodos()).find(
+          (item) => item.id === cascadedParent.id,
+        );
+        const removedWithParent = await service.deleteTodo(cascadedParent.id);
+        const afterDelete = await service.listTodos();
+        const cleared = await service.clearDoneTodos();
+        const afterClear = await service.listTodos();
+        const todos = {
+          ok:
+            createdFirst.title === "写周报" &&
+            !createdFirst.done &&
+            createdFirst.done_at === null &&
+            createdSecond.priority === 3 &&
+            createdSecond.tags[0] === "工作" &&
+            patched.notes === "备注内容" &&
+            patched.due_date === "2026-12-11" &&
+            withProgress.progress.length === 1 &&
+            withProgress.progress[0].text === "写完一半" &&
+            childDone.item.done &&
+            childDone.item.done_at !== null &&
+            partial.cascaded.length === 0 &&
+            parentOnPartial?.done === false &&
+            finalStep.cascaded.some(
+              (item) => item.id === cascadedParent.id && item.done,
+            ) &&
+            parentAfterCascade?.done === true &&
+            removedWithParent === 3 &&
+            afterDelete.length === 2 &&
+            cleared === 1 &&
+            afterClear.length === 1,
+          created: [createdFirst, createdSecond],
+          patched,
+          progress: withProgress.progress.length,
+          parentOnPartial: parentOnPartial?.done ?? null,
+          cascadedOnFinal: finalStep.cascaded.length,
+          parentDoneAfterCascade: parentAfterCascade?.done ?? null,
+          removedWithParent,
+          afterDelete: afterDelete.length,
+          cleared,
+          afterClear: afterClear.length,
+        };
         await invoke("smoke_complete", {
           result: {
             ok:
               interactions.ok &&
+              todos.ok &&
               status.paused &&
               !resumed.paused &&
               paused.paused &&
@@ -358,6 +470,7 @@ export default function App() {
               report.current.totals.clicks === 3 &&
               after.current.totals.total === 10,
             interactions,
+            todos,
             desktop: service.desktop,
             status,
             resumed,
@@ -394,6 +507,13 @@ export default function App() {
     const edge = dark ? 0.1 + strength * 0.18 : 0.34 + strength * 0.38;
     const optics = { ...blurOptics(blur), ...frostedOptics(frosted) };
     const saturation = dark ? 118 + transparency * 22 : 124 + transparency * 28;
+    // Panels and cards need a floor: at low glass strength the raw fill drops
+    // under ~8% white and the page backdrop shows through them.
+    const surface = dark
+      ? Math.max(0.075, fill + 0.03)
+      : Math.max(0.3, fill + 0.06);
+    root.style.setProperty("--glass-surface", surface.toFixed(3));
+    root.style.setProperty("--glass-surface-soft", (surface * 0.68).toFixed(3));
     root.style.setProperty("--glass-fill", fill.toFixed(3));
     root.style.setProperty("--glass-fill-mid", (fill * 0.72).toFixed(3));
     root.style.setProperty("--glass-fill-soft", soft.toFixed(3));
@@ -879,7 +999,9 @@ export default function App() {
                           ? "应用处于前台的时间——不要求输入，看完就读懂你的屏幕时间。"
                           : page === "sessions"
                             ? "以输入活动划分会话，回看一天中的连续工作片段。"
-                            : "把工作台调整成你喜欢的样子。"}
+                            : page === "todos"
+                              ? "与统计并排放的本地清单——只存本机，不记录输入内容。"
+                              : "把工作台调整成你喜欢的样子。"}
               </p>
             </div>
           </div>
@@ -911,7 +1033,7 @@ export default function App() {
               </button>
             </div>
           )}
-          {page !== "settings" && page !== "foreground" && (
+          {page !== "settings" && page !== "foreground" && page !== "todos" && (
             <div className="range-bar">
               <div className="range-control">
                 {RANGE_PRESETS.map((preset) => (
@@ -1189,6 +1311,79 @@ export default function App() {
                     )}
                   </Panel>
                 )}
+                {settingsTab === "startup" && (
+                  <Panel title="待办提醒" eyebrow="REMINDERS">
+                    <div className="setting-row">
+                      <div>
+                        <b>桌面提醒</b>
+                        <p>
+                          截止时间临近时弹出 Windows 通知。窗口收进托盘时同样会提醒；
+                          没有窗口可见也不会有任何界面轮询，只在到点的那一刻被唤醒。
+                        </p>
+                      </div>
+                      <button
+                        className={"switch " + (reminders.enabled ? "on" : "")}
+                        role="switch"
+                        aria-label="桌面提醒"
+                        aria-checked={reminders.enabled}
+                        disabled={!service.desktop || !remindersReady}
+                        onClick={() =>
+                          void act(
+                            async () => {
+                              const next = await service.setReminderSettings(
+                                !reminders.enabled,
+                                reminders.lead_minutes,
+                              );
+                              setReminders(next);
+                            },
+                            reminders.enabled ? "已关闭桌面提醒" : "已开启桌面提醒",
+                          )
+                        }
+                      >
+                        <i />
+                      </button>
+                    </div>
+                    <div className="setting-row glass-setting">
+                      <div>
+                        <b>提前提醒</b>
+                        <p>
+                          在截止时间前多少分钟先提醒一次；到点本身还会再提醒一次。
+                          5–240 分钟。
+                        </p>
+                      </div>
+                      <div className="glass-control">
+                        <output>{reminders.lead_minutes} 分钟</output>
+                        <input
+                          className="glass-range"
+                          aria-label="提前提醒分钟数"
+                          type="range"
+                          min="5"
+                          max="120"
+                          step="5"
+                          value={reminders.lead_minutes}
+                          disabled={!service.desktop || !remindersReady}
+                          onChange={(e) => {
+                            const lead = Number(e.target.value);
+                            setReminders({ ...reminders, lead_minutes: lead });
+                          }}
+                          onPointerUp={() =>
+                            void act(async () => {
+                              const next = await service.setReminderSettings(
+                                reminders.enabled,
+                                reminders.lead_minutes,
+                              );
+                              setReminders(next);
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <Note>
+                      提醒按截止日期与时间计算；只填日期时算到当天 23:59。已完成的条目不提醒，
+                      重启后不再补发已错过的提醒。
+                    </Note>
+                  </Panel>
+                )}
                 {settingsTab === "storage" && (
                   <Panel title="采集与存储" eyebrow="LOCAL FIRST">
                     <dl className="storage-info">
@@ -1278,6 +1473,36 @@ export default function App() {
                         导入 JSON
                       </button>
                     </div>
+                    <div className="button-row" style={{ marginTop: 18 }}>
+                      <button
+                        className="secondary-button"
+                        onClick={async () => {
+                          try {
+                            const ok = await service.exportTodosFile();
+                            if (ok) setToast("待办清单已导出");
+                          } catch (e) {
+                            setToast("导出失败：" + String(e));
+                          }
+                        }}
+                      >
+                        <Download size={15} />
+                        导出待办
+                      </button>
+                      <button
+                        className="secondary-button"
+                        onClick={async () => {
+                          try {
+                            const count = await service.importTodosFile();
+                            if (count !== null) setToast("已导入 " + count + " 条待办");
+                          } catch (e) {
+                            setToast("导入失败：" + String(e));
+                          }
+                        }}
+                      >
+                        <Upload size={15} />
+                        导入待办
+                      </button>
+                    </div>
                     <Note>
                       分钟活动明细保存在
                       activity.sqlite，仅本机存储，暂不参与原有 MongoDB
@@ -1358,6 +1583,8 @@ export default function App() {
                 )}
               </div>
             </>
+          ) : page === "todos" ? (
+            <TodoPage />
           ) : loading && !report ? (
             <div className="loading-state">
               <RefreshCw size={24} className="spinning" />
@@ -2126,8 +2353,8 @@ export default function App() {
               const start = String(data.get("start")),
                 end = String(data.get("end"));
               if (
-                !start ||
-                !end ||
+                !isValidDateKey(start) ||
+                !isValidDateKey(end) ||
                 start > end ||
                 end > today ||
                 (new Date(end).getTime() - new Date(start).getTime()) /

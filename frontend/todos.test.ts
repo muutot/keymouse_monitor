@@ -1,0 +1,301 @@
+import { describe, expect, it } from "vitest";
+import {
+  TODO_TITLE_MAX,
+  bucketByDay,
+  buildTodoTree,
+  calendarWindow,
+  childProgress,
+  dueState,
+  filterTodos,
+  formatDueLabel,
+  formatTodoTime,
+  monthGrid,
+  parseTags,
+  shiftAnchor,
+  splitTodos,
+  todoStats,
+  todayKeyOf,
+  validateDueDate,
+  validateDueTime,
+  leadUnitFor,
+  leadToSeconds,
+  validateTags,
+  validateTodoTitle,
+} from "./todos";
+import type { TodoItem } from "./types";
+
+const item = (over: Partial<TodoItem> & { id: string }): TodoItem => ({
+  title: over.id,
+  notes: "",
+  done: false,
+  created_at: "2026-12-09T09:00:00+08:00",
+  done_at: null,
+  due_date: null,
+  due_time: null,
+  repeat_rule: null,
+  duration_minutes: null,
+  reminder_lead_seconds: null,
+  priority: 0,
+  tags: [],
+  parent_id: null,
+  progress: [],
+  ...over,
+});
+
+describe("待办字段校验（与 Rust 侧同规则）", () => {
+  it("标题去空白后为空则拒绝", () => {
+    expect(validateTodoTitle("   ")).toBe("待办内容不能为空");
+    expect(validateTodoTitle("")).toBe("待办内容不能为空");
+  });
+
+  it("标题按字符计数，200 可以、201 拒绝", () => {
+    expect(validateTodoTitle("待".repeat(TODO_TITLE_MAX))).toBeNull();
+    expect(validateTodoTitle("待".repeat(TODO_TITLE_MAX + 1))).toBe(
+      "待办内容最多 200 个字符",
+    );
+  });
+
+  it("截止日期必须是真实日历日", () => {
+    expect(validateDueDate("2026-12-10")).toBeNull();
+    expect(validateDueDate("")).toBeNull();
+    expect(validateDueDate("2026-02-30")).toBe("截止日期格式应为 YYYY-MM-DD");
+    expect(validateDueDate("2026-1-1")).toBe("截止日期格式应为 YYYY-MM-DD");
+  });
+
+  it("截止时间接受 HH:MM 与 HH:MM:SS（均两位补零 24 小时制）", () => {
+    expect(validateDueTime("")).toBeNull();
+    expect(validateDueTime("00:00")).toBeNull();
+    expect(validateDueTime("23:59")).toBeNull();
+    expect(validateDueTime("09:30:15")).toBeNull();
+    expect(validateDueTime("9:00")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
+    expect(validateDueTime("24:00")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
+    expect(validateDueTime("12:60")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
+    expect(validateDueTime("12:30:60")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
+  });
+
+  it("标签拆分去重并保留首次出现顺序", () => {
+    expect(parseTags(" 工作, 本周 ，工作 ")).toEqual(["工作", "本周"]);
+    expect(parseTags("")).toEqual([]);
+    expect(parseTags("a b\tc")).toEqual(["a", "b", "c"]);
+  });
+
+  it("标签数量与单个长度有上限", () => {
+    expect(validateTags(["a", "b"])).toBeNull();
+    expect(validateTags(Array.from({ length: 9 }, (_, i) => `t${i}`))).toBe(
+      "标签最多 8 个",
+    );
+    expect(validateTags(["标".repeat(25)])).toBe("单个标签最多 24 个字符");
+  });
+});
+
+describe("到期状态", () => {
+  const now = new Date("2026-12-09T12:00:00+08:00");
+
+  it("无截止日期不算到期", () => {
+    expect(dueState(item({ id: "a" }), now)).toBe("none");
+  });
+
+  it("过去的日子是逾期，今天到期是 today，明天是 soon", () => {
+    expect(dueState(item({ id: "a", due_date: "2026-12-08" }), now)).toBe(
+      "overdue",
+    );
+    expect(dueState(item({ id: "b", due_date: "2026-12-09" }), now)).toBe(
+      "today",
+    );
+    expect(dueState(item({ id: "c", due_date: "2026-12-10" }), now)).toBe(
+      "soon",
+    );
+    expect(dueState(item({ id: "d", due_date: "2026-12-20" }), now)).toBe(
+      "later",
+    );
+  });
+
+  it("今天到期但填了已过的时间算逾期", () => {
+    expect(
+      dueState(item({ id: "a", due_date: "2026-12-09", due_time: "09:00" }), now),
+    ).toBe("overdue");
+    expect(
+      dueState(item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }), now),
+    ).toBe("today");
+  });
+
+  it("截止标签对今天/明天用相对说法", () => {
+    expect(formatDueLabel(item({ id: "a", due_date: "2026-12-09" }), now)).toBe(
+      "今天",
+    );
+    expect(
+      formatDueLabel(item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }), now),
+    ).toBe("今天 18:00");
+    expect(formatDueLabel(item({ id: "c", due_date: "2026-12-10" }), now)).toBe(
+      "明天",
+    );
+    expect(formatDueLabel(item({ id: "d", due_date: "2025-01-02" }), now)).toBe(
+      "2025-01-02",
+    );
+  });
+});
+
+describe("提前提醒单位换算", () => {
+  it("存储秒反推最大整数单位", () => {
+    expect(leadUnitFor(90)).toEqual({ value: "90", unit: "second" });
+    expect(leadUnitFor(180)).toEqual({ value: "3", unit: "minute" });
+    expect(leadUnitFor(7200)).toEqual({ value: "2", unit: "hour" });
+    expect(leadUnitFor(172800)).toEqual({ value: "2", unit: "day" });
+  });
+
+  it("数值+单位换算成存储的秒", () => {
+    expect(leadToSeconds("30", "second")).toBe(30);
+    expect(leadToSeconds("3", "minute")).toBe(180);
+    expect(leadToSeconds("2", "hour")).toBe(7200);
+    expect(leadToSeconds("1", "day")).toBe(86400);
+    expect(leadToSeconds("", "hour")).toBeNull();
+  });
+});
+
+describe("父子结构与统计", () => {
+  const parent = item({ id: "p", title: "写周报" });
+  const kidA = item({ id: "a", parent_id: "p", done: true, done_at: "2026-12-09T10:00:00+08:00" });
+  const kidB = item({ id: "b", parent_id: "p" });
+  const orphan = item({ id: "o", parent_id: "gone" });
+
+  it("按 parent_id 组装成一层树", () => {
+    const tree = buildTodoTree([parent, kidA, kidB, orphan]);
+    expect(tree).toHaveLength(2);
+    expect(tree[0].parent.id).toBe("p");
+    expect(tree[0].children.map((c) => c.id)).toEqual(["a", "b"]);
+  });
+
+  it("孤儿子项被提升为顶层行而不是被丢掉", () => {
+    const tree = buildTodoTree([parent, orphan]);
+    expect(tree.map((t) => t.parent.id)).toEqual(["p", "o"]);
+  });
+
+  it("子项完成比例", () => {
+    expect(childProgress([kidA, kidB])).toBe(0.5);
+    expect(childProgress([])).toBe(0);
+  });
+
+  it("统计待完成/已完成/过期/今日到期", () => {
+    const now = new Date("2026-12-09T12:00:00+08:00");
+    const stats = todoStats(
+      [
+        item({ id: "x", due_date: "2026-12-08" }),
+        item({ id: "y", due_date: "2026-12-09" }),
+        item({ id: "z", done: true, done_at: "2026-12-09T11:00:00+08:00" }),
+        item({ id: "w" }),
+      ],
+      now,
+    );
+    expect(stats).toEqual({
+      active: 3,
+      done: 1,
+      doneToday: 1,
+      overdue: 1,
+      dueToday: 1,
+      progressToday: 0,
+    });
+  });
+
+  it("今天写入的进展计入 progressToday", () => {
+    const now = new Date();
+    const stats = todoStats(
+      [
+        item({
+          id: "x",
+          progress: [{ at: `${todayKeyOf(now)}T09:00:00`, text: "一条" }],
+        }),
+      ],
+      now,
+    );
+    expect(stats.progressToday).toBe(1);
+  });
+
+  it("未完成与已完成分组保留原顺序", () => {
+    const groups = splitTodos([parent, kidA]);
+    expect(groups.active.map((i) => i.id)).toEqual(["p"]);
+    expect(groups.done.map((i) => i.id)).toEqual(["a"]);
+  });
+});
+
+describe("搜索", () => {
+  const items = [
+    item({ id: "a", title: "写周报" }),
+    item({ id: "b", title: "Review PR", notes: "看看 周报 相关改动" }),
+    item({ id: "c", title: "整理", tags: ["周报"] }),
+  ];
+
+  it("匹配标题、备注与标签，且不改顺序", () => {
+    expect(filterTodos(items, "").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(filterTodos(items, "周报").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(filterTodos(items, "review").map((i) => i.id)).toEqual(["b"]);
+    expect(filterTodos(items, "zzz")).toEqual([]);
+  });
+});
+
+describe("日历分桶", () => {
+  it("一周从周一开始", () => {
+    expect(calendarWindow("week", "2026-12-09")).toEqual({
+      start: "2026-12-07",
+      end: "2026-12-13",
+    });
+  });
+
+  it("月窗口覆盖整月", () => {
+    expect(calendarWindow("month", "2026-12-09")).toEqual({
+      start: "2026-12-01",
+      end: "2026-12-31",
+    });
+    expect(calendarWindow("month", "2026-02-15")).toEqual({
+      start: "2026-02-01",
+      end: "2026-02-28",
+    });
+  });
+
+  it("日/周/月都能前后移动", () => {
+    expect(shiftAnchor("day", "2026-12-09", 1)).toBe("2026-12-10");
+    expect(shiftAnchor("week", "2026-12-09", -1)).toBe("2026-12-02");
+    expect(shiftAnchor("month", "2026-12-09", 1)).toBe("2027-01-09");
+  });
+
+  it("按截止日期落格，无截止日期落在创建当天", () => {
+    const buckets = bucketByDay(
+      [
+        item({ id: "a", due_date: "2026-12-09" }),
+        item({ id: "b", created_at: "2026-12-10T09:00:00+08:00" }),
+        item({ id: "c", due_date: "2026-12-20" }),
+      ],
+      "2026-12-09",
+      "2026-12-13",
+    );
+    expect([...buckets.keys()].sort()).toEqual(["2026-12-09", "2026-12-10"]);
+    expect(buckets.get("2026-12-09")?.map((i) => i.id)).toEqual(["a"]);
+    expect(buckets.get("2026-12-10")?.map((i) => i.id)).toEqual(["b"]);
+  });
+
+  it("月网格是整周对齐的格子", () => {
+    const cells = monthGrid("2026-12-09");
+    expect(cells[0]).toBe("2026-11-30");
+    expect(cells.length % 7).toBe(0);
+    expect(cells).toContain("2026-12-31");
+  });
+
+  it("todayKeyOf 用本机时区", () => {
+    expect(todayKeyOf(new Date(2026, 11, 9))).toBe("2026-12-09");
+  });
+});
+
+describe("时间戳渲染", () => {
+  const now = new Date("2026-12-09T20:00:00+08:00");
+
+  it("今天只显示时刻", () => {
+    expect(formatTodoTime("2026-12-09T09:05:00+08:00", now)).toBe("今天 09:05");
+  });
+
+  it("跨年保留年份，空值与坏值为空串", () => {
+    expect(formatTodoTime("2025-01-02T07:08:00+08:00", now)).toBe(
+      "2025-01-02 07:08",
+    );
+    expect(formatTodoTime(null, now)).toBe("");
+    expect(formatTodoTime("not-a-date", now)).toBe("");
+  });
+});

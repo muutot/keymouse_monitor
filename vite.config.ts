@@ -9,7 +9,16 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/target/**", "**/build/**", "**/src-tauri/**", "**/.git/**"],
+      // Atomic-save temp dirs (".file.css.<pid>.<uuid>.tmpdir") appear next to
+      // the source file; watching them races with the rename and kills the
+      // dev server with EBUSY on Windows.
+      ignored: [
+        "**/target/**",
+        "**/build/**",
+        "**/src-tauri/**",
+        "**/.git/**",
+        "**/.*.tmpdir/**",
+      ],
     },
   },
   build: {

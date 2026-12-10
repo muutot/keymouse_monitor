@@ -24,7 +24,7 @@ html.panel-window #root {
   max-width: none;
   height: 100vh;
   border: 0 !important;
-  border-radius: 20px;
+  border-radius: 8px;
   box-shadow: none !important;
   /* Transparent corners, but an opaque-enough interior for readable text. */
   background:
@@ -285,7 +285,7 @@ html.panel-window #root {
   margin-bottom: 12px;
   padding: 9px 11px;
   border: 1px solid rgba(233, 161, 132, 0.28);
-  border-radius: 10px;
+  border-radius: 8px;
   background: rgba(233, 161, 132, 0.08);
   color: var(--accent-peach);
   font-size: 12px;

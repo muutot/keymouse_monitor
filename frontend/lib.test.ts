@@ -11,6 +11,7 @@ import {
   sessionBuckets,
   sessionHours,
   heatRgb,
+  isValidDateKey,
   startOfWeek,
   startOfMonth,
   presetRange,
@@ -37,6 +38,13 @@ describe("统计口径", () => {
       total: 20,
     }));
   it("零基期不编造增长百分比", () => expect(delta(100, 0)).toBeNull());
+  it("手工输入日期按真实日历校验", () => {
+    expect(isValidDateKey("2026-02-28")).toBe(true);
+    expect(isValidDateKey("2024-02-29")).toBe(true);
+    expect(isValidDateKey("2026-02-31")).toBe(false);
+    expect(isValidDateKey("2026-2-8")).toBe(false);
+    expect(isValidDateKey("not-a-date")).toBe(false);
+  });
   it("日期跨月跨年正确", () => {
     expect(shiftDate("2026-01-01", -1)).toBe("2025-12-31");
     expect(shiftDate("2024-03-01", -1)).toBe("2024-02-29");

@@ -3,9 +3,12 @@ mod app_icons;
 mod desktop_actions;
 mod startup;
 mod stats_events;
+mod toast_identity;
 mod ui_events;
 use desktop_actions::{dispatch, DesktopAction, DesktopActions};
 use keymouse_monitor::runtime::Runtime;
+use keymouse_monitor::todo::{TodoDoneResult, TodoInput, TodoItem, TodoPatch, TodoStore};
+use keymouse_monitor::todo_reminder;
 use serde_json::Value;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -266,6 +269,150 @@ async fn list_unclassified_apps(state: tauri::State<'_, DesktopState>) -> Result
     tauri::async_runtime::spawn_blocking(move || rt.list_unclassified_apps())
         .await
         .map_err(|e| e.to_string())?
+}
+// ---- To-do list ------------------------------------------------------------
+// The store is self-contained (its own mutex, one small JSON file), so these
+// commands run inline instead of bouncing through spawn_blocking.
+#[tauri::command]
+fn list_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
+    state.list()
+}
+#[tauri::command]
+fn create_todo(state: tauri::State<'_, Arc<TodoStore>>, input: TodoInput) -> Result<TodoItem, String> {
+    state.create(input)
+}
+#[tauri::command]
+fn update_todo(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    id: String,
+    patch: TodoPatch,
+) -> Result<TodoItem, String> {
+    state.update(&id, patch)
+}
+#[tauri::command]
+fn set_todo_done(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    id: String,
+    done: bool,
+) -> Result<TodoDoneResult, String> {
+    state.set_done(&id, done)
+}
+#[tauri::command]
+fn delete_todo(state: tauri::State<'_, Arc<TodoStore>>, id: String) -> Result<u32, String> {
+    state.delete(&id)
+}
+#[tauri::command]
+fn clear_done_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
+    state.clear_done()
+}
+#[tauri::command]
+fn export_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<String, String> {
+    state.export_json()
+}
+#[tauri::command]
+fn import_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    text: String,
+) -> Result<usize, String> {
+    state.import_json(&text)
+}
+
+/// Settings for desktop reminders. Persisted in `config.json` next to the other
+/// portable settings so the choice survives a restart.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ReminderSettings {
+    enabled: bool,
+    /// How many minutes before a deadline the early reminder fires.
+    lead_minutes: u64,
+}
+
+impl Default for ReminderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            lead_minutes: todo_reminder::DEFAULT_LEAD_MINUTES,
+        }
+    }
+}
+
+struct ReminderState {
+    file: std::path::PathBuf,
+    value: std::sync::Mutex<ReminderSettings>,
+    wake: todo_reminder::ReminderWake,
+}
+
+impl ReminderState {
+    fn get(&self) -> ReminderSettings {
+        self.value.lock().unwrap().clone()
+    }
+    fn save(&self, value: ReminderSettings) -> Result<(), String> {
+        if let Some(parent) = self.file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+        std::fs::write(&self.file, text).map_err(|e| e.to_string())?;
+        *self.value.lock().unwrap() = value;
+        self.wake.poke();
+        Ok(())
+    }
+}
+
+/// Send one desktop notification now. Used by `--notify-test` and by the smoke
+/// run to prove the whole toast path (app id, plugin, Windows delivery) works — a dropped toast is otherwise silent, which reads as "reminders are broken".
+fn deliver_toast(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_reminder_settings(state: tauri::State<'_, ReminderState>) -> ReminderSettings {
+    state.get()
+}
+
+#[tauri::command]
+fn set_reminder_settings(
+    state: tauri::State<'_, ReminderState>,
+    enabled: bool,
+    lead_minutes: u64,
+) -> Result<ReminderSettings, String> {
+    // A zero lead would silently mean "no early reminder", which is what
+    // `enabled: false` already expresses; clamp instead of failing the save.
+    let lead_minutes = lead_minutes.clamp(5, 240);
+    state.save(ReminderSettings {
+        enabled,
+        lead_minutes,
+    })?;
+    Ok(state.get())
+}
+#[tauri::command]
+fn add_todo_progress(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    id: String,
+    text: String,
+) -> Result<TodoItem, String> {
+    state.add_progress(&id, &text)
+}
+#[tauri::command]
+fn update_todo_progress(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    id: String,
+    index: usize,
+    text: String,
+) -> Result<TodoItem, String> {
+    state.update_progress(&id, index, &text)
+}
+#[tauri::command]
+fn delete_todo_progress(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    id: String,
+    index: usize,
+) -> Result<TodoItem, String> {
+    state.delete_progress(&id, index)
 }
 
 #[tauri::command]
@@ -713,6 +860,57 @@ fn main() {
         }
         return;
     }
+    // `--notify-test` proves the toast path end to end (app id registered,
+    // plugin wired, Windows actually showing it) and exits. A dropped toast is
+    // otherwise completely silent, which is indistinguishable from a bug in the
+    // reminder scheduler.
+    if std::env::args().any(|a| a == "--notify-test") {
+        let notify_test = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = notify_test.clone();
+        let app = tauri::Builder::default()
+            .plugin(tauri_plugin_notification::init())
+            .setup(move |app| {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = toast_identity::register(
+                        &app.config().identifier,
+                        "Keymouse",
+                        &exe,
+                    );
+                }
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    // Give Windows a moment to settle the app id before the toast.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    let result = deliver_toast(
+                        &handle,
+                        "Keymouse 提醒测试",
+                        "如果你看到这条通知，桌面提醒可以正常工作。",
+                    );
+                    match &result {
+                        Ok(()) => println!("notify_ok=true"),
+                        Err(error) => println!("notify_ok=false error={error}"),
+                    }
+                    flag.store(result.is_ok(), Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    handle.exit(0);
+                });
+                Ok(())
+            })
+            .build(tauri::generate_context!());
+        match app {
+            Ok(app) => {
+                app.run(|_, _| {});
+                if !notify_test.load(Ordering::SeqCst) {
+                    std::process::exit(3);
+                }
+            }
+            Err(error) => {
+                eprintln!("无法启动通知测试：{error}");
+                std::process::exit(4);
+            }
+        }
+        return;
+    }
     if let Err(error) = startup::verify_permissions() {
         startup::report_error(&error);
         return;
@@ -769,6 +967,7 @@ fn main() {
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             set_input_feedback,
             set_live_key_counts,
@@ -783,6 +982,19 @@ fn main() {
             assign_app_category,
             unassign_app,
             list_unclassified_apps,
+            list_todos,
+            create_todo,
+            update_todo,
+            set_todo_done,
+            delete_todo,
+            clear_done_todos,
+        export_todos,
+        import_todos,
+            add_todo_progress,
+            update_todo_progress,
+            delete_todo_progress,
+            get_reminder_settings,
+            set_reminder_settings,
             get_status,
             set_paused,
             flush_data,
@@ -836,6 +1048,8 @@ fn main() {
                 d.paused = true;
             }
             let panel_placement_file = rt.data_dir.join("panel-placement.json");
+            let todo_file = rt.data_dir.join("todos.json");
+            let data_dir_for_reminders = rt.data_dir.clone();
             app.manage(DesktopState(
                 rt,
                 smoke && !interactive,
@@ -844,8 +1058,61 @@ fn main() {
             ));
             app.manage(MainPlacement::default());
             app.manage(PanelPlacementState::load(panel_placement_file));
+            let todo_store = Arc::new(TodoStore::load(todo_file.clone()));
+            app.manage(todo_store.clone());
             app.manage(ui_events::UiEvents::default());
             app.manage(DesktopActions::start(app.handle().clone()));
+
+            // Desktop reminders. The loop is deadline-driven (it sleeps until the
+            // next due moment or a list change), so an idle list costs no wake-ups
+            // and tray-only mode still gets its reminders.
+            // A toast is dropped silently when the app id is unregistered, so
+            // this has to happen before any reminder can fire.
+            if let Ok(exe) = std::env::current_exe() {
+                if let Err(error) = toast_identity::register(
+                    &app.config().identifier,
+                    "Keymouse",
+                    &exe,
+                ) {
+                    eprintln!("注册通知标识失败：{error}");
+                }
+            }
+            let reminder_file = data_dir_for_reminders.join("reminders.json");
+            let reminder_settings = std::fs::read_to_string(&reminder_file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<ReminderSettings>(&text).ok())
+                .unwrap_or_default();
+            let reminder_store = todo_store.clone();
+            let app_handle = app.handle().clone();
+            let settings_for_loop = reminder_settings.clone();
+            // Spawn on the app's own runtime: `setup` runs synchronously, so
+            // `tokio::spawn` here would panic with "no reactor running".
+            let (reminder_tx, reminder_rx) = tokio::sync::mpsc::channel::<()>(1);
+            let wake = todo_reminder::ReminderWake::new(reminder_tx);
+            tauri::async_runtime::spawn(todo_reminder::run(
+                reminder_store,
+                settings_for_loop.lead_minutes,
+                reminder_rx,
+                move |reminder| {
+                    use tauri_plugin_notification::NotificationExt;
+                    let mut builder = app_handle
+                        .notification()
+                        .builder()
+                        .title(&reminder.title)
+                        .body(&reminder.body);
+                    if let Some(id) = &reminder.todo_id {
+                        builder = builder.extra("todo_id", id.clone());
+                    }
+                    if let Err(error) = builder.show() {
+                        eprintln!("发送桌面提醒失败：{error}");
+                    }
+                },
+            ));
+            app.manage(ReminderState {
+                file: reminder_file,
+                value: std::sync::Mutex::new(reminder_settings),
+                wake,
+            });
 
             let open = MenuItem::with_id(app, "show", "打开 Keymouse", true, None::<&str>)?;
             let overview = MenuItem::with_id(app, "overview", "打开悬浮总览", true, None::<&str>)?;

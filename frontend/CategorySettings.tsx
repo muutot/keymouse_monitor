@@ -379,7 +379,7 @@ export default function CategorySettings({
                         })
                       }
                     >
-                      <X size={14} />
+                      <X size={12} />
                     </button>
                   </div>
                 ))}

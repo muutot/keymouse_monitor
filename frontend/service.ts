@@ -1,5 +1,13 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { ForegroundReport, Report, Status } from "./types";
+import type {
+  ForegroundReport,
+  Report,
+  Status,
+  TodoDoneResult,
+  TodoInput,
+  TodoItem,
+  TodoPatch,
+} from "./types";
 import { demoReport, dateKey, reportCSV } from "./lib";
 export const desktop = isTauri();
 export const initialDemo =
@@ -365,6 +373,82 @@ export async function selectImport(): Promise<string | null> {
   const { readTextFile } = await import("@tauri-apps/plugin-fs");
   return readTextFile(file);
 }
+/** Export the whole todo list to a user-chosen JSON file (desktop) or a
+ * browser download. The text is the same v4 file format used on disk. */
+export async function exportTodosFile(): Promise<boolean> {
+  const name = "keymouse-todos-" + new Date().toISOString().slice(0, 10) + ".json";
+  const text = desktop
+    ? await invoke<string>("export_todos")
+    : JSON.stringify({ version: 4, items: await listTodos() }, null, 2);
+  if (!desktop) {
+    download(text, name, "application/json");
+    return true;
+  }
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+  const file = await save({
+    defaultPath: name,
+    filters: [{ name: "待办清单 JSON", extensions: ["json"] }],
+  });
+  if (!file) return false;
+  await writeTextFile(file, text);
+  return true;
+}
+
+/** Pick a JSON file, replace the whole list, return the imported row count.
+ * null means the user cancelled. Desktop uses the native dialog; the browser
+ * uses a hidden file input for the demo preview. */
+export async function importTodosFile(): Promise<number | null> {
+  let text: string | null;
+  if (desktop) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const file = await open({
+      multiple: false,
+      filters: [{ name: "待办清单 JSON", extensions: ["json"] }],
+    });
+    if (!file) return null;
+    const { readTextFile } = await import("@tauri-apps/plugin-fs");
+    text = await readTextFile(file);
+  } else {
+    text = await new Promise<string | null>((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "application/json,.json";
+      input.onchange = () => {
+        const f = input.files?.[0];
+        if (!f) return resolve(null);
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => resolve(null);
+        reader.readAsText(f);
+      };
+      input.click();
+    });
+  }
+  if (text === null) return null;
+  if (todosDemoNow()) {
+    const parsed = JSON.parse(text);
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    demoItems = items;
+    return items.length;
+  }
+  return invoke<number>("import_todos", { text });
+}
+
+export type ReminderSettings = { enabled: boolean; lead_minutes: number };
+export async function getReminderSettings(): Promise<ReminderSettings> {
+  if (!desktop) return { enabled: false, lead_minutes: 15 };
+  return invoke<ReminderSettings>("get_reminder_settings");
+}
+export async function setReminderSettings(
+  enabled: boolean,
+  leadMinutes: number,
+): Promise<ReminderSettings> {
+  return invoke<ReminderSettings>("set_reminder_settings", {
+    enabled,
+    leadMinutes,
+  });
+}
 export async function getAutostart(): Promise<boolean> {
   if (!desktop) return false;
   return invoke<boolean>("get_autostart");
@@ -385,4 +469,107 @@ export async function setPanelRemember(enabled: boolean): Promise<void> {
 export async function resetPanelPlacement(): Promise<void> {
   if (!desktop) return;
   return invoke("reset_panel_placement");
+}
+/** Opt-in browser fixture for the todo page: ?todos-demo=1. Desktop is untouched. */
+const todosDemoNow = () =>
+  !desktop &&
+  (initialDemo ||
+    new URLSearchParams(location.search).get("todos-demo") === "1" ||
+    (typeof window !== "undefined" && window.localStorage.getItem("todos-demo") === "1"));
+// Debug/inspection hook: set window.__TODO_FIXTURE__ before the app loads to
+// supply exact items for visual verification. Never read in desktop mode.
+declare global { interface Window { __TODO_FIXTURE__?: TodoItem[] } }
+export const todosDemo = todosDemoNow();
+
+let demoItems: TodoItem[] | null = null;
+function daysFromNow(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+function demoItem(
+  id: string,
+  title: string,
+  extra: Partial<TodoItem> = {},
+): TodoItem {
+  return {
+    id, title, notes: "", done: false,
+    created_at: new Date().toISOString(), done_at: null,
+    due_date: null, due_time: null, repeat_rule: null,
+    duration_minutes: null, reminder_lead_seconds: null,
+    priority: 0, tags: [], parent_id: null, progress: [], ...extra,
+  };
+}
+function demoFixtures(): TodoItem[] {
+  if (demoItems) return demoItems;
+  demoItems = [
+    demoItem("t1", "修复登录超时", { due_date: daysFromNow(-1), priority: 3, tags: ["线上"] }),
+    demoItem("t2", "季度规划", { due_date: daysFromNow(5), priority: 2, tags: ["规划"] }),
+    demoItem("t3", "回复邮件", { due_date: daysFromNow(0), priority: 1 }),
+    demoItem("t4", "读技术文章", { priority: 0 }),
+    demoItem("t5", "升级依赖", { due_date: daysFromNow(2), priority: 2, duration_minutes: 90, reminder_lead_seconds: 30, repeat_rule: "weekly" }),
+  ];
+  return demoItems;
+}
+
+export async function listTodos(): Promise<TodoItem[]> {
+  if (!desktop) return todosDemoNow() ? (window.__TODO_FIXTURE__ ?? demoFixtures()) : [];
+  return invoke<TodoItem[]>("list_todos");
+}
+export async function createTodo(input: TodoInput): Promise<TodoItem> {
+  if (todosDemoNow()) {
+    const item = demoItem("demo-" + Date.now(), input.title, input as Partial<TodoItem>);
+    demoFixtures().push(item);
+    return item;
+  }
+  return invoke<TodoItem>("create_todo", { input });
+}
+export async function updateTodo(
+  id: string,
+  patch: TodoPatch,
+): Promise<TodoItem> {
+  if (todosDemoNow()) {
+    const item = demoFixtures().find((i) => i.id === id);
+    if (item) Object.assign(item, patch);
+    return item as TodoItem;
+  }
+  return invoke<TodoItem>("update_todo", { id, patch });
+}
+export async function setTodoDone(
+  id: string,
+  done: boolean,
+): Promise<TodoDoneResult> {
+  if (todosDemoNow()) {
+    const item = demoFixtures().find((i) => i.id === id);
+    if (item) { item.done = done; item.done_at = done ? new Date().toISOString() : null; }
+    return { item: item as TodoItem, cascaded: [] };
+  }
+  return invoke<TodoDoneResult>("set_todo_done", { id, done });
+}
+/** Returns how many rows went away with it (a parent takes its children). */
+export async function deleteTodo(id: string): Promise<number> {
+  return invoke<number>("delete_todo", { id });
+}
+export async function clearDoneTodos(): Promise<number> {
+  if (!desktop) return 0;
+  return invoke<number>("clear_done_todos");
+}
+export async function addTodoProgress(
+  id: string,
+  text: string,
+): Promise<TodoItem> {
+  return invoke<TodoItem>("add_todo_progress", { id, text });
+}
+export async function updateTodoProgress(
+  id: string,
+  index: number,
+  text: string,
+): Promise<TodoItem> {
+  return invoke<TodoItem>("update_todo_progress", { id, index, text });
+}
+export async function deleteTodoProgress(
+  id: string,
+  index: number,
+): Promise<TodoItem> {
+  return invoke<TodoItem>("delete_todo_progress", { id, index });
 }

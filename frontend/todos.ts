@@ -1,0 +1,379 @@
+import type { TodoItem } from "./types";
+
+export const TODO_TITLE_MAX = 200;
+export const TODO_NOTES_MAX = 2000;
+export const TODO_TAG_MAX = 24;
+export const TODO_TAGS_MAX = 8;
+export const TODO_PROGRESS_MAX = 500;
+
+/** Priorities the backend accepts; 0 renders as "无优先级". */
+export const PRIORITIES: { value: number; label: string; tone: string }[] = [
+  { value: 0, label: "无", tone: "none" },
+  { value: 1, label: "低", tone: "low" },
+  { value: 2, label: "中", tone: "mid" },
+  { value: 3, label: "高", tone: "high" },
+];
+
+const charCount = (value: string) => [...value].length;
+
+/** Same rules as the Rust validator, so the input can reject before the IPC
+ * round-trip. Counting is by char, not by byte or UTF-16 unit. */
+export function validateTodoTitle(title: string): string | null {
+  const trimmed = title.trim();
+  if (!trimmed) return "待办内容不能为空";
+  if (charCount(trimmed) > TODO_TITLE_MAX)
+    return `待办内容最多 ${TODO_TITLE_MAX} 个字符`;
+  return null;
+}
+
+export function validateTodoNotes(notes: string): string | null {
+  return charCount(notes.trim()) > TODO_NOTES_MAX
+    ? `备注最多 ${TODO_NOTES_MAX} 个字符`
+    : null;
+}
+
+export function validateTodoProgress(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return "进展内容不能为空";
+  return charCount(trimmed) > TODO_PROGRESS_MAX
+    ? `进展内容最多 ${TODO_PROGRESS_MAX} 个字符`
+    : null;
+}
+
+/** `HH:MM` in 24h form, zero padded, 00:00–23:59. Mirrors the Rust parser. */
+export function validateDueTime(time: string): string | null {
+  if (!time) return null;
+  if (!/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(time))
+    return "截止时间格式应为 HH:MM 或 HH:MM:SS";
+  return null;
+}
+
+/** `YYYY-MM-DD` that is also a real calendar day (rejects 2026-02-30). */
+export function validateDueDate(date: string): string | null {
+  if (!date) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+    return "截止日期格式应为 YYYY-MM-DD";
+  const [y, m, d] = date.split("-").map(Number);
+  const probe = new Date(y, m - 1, d);
+  if (
+    probe.getFullYear() !== y ||
+    probe.getMonth() !== m - 1 ||
+    probe.getDate() !== d
+  )
+    return "截止日期格式应为 YYYY-MM-DD";
+  return null;
+}
+
+/** Split a raw tag input on comma / full-width comma / whitespace. */
+export function parseTags(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const piece of raw.split(/[,，\s]+/)) {
+    const tag = piece.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out;
+}
+
+export function validateTags(tags: string[]): string | null {
+  if (tags.length > TODO_TAGS_MAX) return `标签最多 ${TODO_TAGS_MAX} 个`;
+  for (const tag of tags)
+    if (charCount(tag) > TODO_TAG_MAX)
+      return `单个标签最多 ${TODO_TAG_MAX} 个字符`;
+  return null;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Local-time `YYYY-MM-DD`, the one date format the whole todo feature uses. */
+export const todayKeyOf = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayKey = todayKeyOf;
+
+/**
+ * Due-state of one todo. `overdue` is what the workbench counts: an unfinished
+ * item whose due moment has already passed — a due date counts as passed only
+ * after its day ends, a due time as passed at that minute.
+ */
+export type DueState = "none" | "overdue" | "today" | "soon" | "later";
+
+export function dueState(item: TodoItem, now: Date = new Date()): DueState {
+  if (!item.due_date) return "none";
+  const today = todayKey(now);
+  if (item.due_date < today) return "overdue";
+  if (item.due_date === today) {
+    if (item.due_time) {
+      const [h, m] = item.due_time.split(":").map(Number);
+      const at = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        h,
+        m,
+      );
+      return now.getTime() > at.getTime() ? "overdue" : "today";
+    }
+    return "today";
+  }
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  return item.due_date === todayKey(tomorrow) ? "soon" : "later";
+}
+
+/** Narrows the list by view; the sort dropdown is applied separately. */
+export function filterTodos(items: TodoItem[], query: string): TodoItem[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return items;
+  return items.filter((item) => {
+    if (item.title.toLowerCase().includes(needle)) return true;
+    if (item.notes.toLowerCase().includes(needle)) return true;
+    return item.tags.some((tag) => tag.toLowerCase().includes(needle));
+  });
+}
+
+export type TodoTree = { parent: TodoItem; children: TodoItem[] };
+
+/**
+ * Group a flat list into parents with their children. Children keep their
+ * position inside the parent regardless of where they sit in the flat order,
+ * and an orphan child (parent deleted out from under it) is promoted to a
+ * top-level row instead of being dropped.
+ */
+export function buildTodoTree(items: TodoItem[]): TodoTree[] {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const childrenOf = new Map<string, TodoItem[]>();
+  const roots: TodoItem[] = [];
+  for (const item of items) {
+    if (item.parent_id && byId.has(item.parent_id)) {
+      const bucket = childrenOf.get(item.parent_id);
+      if (bucket) bucket.push(item);
+      else childrenOf.set(item.parent_id, [item]);
+    } else {
+      roots.push(item);
+    }
+  }
+  return roots.map((parent) => ({
+    parent,
+    children: childrenOf.get(parent.id) ?? [],
+  }));
+}
+
+export function splitTodos(items: TodoItem[]): {
+  active: TodoItem[];
+  done: TodoItem[];
+} {
+  const active: TodoItem[] = [];
+  const done: TodoItem[] = [];
+  for (const item of items) (item.done ? done : active).push(item);
+  return { active, done };
+}
+
+export type TodoStats = {
+  active: number;
+  done: number;
+  doneToday: number;
+  overdue: number;
+  dueToday: number;
+  progressToday: number;
+};
+
+export function todoStats(items: TodoItem[], now: Date = new Date()): TodoStats {
+  const today = todayKey(now);
+  let active = 0;
+  let doneToday = 0;
+  let overdue = 0;
+  let dueToday = 0;
+  let progressToday = 0;
+  for (const item of items) {
+    for (const entry of item.progress)
+      if (entry.at.slice(0, 10) === today) progressToday++;
+    if (item.done) {
+      const at = item.done_at ? new Date(item.done_at) : null;
+      if (at && !Number.isNaN(at.getTime()) && todayKey(at) === today)
+        doneToday++;
+      continue;
+    }
+    active++;
+    const state = dueState(item, now);
+    if (state === "overdue") overdue++;
+    if (state === "today") dueToday++;
+  }
+  return {
+    active,
+    done: items.length - active,
+    doneToday,
+    overdue,
+    dueToday,
+    progressToday,
+  };
+}
+
+/** Local-time stamp for a row: today collapses to the clock, the current year
+ * drops the year, older entries keep it. Empty string when the stamp is
+ * missing or unparsable — rows never render "Invalid Date". */
+export function formatTodoTime(
+  iso: string | null,
+  now: Date = new Date(),
+): string {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const clock = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  if (todayKey(at) === todayKey(now)) return `今天 ${clock}`;
+  const day = `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return at.getFullYear() === now.getFullYear()
+    ? `${day} ${clock}`
+    : `${at.getFullYear()}-${day} ${clock}`;
+}
+
+/** `2026-12-10` → `12-10`; adds the year only when it is not the current one. */
+export function formatDueLabel(
+  item: TodoItem,
+  now: Date = new Date(),
+): string {
+  if (!item.due_date) return "";
+  const [, m, d] = item.due_date.split("-");
+  const short = `${m}-${d}`;
+  const withTime = item.due_time ? `${short} ${item.due_time}` : short;
+  const yearPrefix =
+    item.due_date.slice(0, 4) === String(now.getFullYear()) ? "" : `${item.due_date.slice(0, 4)}-`;
+  const today = todayKey(now);
+  if (item.due_date === today) return item.due_time ? `今天 ${item.due_time}` : "今天";
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (item.due_date === todayKey(tomorrow)) return `明天 ${item.due_time ?? ""}`.trim();
+  return `${yearPrefix}${withTime}`;
+}
+
+/** Completion ratio of a parent, 0 when it has no children. */
+export function childProgress(children: TodoItem[]): number {
+  if (children.length === 0) return 0;
+  return children.filter((child) => child.done).length / children.length;
+}
+
+// ---- Calendar bucketing ----------------------------------------------------
+
+export type CalendarScale = "day" | "week" | "month";
+
+export const CALENDAR_SCALES: { value: CalendarScale; label: string }[] = [
+  { value: "day", label: "日" },
+  { value: "week", label: "周" },
+  { value: "month", label: "月" },
+];
+
+/** Monday-based week start, matching the app's other date math. */
+export function weekStart(date: string): string {
+  const d = new Date(date + "T12:00:00");
+  const weekday = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - weekday);
+  return todayKey(d);
+}
+
+export function shiftDay(date: string, days: number): string {
+  const d = new Date(date + "T12:00:00");
+  d.setDate(d.getDate() + days);
+  return todayKey(d);
+}
+
+/** Inclusive [start, end] window the calendar shows for a scale + anchor. */
+export function calendarWindow(
+  scale: CalendarScale,
+  anchor: string,
+): { start: string; end: string } {
+  if (scale === "day") return { start: anchor, end: anchor };
+  if (scale === "week") {
+    const start = weekStart(anchor);
+    return { start, end: shiftDay(start, 6) };
+  }
+  const start = anchor.slice(0, 7) + "-01";
+  const d = new Date(start + "T12:00:00");
+  d.setMonth(d.getMonth() + 1);
+  d.setDate(0);
+  return { start, end: todayKey(d) };
+}
+
+/** Move the anchor one window forward/backward. */
+export function shiftAnchor(
+  scale: CalendarScale,
+  anchor: string,
+  step: number,
+): string {
+  if (scale === "day") return shiftDay(anchor, step);
+  if (scale === "week") return shiftDay(anchor, step * 7);
+  // Keep the day-of-month so paging months does not silently reset the
+  // anchor to the 1st; a day the target month lacks clamps to its last day.
+  const [y, m, day] = anchor.split("-").map(Number);
+  const d = new Date(y, m - 1 + step, 1, 12);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, lastDay));
+  return todayKey(d);
+}
+
+export function calendarTitle(
+  scale: CalendarScale,
+  anchor: string,
+  now: Date = new Date(),
+): string {
+  if (scale === "day") {
+    const { start } = calendarWindow(scale, anchor);
+    return start === todayKey(now)
+      ? `今天 · ${start.replaceAll("-", ".")}`
+      : start.replaceAll("-", ".");
+  }
+  const { start, end } = calendarWindow(scale, anchor);
+  return `${start.replaceAll("-", ".")} — ${end.replaceAll("-", ".")}`;
+}
+
+/**
+ * Bucket todos by the day they belong on: the due date when set, otherwise
+ * creation day. Items outside the window are dropped, so the caller can render
+ * exactly what the range holds. Undated-but-created-inside items stay in, which
+ * is what makes "what did I add that week" answerable.
+ */
+export function bucketByDay(
+  items: TodoItem[],
+  start: string,
+  end: string,
+): Map<string, TodoItem[]> {
+  const buckets = new Map<string, TodoItem[]>();
+  for (const item of items) {
+    const day = item.due_date ?? item.created_at.slice(0, 10);
+    if (day < start || day > end) continue;
+    const bucket = buckets.get(day);
+    if (bucket) bucket.push(item);
+    else buckets.set(day, [item]);
+  }
+  return buckets;
+}
+
+/** Every cell of a month grid, Monday-first, padded to whole weeks. */
+export function monthGrid(anchor: string): string[] {
+  const { start, end } = calendarWindow("month", anchor);
+  const gridStart = weekStart(start);
+  const cells: string[] = [];
+  for (let day = gridStart; day <= end || cells.length % 7 !== 0; day = shiftDay(day, 1)) {
+    cells.push(day);
+    if (cells.length > 42) break;
+  }
+  return cells;
+}
+
+/** Lead-time units for the detail editor; stored value is always minutes. */
+export type LeadUnit = "second" | "minute" | "hour" | "day";
+export const LEAD_UNIT_SECONDS: Record<LeadUnit, number> = { second: 1, minute: 60, hour: 3600, day: 86400 };
+/** Pick the largest whole unit so 7200 -> "2 小时", 90 -> "90 秒". */
+export function leadUnitFor(seconds: number): { value: string; unit: LeadUnit } {
+  if (seconds > 0 && seconds % 86400 === 0) return { value: String(seconds / 86400), unit: "day" };
+  if (seconds > 0 && seconds % 3600 === 0) return { value: String(seconds / 3600), unit: "hour" };
+  if (seconds > 0 && seconds % 60 === 0) return { value: String(seconds / 60), unit: "minute" };
+  return { value: String(seconds), unit: "second" };
+}
+/** Convert an editor value+unit to the stored second count. */
+export function leadToSeconds(value: string, unit: LeadUnit): number | null {
+  if (!value) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(n * LEAD_UNIT_SECONDS[unit]);
+}
