@@ -1,3 +1,17 @@
+## [3.5.0]
+
+- (todos) Sub-items can be edited in place and reordered with explicit up/down controls;
+  their chosen order persists in `todos.json` v6, and files from older builds keep their
+  existing sibling order on load. Weekly done/active text lists select whole
+  parent/child groups and indent only the matching week's progress notes — ([`720535f`](https://github.com/muutot/keymouse_monitor/commit/720535f), [`52e80ef`](https://github.com/muutot/keymouse_monitor/commit/52e80ef), [`239c644`](https://github.com/muutot/keymouse_monitor/commit/239c644), [`b8a74e9`](https://github.com/muutot/keymouse_monitor/commit/b8a74e9), [`4144aaa`](https://github.com/muutot/keymouse_monitor/commit/4144aaa))
+- (categories) Renamed apps can be merged into an existing identity from settings:
+  historical foreground time, case variants and the category index all move to the
+  target in one transaction — ([`720535f`](https://github.com/muutot/keymouse_monitor/commit/720535f), [`a0a754f`](https://github.com/muutot/keymouse_monitor/commit/a0a754f), [`4806de7`](https://github.com/muutot/keymouse_monitor/commit/4806de7))
+- (desktop) The app is now branded FlowDesk in the UI, tray and installer, with code
+  identifiers renamed accordingly; legacy config names, backup schemas, registry values
+  and environment variables remain readable — [`a8d404e`](https://github.com/muutot/keymouse_monitor/commit/a8d404e)
+- (desktop) Replaced the branded background icon with a transparent purple-to-teal line-art monitor, keyboard and mouse mark, regenerating the ICO and tray PNGs — [`41e6acd`](https://github.com/muutot/keymouse_monitor/commit/41e6acd)
+
 ## [3.4.0]
 
 - Added a local to-do area beside the statistics, stored in `todos.json` and split into four views: a workbench (today's input next to what is due or overdue), a day/week/month calendar, four-quadrant prioritization, and a flat list with search and smart filters. Items carry priority, tags, notes, an optional due date plus time, an append-only progress log, and one level of sub-tasks with completion cascading both ways. Export/import lives in settings; browser previews get deterministic fixtures without touching desktop data.

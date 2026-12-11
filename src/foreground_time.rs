@@ -677,25 +677,29 @@ impl UsageStore {
         // case from older builds). Fold every variant into the target's exact
         // spelling, otherwise SQLite would keep "New Tool.exe" and
         // "new tool.exe" as two separate report rows after the merge.
-        let daily_rows: Vec<(String, String, i64)> = {
-            let conn = self.conn.lock();
-            let mut stmt = conn
-                .prepare("SELECT local_date, process_name, seconds FROM daily_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE")
+        //
+        // Reading and rewriting under one lock and one transaction: a sealed
+        // session landing between the read and the delete would otherwise be
+        // lost, and a failed rewrite would leave the two tables disagreeing.
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let daily_rows: Vec<(String, i64)> = {
+            let mut stmt = tx
+                .prepare("SELECT local_date, SUM(seconds) FROM daily_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE GROUP BY local_date")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
             rows
         };
-        let hourly_rows: Vec<(String, i64, String, i64)> = {
-            let conn = self.conn.lock();
-            let mut stmt = conn
-                .prepare("SELECT local_date, local_hour, process_name, seconds FROM hourly_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE")
+        let hourly_rows: Vec<(String, i64, i64)> = {
+            let mut stmt = tx
+                .prepare("SELECT local_date, local_hour, SUM(seconds) FROM hourly_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE GROUP BY local_date, local_hour")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
@@ -705,8 +709,6 @@ impl UsageStore {
             .categories
             .category_of(to)
             .unwrap_or_else(|| categorize(to).as_str().to_string());
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
         // Remove every variant first, then reinsert the summed buckets under
         // one canonical name. Inserting before the delete would erase rows
         // whose old spelling happened to match the target case-insensitively.
@@ -720,7 +722,7 @@ impl UsageStore {
             params![from, to],
         )
         .map_err(|e| e.to_string())?;
-        for (date, _old_name, seconds) in daily_rows {
+        for (date, seconds) in daily_rows {
             tx.execute(
                 "INSERT INTO daily_usage(local_date, process_name, seconds, category)
                  VALUES(?1,?2,?3,?4)",
@@ -728,7 +730,7 @@ impl UsageStore {
             )
             .map_err(|e| e.to_string())?;
         }
-        for (date, hour, _old_name, seconds) in hourly_rows {
+        for (date, hour, seconds) in hourly_rows {
             tx.execute(
                 "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
                  VALUES(?1,?2,?3,?4)",
@@ -1414,6 +1416,30 @@ mod tests {
             .sum();
         assert_eq!(hour_total, 30, "hourly samples must follow the renamed app");
         assert!(store.merge_app_time("New Tool.exe", "New Tool.exe").is_err());
+    }
+
+    #[test]
+    fn merge_app_time_sums_buckets_both_apps_share() {
+        let store = test_store();
+        // The common rename case: both spellings were used on the same day and
+        // in the same hour, so the rewrite has to add buckets, not replace them.
+        store.add("Old Tool.exe", "2026-11-28", 120).unwrap();
+        store.add("New Tool.exe", "2026-11-28", 60).unwrap();
+        store.add_at("Old Tool.exe", 1_795_795_200 + 8 * 3600, 30).unwrap();
+        store.add_at("New Tool.exe", 1_795_795_200 + 8 * 3600, 15).unwrap();
+        store.merge_app_time("old tool.exe", "New Tool.exe").unwrap();
+
+        let daily = store.report("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(daily.len(), 1, "one row under the target's exact spelling");
+        assert_eq!(daily[0].app, "New Tool.exe");
+        assert_eq!(daily[0].seconds, 120 + 60 + 30 + 15);
+
+        let hours = store.report_by_hour("2026-11-28").unwrap();
+        let hour_total: u64 = hours
+            .iter()
+            .flat_map(|h| h.categories.iter().map(|c| c.seconds))
+            .sum();
+        assert_eq!(hour_total, 45, "both apps' hourly samples must add up");
     }
 
     #[test]
