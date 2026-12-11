@@ -184,6 +184,10 @@ function Dialog({
     </dialog>
   );
 }
+function stored(key: string): string | null {
+  return localStorage.getItem("flowdesk-" + key) ?? localStorage.getItem("keymouse-" + key);
+}
+
 export default function App() {
   const panelMode =
     window.location.hash === "#panel" ||
@@ -244,19 +248,19 @@ export default function App() {
   const [limit, setLimit] = useState<LimitValue>(5);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [theme, setTheme] = useState(
-    () => localStorage.getItem("keymouse-theme-v3") ?? "dark",
+    () => stored("theme-v3") ?? "dark",
   );
   const [glass, setGlass] = useState(() => {
-    const raw = localStorage.getItem("keymouse-glass");
+    const raw = stored("glass");
     if (raw === null) return 70;
     const saved = Number(raw);
     return Number.isFinite(saved) ? Math.min(90, Math.max(0, saved)) : 70;
   });
   const [still, setStill] = useState(
-    () => localStorage.getItem("keymouse-still") === "true",
+    () => stored("still") === "true",
   );
   const [keyAnimation, setKeyAnimation] = useState(
-    () => localStorage.getItem("keymouse-key-animation") !== "false",
+    () => stored("key-animation") !== "false",
   );
   const [autostart, setAutostart] = useState(false);
   const [autostartReady, setAutostartReady] = useState(false);
@@ -314,19 +318,19 @@ export default function App() {
       });
   }, []);
   useEffect(() => {
-    localStorage.setItem("keymouse-key-animation", String(keyAnimation));
+    localStorage.setItem("flowdesk-key-animation", String(keyAnimation));
   }, [keyAnimation]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === "keymouse-key-animation")
+      if (event.key === "flowdesk-key-animation")
         setKeyAnimation(event.newValue !== "false");
-      if (event.key === "keymouse-still") setStill(event.newValue === "true");
+      if (event.key === "flowdesk-still") setStill(event.newValue === "true");
       // Appearance preferences: another window (main ↔ floating panel)
       // wrote a new value. Re-parse through the same readers used on mount
       // so migration and clamping stay consistent. `event.newValue === null`
       // means the other window cleared the key; fall back to defaults.
-      if (event.key === "keymouse-theme-v3") setTheme(event.newValue ?? "dark");
-      if (event.key === "keymouse-glass") {
+      if (event.key === "flowdesk-theme-v3") setTheme(event.newValue ?? "dark");
+      if (event.key === "flowdesk-glass") {
         const saved = event.newValue === null ? null : Number(event.newValue);
         setGlass(
           saved !== null && Number.isFinite(saved)
@@ -334,7 +338,7 @@ export default function App() {
             : 70,
         );
       }
-      if (event.key === "keymouse-blur-strength")
+      if (event.key === "flowdesk-blur-strength")
         setBlur(
           readBlurStrength(
             event.newValue === null
@@ -342,7 +346,7 @@ export default function App() {
               : { getItem: () => event.newValue },
           ),
         );
-      if (event.key === "keymouse-frosted-strength")
+      if (event.key === "flowdesk-frosted-strength")
         setFrosted(
           readFrostedStrength(
             event.newValue === null
@@ -463,7 +467,8 @@ export default function App() {
               status.paused &&
               !resumed.paused &&
               paused.paused &&
-              archive.schema === "keymouse-desktop/v1" &&
+              (archive.schema === "flowdesk-desktop/v1" ||
+                archive.schema === "keymouse-desktop/v1") &&
               archive.metadata.length > 0 &&
               archive.activity.length > 0 &&
               report.current.totals.keys === 7 &&
@@ -530,23 +535,23 @@ export default function App() {
     root.classList.toggle("still", still);
     root.classList.toggle("no-blur", blur === 0);
     root.classList.toggle("no-frost", frosted === 0);
-    localStorage.setItem("keymouse-theme-v3", theme);
-    localStorage.setItem("keymouse-glass", String(glass));
-    localStorage.setItem("keymouse-still", String(still));
-    localStorage.setItem("keymouse-blur-strength", String(blur));
-    localStorage.setItem("keymouse-frosted-strength", String(frosted));
+    localStorage.setItem("flowdesk-theme-v3", theme);
+    localStorage.setItem("flowdesk-glass", String(glass));
+    localStorage.setItem("flowdesk-still", String(still));
+    localStorage.setItem("flowdesk-blur-strength", String(blur));
+    localStorage.setItem("flowdesk-frosted-strength", String(frosted));
     // Retain the legacy flag for compatibility with older versions.
-    localStorage.setItem("keymouse-frosted", String(blur > 0 || frosted > 0));
+    localStorage.setItem("flowdesk-frosted", String(blur > 0 || frosted > 0));
   }, [theme, glass, still, blur, frosted]);
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("panel-window", panelMode);
     if (panelMode) {
       root.dataset.panelRuntime = service.desktop ? "tauri" : "browser";
-      document.title = "Keymouse · 悬浮总览";
+      document.title = "FlowDesk · 悬浮总览";
     } else {
       delete root.dataset.panelRuntime;
-      document.title = "Keymouse · 输入洞察";
+      document.title = "FlowDesk · 输入洞察";
     }
     return () => {
       root.classList.remove("panel-window");
@@ -832,7 +837,7 @@ export default function App() {
               alt=""
             />
             <span className="brand-copy">
-              Keymouse<small>Input, in perspective</small>
+              FlowDesk<small>Input, in perspective</small>
             </span>
           </a>
           <div className="workspace">
@@ -2469,7 +2474,7 @@ export default function App() {
         </Dialog>
       )}
       {modal === "quit" && (
-        <Dialog title="保存并退出 Keymouse？" onClose={() => setModal(null)}>
+        <Dialog title="保存并退出 FlowDesk？" onClose={() => setModal(null)}>
           <p>
             退出将停止键鼠采集，并将尚未保存的数据写入数据库。只关闭窗口则会收起到托盘，继续在后台统计。
           </p>

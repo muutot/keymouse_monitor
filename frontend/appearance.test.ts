@@ -16,15 +16,30 @@ function grainOpacity(image: string) {
 }
 
 describe("外观偏好迁移与保存", () => {
+  it("读取过渡与旧存储键，保留旧偏好", () => {
+    expect(readBlurStrength(storage({ "flowdesk-blur-strength": "25" }))).toBe(25);
+    expect(readBlurStrength(storage({ "flowdesk-blur-strength": "25", "keymouse-blur-strength": "80" }))).toBe(25);
+    expect(readFrostedStrength(storage({ "keymouse-frosted": "false" }))).toBe(0);
+    expect(readBlurStrength(storage({ "keymouse-blur-strength": "35" }))).toBe(35);
+    expect(readFrostedStrength(storage({ "keymouse-frosted-strength": "40" }))).toBe(40);
+    expect(
+      readBlurStrength(
+        storage({
+          "flowdesk-blur-strength": "20",
+          "keymouse-blur-strength": "80",
+        }),
+      ),
+    ).toBe(20);
+  });
   it("默认启用，并保留旧开关的关闭状态", () => {
     for (const read of [readFrostedStrength, readBlurStrength]) {
       expect(read(storage())).toBe(100);
-      expect(read(storage({ "keymouse-frosted": "true" }))).toBe(100);
-      expect(read(storage({ "keymouse-frosted": "false" }))).toBe(0);
+      expect(read(storage({ "flowdesk-frosted": "true" }))).toBe(100);
+      expect(read(storage({ "flowdesk-frosted": "false" }))).toBe(0);
     }
   });
   it.each([0, 1, 35, 50, 100])("首次迁移保留原来的强度 %i%%", (value) => {
-    const saved = storage({ "keymouse-frosted-strength": String(value) });
+    const saved = storage({ "flowdesk-frosted-strength": String(value) });
     expect(readFrostedStrength(saved)).toBe(value);
     expect(readBlurStrength(saved)).toBe(value);
   });
@@ -34,9 +49,9 @@ describe("外观偏好迁移与保存", () => {
     [35, 70],
   ])("独立恢复模糊 %i%% 与颗粒 %i%%", (blur, grain) => {
     const saved = storage({
-      "keymouse-blur-strength": String(blur),
-      "keymouse-frosted-strength": String(grain),
-      "keymouse-frosted": "false",
+      "flowdesk-blur-strength": String(blur),
+      "flowdesk-frosted-strength": String(grain),
+      "flowdesk-frosted": "false",
     });
     expect(readBlurStrength(saved)).toBe(blur);
     expect(readFrostedStrength(saved)).toBe(grain);
@@ -45,43 +60,43 @@ describe("外观偏好迁移与保存", () => {
     expect(
       readFrostedStrength(
         storage({
-          "keymouse-frosted-strength": "40",
-          "keymouse-frosted": "false",
+          "flowdesk-frosted-strength": "40",
+          "flowdesk-frosted": "false",
         }),
       ),
     ).toBe(40);
   });
   it("约束范围，损坏的颗粒设置回退到旧开关", () => {
     expect(
-      readFrostedStrength(storage({ "keymouse-frosted-strength": "-5" })),
+      readFrostedStrength(storage({ "flowdesk-frosted-strength": "-5" })),
     ).toBe(0);
     expect(
-      readFrostedStrength(storage({ "keymouse-frosted-strength": "150" })),
+      readFrostedStrength(storage({ "flowdesk-frosted-strength": "150" })),
     ).toBe(100);
     for (const invalid of ["", " ", "broken", "Infinity", "NaN"]) {
       expect(
         readFrostedStrength(
           storage({
-            "keymouse-frosted-strength": invalid,
-            "keymouse-frosted": "false",
+            "flowdesk-frosted-strength": invalid,
+            "flowdesk-frosted": "false",
           }),
         ),
       ).toBe(0);
     }
   });
   it("约束模糊范围，损坏的模糊设置按旧设置迁移", () => {
-    expect(readBlurStrength(storage({ "keymouse-blur-strength": "-5" }))).toBe(
+    expect(readBlurStrength(storage({ "flowdesk-blur-strength": "-5" }))).toBe(
       0,
     );
-    expect(readBlurStrength(storage({ "keymouse-blur-strength": "150" }))).toBe(
+    expect(readBlurStrength(storage({ "flowdesk-blur-strength": "150" }))).toBe(
       100,
     );
     for (const invalid of ["", " ", "broken", "Infinity", "NaN"]) {
       expect(
         readBlurStrength(
           storage({
-            "keymouse-blur-strength": invalid,
-            "keymouse-frosted-strength": "35",
+            "flowdesk-blur-strength": invalid,
+            "flowdesk-frosted-strength": "35",
           }),
         ),
       ).toBe(35);

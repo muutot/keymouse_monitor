@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 use crate::app_monitor::AppMonitor;
 use crate::data::{EventKind, MonitorData};
-use keymouse_common::maps;
+use flowdesk_common::maps;
 
 pub struct CallbackData {
     pub feedback: Option<Arc<super::InputFeedback>>,

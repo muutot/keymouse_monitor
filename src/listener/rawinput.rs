@@ -41,7 +41,7 @@ fn raw_keyboard_event(vkey: u16, make_code: u16, flags: u16) -> Option<EventType
 }
 
 unsafe fn process_raw_input(lparam: LPARAM) {
-    let raw = match keymouse_rawinput::read_raw_input(lparam) {
+    let raw = match flowdesk_rawinput::read_raw_input(lparam) {
         Some(raw) => raw,
         _ => return,
     };
@@ -149,7 +149,7 @@ unsafe extern "system" fn wnd_proc(
 /// keyboard/mouse messages intended for the foreground application.
 unsafe fn register_devices(hwnd: HWND) {
     for (usage, name) in [(0x06, "keyboard"), (0x02, "mouse")] {
-        if !keymouse_rawinput::register_raw_input_device(hwnd, 0x01, usage, RIDEV_INPUTSINK) {
+        if !flowdesk_rawinput::register_raw_input_device(hwnd, 0x01, usage, RIDEV_INPUTSINK) {
             terror!(
                 "rawinput",
                 "Failed to register {} Raw Input: {}",
@@ -179,8 +179,8 @@ pub fn start(
         .ok();
 
         unsafe {
-            let hwnd = match keymouse_rawinput::create_message_window(
-                b"KeyMouseMonWndClass\0",
+            let hwnd = match flowdesk_rawinput::create_message_window(
+                b"InputMonWndClass\0",
                 Some(wnd_proc),
             ) {
                 Ok(h) => h,
@@ -229,7 +229,7 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keymouse_common::maps;
+    use flowdesk_common::maps;
     #[test]
     fn raw_keyboard_events_reach_counts_and_optional_feedback() {
         let db = crate::database::Database::new(":memory:");

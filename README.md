@@ -1,4 +1,4 @@
-# Keymouse Desktop v3.0
+# FlowDesk 流迹
 
 一个基于 **Tauri 2 + React + Rust** 的私密键鼠输入洞察工作台。默认启动原生桌面窗口，不再打开 localhost 网页。复用原有 Windows Raw Input / Hook、SQLite / MongoDB 日统计，新增本地分钟级活动分析。
 
@@ -14,13 +14,13 @@ npm start
 - 关闭窗口：收起到系统托盘，继续采集。
 - 托盘左键：打开悬浮总览；托盘菜单：打开主窗口、暂停 / 继续、保存并退出。
 - 单实例运行：重复启动只唤起已有窗口。
-- 开机自启动：偏好设置 → **启动与系统 → 开机自动启动**。开关写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `Keymouse`），指向当前 exe 并附带 `--tray` 参数，登录后静默进入托盘开始采集；无需管理员权限，卸载前在设置里关闭即可删除该值。设置页读取的是注册表实际状态，重复开启/关闭是幂等的。
+- 开机自启动：偏好设置 → **启动与系统 → 开机自动启动**。开关写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值名 `FlowDesk`；旧值 `InputDesktop` 与 `Keymouse` 也会被识别并在关闭开关时删除），指向当前 exe 并附带 `--tray` 参数，登录后静默进入托盘开始采集；无需管理员权限，卸载前在设置里关闭即可删除该值。设置页读取的是注册表实际状态，重复开启/关闭是幂等的。
 - 已构建程序也可通过 start.bat 启动，脚本不会打开浏览器。
 
 ### 低占用托盘与按键反馈
 
 - 关闭主窗口或悬浮窗会**销毁对应 WebView**，不是只隐藏。全部界面关闭后仅保留原生采集器、托盘和数据库，重新打开时按需重建界面（比保留隐藏窗口略慢）。主窗口位置、大小和最大化状态会保留。
-- 可用 `keymouse-desktop.exe --tray` 直接启动到托盘，启动过程也不创建 WebView。
+- 可用 `flowdesk-desktop.exe --tray` 直接启动到托盘，启动过程也不创建 WebView。
 - 自动保存按首次待保存事件开启固定窗口；没有新数据时没有周期性保存定时器，不重复写整天数据。连续输入仍按配置的 `save_interval_secs` 保存，失败会重试，退出前仍保存。
 - 偏好设置 → **按键反馈动画**：默认开启。按下键盘时对应键位即时回弹/点亮，鼠标按下和滚轮方向也有反馈。开关会记忆，并同步到悬浮窗；“减少动态效果”和系统减少动态偏好优先。
 - 动画只在热力图可见时订阅输入，使用有限时长的单键动画，不重绘整个 React 工作台；关闭、隐藏或最小化时停止。键盘计数仍按释放事件，不因长按重复动画而增加计数。
@@ -32,7 +32,7 @@ npm start
 - 默认 `rawinput` 后端同时采集键盘与鼠标，不再依赖可能因回调超时被 Windows 静默移除的低级键盘 Hook。键盘按释放计数，按下只用于可关闭的动画；Menu 位于右 Win 与右 Ctrl 之间。
 - 如果三种问题同时出现，先检查**进程完整性级别**。低完整性进程可以读到数据库，但 Windows 的强制完整性控制会限制写入和桌面交互；文件的普通 ACL 看起来可写不代表该进程能写。**exe 本身或其来源目录继承的 Low 标签也会使普通终端启动的程序降为 Low**；应复制到普通目录部署，而不是降低数据库安全级别。
 - 程序启动时检查进程权限与两个 SQLite 数据库的实际可写性，失败会明确提示，而不是进入“正在采集”但无法保存的状态。不会自动管理员提权、修改 ACL、清空数据库或删除 WAL/SHM。
-- 用普通 PowerShell 对实际 exe 运行 `keymouse-desktop.exe --diagnose`，同时用 `icacls <exe路径>` 查看是否继承了 Low 标签。此命令只输出权限信息，不打开界面、不启动监听、不写数据库；`desktop_access: false` 时退出码为 2。设置页也会显示当前权限。
+- 用普通 PowerShell 对实际 exe 运行 `flowdesk-desktop.exe --diagnose`，同时用 `icacls <exe路径>` 查看是否继承了 Low 标签。此命令只输出权限信息，不打开界面、不启动监听、不写数据库；`desktop_access: false` 时退出码为 2。设置页也会显示当前权限。
 - JSON 备份包含未保存的日统计、应用统计与分钟活动；保存失败仍尝试导出可恢复快照，并在备份中标明 `unflushed_snapshot` / `save_error`。该能力不能热更新到已运行的旧二进制；切换版本前请妥善处理旧进程中的未保存数据。
 - 托盘使用内嵌图标并保持应用级引用；冒烟测试会查询 Shell 返回的图标矩形，而不只判断 Rust 对象是否创建成功。Windows 是否把图标折叠到托盘溢出区仍由系统设置决定。
 
@@ -42,14 +42,14 @@ npm start
 npm run check                 # TypeScript + 前端统计测试
 npm run build                 # 生产前端，打包进 Tauri
 cargo test --workspace        # Rust 采集/数据库/活动分析回归测试
-cargo build -p keymouse-desktop --features custom-protocol
+cargo build -p flowdesk-desktop --features custom-protocol
 npm run test:desktop          # 真实 WebView2 -> IPC -> SQLite 冒烟测试
 npm run dist                  # 生产桌面程序与 Windows NSIS 安装包
 ```
 
-输出：target/release/keymouse-desktop.exe 与 target/release/bundle/nsis/。
+输出：target/release/flowdesk-desktop.exe 与 target/release/bundle/nsis/。
 
-WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免程序与默认 `%LOCALAPPDATA%` 位于不同磁盘时 WebView2 创建窗口失败（`0x800700AA` / `0x8000FFFF`）。如需改到与 exe 同盘的其它位置，启动前设置环境变量 `KEYMOUSE_WEBVIEW_DATA_DIR=<目录>`（请将 `<目录>` 替换为目标路径）；launcher 和托盘菜单启动的应用也会继承该变量。
+WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免程序与默认 `%LOCALAPPDATA%` 位于不同磁盘时 WebView2 创建窗口失败（`0x800700AA` / `0x8000FFFF`）。如需改到与 exe 同盘的其它位置，启动前设置环境变量 `FLOWDESK_WEBVIEW_DATA_DIR=<目录>`（兼容旧变量 `INPUT_WEBVIEW_DATA_DIR` 与 `KEYMOUSE_WEBVIEW_DATA_DIR`，请将 `<目录>` 替换为目标路径）；launcher 和托盘菜单启动的应用也会继承该变量。
 
 可复测托盘资源占用（使用独立临时数据库，测试结束后自动退出）：
 
@@ -93,7 +93,7 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 
 ### 本地数据与兼容
 
-便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录。首次运行会把旧版 `%APPDATA%/top.keymouse.monitor` 里的数据库复制（不删除）到 `db` 目录；识别程序目录/工作目录的旧 config.json 时，相对数据库路径也会解析到 `db` 目录；已有裸 monitor.sqlite 也会继续使用，不会默默切到空库。可在设置页看到实际目录。
+便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录。首次运行会把旧版 `%APPDATA%/dev.input.desktop` 里的数据库复制（不删除）到 `db` 目录；识别程序目录/工作目录的旧 config.json 时，相对数据库路径也会解析到 `db` 目录；已有裸 monitor.sqlite 也会继续使用，不会默默切到空库。可在设置页看到实际目录。
 
 原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 仅本机保存，暂不参与 MongoDB 同步**；完整 JSON 备份包含日统计和活动明细。导入只替换文件中包含的日期/分钟-应用记录，不清空其他历史；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
 
@@ -117,7 +117,7 @@ Windows 只会为**已注册 AppUserModelID** 的应用显示 toast，而这个�
 仅在需要旧 HTTP API 时显式运行（不要与桌面端同时采集）：
 
 ```powershell
-cargo run -p keymouse-monitor --bin keymouse-service
+cargo run -p flowdesk --bin flowdesk-service
 ```
 
 只对构建后的 dist/ 提供静态文件，不再将仓库根目录作为静态资源暴露。下面的配置与 HTTP API 文档用于此兼容模式；桌面端无需设置端口。
@@ -136,7 +136,7 @@ cargo run -p keymouse-monitor --bin keymouse-service
     },
     "mongodb": {
       "protocol": "mongodb",
-      "database": "keymouse_monitor",
+      "database": "input_core",
       "hosts": ["localhost:27017"],
       "ssl": true,
       "replicaSet": "atlas-abc-shard-0",
@@ -178,7 +178,7 @@ cargo run -p keymouse-monitor --bin keymouse-service
 | Key                        | Type                    | Default              | Description                              |
 | -------------------------- | ----------------------- | -------------------- | ---------------------------------------- |
 | `protocol`                 | string                  | `"mongodb"`          | URI protocol (`mongodb` / `mongodb+srv`) |
-| `database`                 | string                  | `"keymouse_monitor"` | Database name                            |
+| `database`                 | string                  | `"input_core"` | Database name                            |
 | `username`                 | string (nullable)       | `null`               | Auth username                            |
 | `password`                 | string (nullable)       | `null`               | Auth password                            |
 | `authSource`               | string                  | `"admin"`            | Auth source database                     |
@@ -266,7 +266,7 @@ On non-Windows only `"rdev"` is available and selected automatically. Unknown va
 | `GET`  | `/api/export/progress?session=<id>`                                            | Polling endpoint: `{"current":N,"total":M,"done":bool}`                                                |
 | `GET`  | `/api/export/progress/stream?session=<id>`                                     | SSE stream of export progress for the given session                                                    |
 | `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
-| `GET`  | `/api/version`                                                                 | `{"version": "3.4.0", "name": "keymouse-monitor"}`                                                     |
+| `GET`  | `/api/version`                                                                 | `{"version": "3.4.0", "name": "flowdesk"}`                                                     |
 
 The server binds to `127.0.0.1` by default and has **no authentication** — set
 `"host"` in `config.json` only if you intentionally want LAN access.
@@ -340,7 +340,7 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 │   ├── lib.rs                # 可复用 Rust 采集与数据库核心
 │   ├── runtime.rs            # 桌面运行时、保存、报表和备份恢复
 │   ├── analytics.rs          # 分钟活动库、秒位图、时段/应用/会话分析
-│   ├── main.rs               # 显式兼容 keymouse-service 入口
+│   ├── main.rs               # 显式兼容 flowdesk-service 入口
 │   ├── api.rs                # 旧 HTTP API（桌面端不启动）
 │   ├── data.rs               # 输入计数、跨日轮转与幂等保存快照
 │   ├── database/             # 旧 SQLite / MongoDB 后端

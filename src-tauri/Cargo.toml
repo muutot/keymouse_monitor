@@ -1,5 +1,5 @@
 [package]
-name = "keymouse-desktop"
+name = "flowdesk-desktop"
 version = "3.4.0"
 edition = "2021"
 
@@ -7,7 +7,7 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-keymouse-monitor = { path = ".." }
+flowdesk = { path = ".." }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"

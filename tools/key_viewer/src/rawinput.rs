@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub fn start() {
     unsafe {
-        let hwnd = match keymouse_rawinput::create_message_window(
+        let hwnd = match flowdesk_rawinput::create_message_window(
             b"KeyViewerRawInputWndClass\0",
             Some(DefWindowProcA),
         ) {
@@ -20,7 +20,7 @@ pub fn start() {
         };
 
         for &(page, usage) in &[(0x01, 0x06), (0x01, 0x02)] {
-            if !keymouse_rawinput::register_raw_input_device(hwnd, page, usage, RIDEV_INPUTSINK) {
+            if !flowdesk_rawinput::register_raw_input_device(hwnd, page, usage, RIDEV_INPUTSINK) {
                 eprintln!(
                     "rawinput: Failed to register raw input device ({:04x}/{:04x})",
                     page, usage
@@ -52,7 +52,7 @@ pub fn start() {
 }
 
 unsafe fn process_raw_input(lparam: LPARAM) {
-    let raw = match keymouse_rawinput::read_raw_input(lparam) {
+    let raw = match flowdesk_rawinput::read_raw_input(lparam) {
         Some(raw) => raw,
         None => return,
     };
@@ -70,7 +70,7 @@ unsafe fn process_keyboard(kb: &RAWKEYBOARD) {
         "按下"
     };
     let vk = kb.VKey as u32;
-    let mapped = keymouse_common::maps::vk_to_string(vk).unwrap_or("(无映射)");
+    let mapped = flowdesk_common::maps::vk_to_string(vk).unwrap_or("(无映射)");
     let info = format!("VK={}", vk);
     let name = msg_name(kb.Message);
     println!(

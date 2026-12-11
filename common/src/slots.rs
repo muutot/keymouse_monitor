@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 /// Number of statically-known keyboard keys.
 pub const KEY_MAX: u32 = 106;
 /// Stable labels for the fixed keyboard keys. `KEY_LABELS[i]` maps to column
-/// `c{i + 1}`. MUST stay in sync with `keymouse_common::maps::key_to_string`.
+/// `c{i + 1}`. MUST stay in sync with `flowdesk_common::maps::key_to_string`.
 pub const KEY_LABELS: &[&str] = &[
     // group 1: special / modifier / navigation / function keys (40)
     "alt_l", "alt_r", "backspace", "caps_lock", "ctrl_l", "ctrl_r", "delete", "down",
@@ -87,8 +87,8 @@ pub const KEY_MEDIA_LABELS: &[&str] = &[
 /// Number of statically-known mouse labels (buttons + scroll directions).
 pub const MOUSE_MAX: u32 = 9;
 /// Stable labels for the fixed mouse entries. `MOUSE_LABELS[i]` maps to column
-/// `m{i + 1}`. MUST stay in sync with `keymouse_common::maps::button_to_string`
-/// and the scroll labels emitted by `keymouse_monitor::listener::common`.
+/// `m{i + 1}`. MUST stay in sync with `flowdesk_common::maps::button_to_string`
+/// and the scroll labels emitted by `flowdesk::listener::common`.
 pub const MOUSE_LABELS: &[&str] = &[
     "m_left", "m_right", "m_middle", "m_x1", "m_x2",
     "m_scroll_up", "m_scroll_down", "m_scroll_right", "m_scroll_left",

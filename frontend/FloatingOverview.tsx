@@ -106,7 +106,7 @@ export default function FloatingOverview({
       <section
         className="floating-panel"
         data-window-drag-blank
-        aria-label="Keymouse 悬浮总览"
+        aria-label="FlowDesk 悬浮总览"
       >
         <div className="floating-top-row" data-window-drag-blank>
           <div className="floating-top-title" data-window-drag-blank>
@@ -115,7 +115,7 @@ export default function FloatingOverview({
               src="/static/svg/logo_monitor.svg"
               alt=""
             />
-            <h1>Keymouse</h1>
+            <h1>FlowDesk</h1>
           </div>
           <div
             className="floating-range-switch"

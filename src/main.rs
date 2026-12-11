@@ -1,6 +1,6 @@
 //! Optional compatibility API service. The default application is Tauri.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use keymouse_monitor::{
+use flowdesk::{
     api::{self, AppState},
     runtime::Runtime,
 };

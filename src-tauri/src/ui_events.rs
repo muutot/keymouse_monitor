@@ -1,6 +1,6 @@
 //! UI subscriptions exist only while a window is visible. Dropping a task
 //! also drops its receiver, leaving input feedback completely dormant in tray.
-use keymouse_monitor::{listener::CountUpdate, runtime::Runtime};
+use flowdesk::{listener::CountUpdate, runtime::Runtime};
 use std::borrow::Cow;
 use std::{
     collections::HashMap,

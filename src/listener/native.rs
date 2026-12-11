@@ -204,7 +204,7 @@ pub fn start(
                 terror!("native", "Failed to get module handle");
                 return;
             }
-            let class_name = b"KeyMouseNativeWnd\0";
+            let class_name = b"InputNativeWnd\0";
             let wc = WNDCLASSEXA {
                 cbSize: std::mem::size_of::<WNDCLASSEXA>() as u32,
                 style: 0,
@@ -272,7 +272,7 @@ pub fn start(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use keymouse_common::maps;
+    use flowdesk_common::maps;
 
     unsafe fn key_event(vk: u32, scan: u32, extended: bool, up: bool) -> EventType {
         let mut kb: KBDLLHOOKSTRUCT = std::mem::zeroed();

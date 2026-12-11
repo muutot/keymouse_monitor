@@ -1,6 +1,6 @@
 ---
 name: release
-description: Bump version, tag, and update CHANGELOG for keymouse-monitor releases — map [Unreleased] entries to commits
+description: Bump version, tag, and update CHANGELOG for flowdesk releases — map [Unreleased] entries to commits
 license: MIT
 compatibility: opencode
 metadata:

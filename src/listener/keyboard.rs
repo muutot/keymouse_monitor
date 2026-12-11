@@ -169,7 +169,7 @@ pub fn key_from_code(code: u16) -> rdev::Key {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keymouse_common::maps;
+    use flowdesk_common::maps;
     #[test]
     fn raw_modifiers_numpad_and_menu_are_distinct() {
         for (vk, scan, ext, label) in [

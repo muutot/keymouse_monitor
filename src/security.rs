@@ -23,7 +23,7 @@ impl Integrity {
         if self.desktop_access {
             return Ok(());
         }
-        Err(format!("Keymouse 当前运行权限为 {}（低完整性）。Windows 会阻止键盘监听、数据库写入及托盘注册。请先备份旧进程中的数据，再将 exe 复制到普通目录（例如下载目录）后从普通终端启动。若 exe 或其来源目录继承了 Low 标签，单纯换终端仍会以低完整性运行。程序不会自动提权或修改文件权限。", self.label))
+        Err(format!("FlowDesk 当前运行权限为 {}（低完整性）。Windows 会阻止键盘监听、数据库写入及托盘注册。请先备份旧进程中的数据，再将 exe 复制到普通目录（例如下载目录）后从普通终端启动。若 exe 或其来源目录继承了 Low 标签，单纯换终端仍会以低完整性运行。程序不会自动提权或修改文件权限。", self.label))
     }
 }
 #[cfg(windows)]

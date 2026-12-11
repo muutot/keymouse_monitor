@@ -26,7 +26,7 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "Key & Mouse Click Monitor"
-      VALUE "ProductName", "keymouse-monitor"
+      VALUE "ProductName", "flowdesk"
     END
   END
   BLOCK "VarFileInfo"

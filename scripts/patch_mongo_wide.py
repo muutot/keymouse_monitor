@@ -18,13 +18,13 @@ repls = []
 
 # R1 imports
 repls.append(("R1",
-'''use keymouse_common::database::{build_uri, redact_credentials};
-use keymouse_common::crypto;
+'''use flowdesk_common::database::{build_uri, redact_credentials};
+use flowdesk_common::crypto;
 
 use super::{''',
-'''use keymouse_common::crypto;
-use keymouse_common::database::{build_uri, redact_credentials};
-use keymouse_common::slots::{column_name, label_to_slot, slot_to_label};
+'''use flowdesk_common::crypto;
+use flowdesk_common::database::{build_uri, redact_credentials};
+use flowdesk_common::slots::{column_name, label_to_slot, slot_to_label};
 
 use mongodb::options::{ReplaceOptions, UpdateOptions};
 

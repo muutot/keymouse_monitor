@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-keymouse-common = { path = "../../common" }
+flowdesk-common = { path = "../../common" }
 rdev = "0.5"
 
 [target.'cfg(windows)'.dependencies]
-keymouse-rawinput = { path = "../../rawinput" }
+flowdesk-rawinput = { path = "../../rawinput" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

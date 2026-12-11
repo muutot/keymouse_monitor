@@ -16,7 +16,7 @@
 //! both layers) -> this-run memory -> disk cache (the only way an icon
 //! exists for a not-running app). Extraction failures are never cached
 //! anywhere: the next report refresh retries, so an app launched later picks
-//! up its icon without restarting Keymouse.
+//! up its icon without restarting FlowDesk.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn disk_cache_roundtrip_and_corruption_fallback() {
-        let dir = std::env::temp_dir().join(format!("keymouse-icons-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flowdesk-icons-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let name = "km-cache-probe.exe";
         // Nothing written yet: a miss is None, not an error.
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn resolve_layers_memory_then_disk_then_none() {
-        let dir = std::env::temp_dir().join(format!("keymouse-icons-r-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flowdesk-icons-r-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let name = "km-resolve-probe.exe"; // not a running process
                                            // Not running and no disk file: None, and nothing is cached.

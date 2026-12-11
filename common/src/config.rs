@@ -166,7 +166,7 @@ impl Default for MongoConfig {
     fn default() -> Self {
         Self {
             protocol: default_mongo_protocol(),
-            database: "keymouse_monitor".to_string(),
+            database: "input_core".to_string(),
             username: None,
             password: None,
             auth_source: default_auth_source(),

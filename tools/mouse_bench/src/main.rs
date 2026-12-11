@@ -155,7 +155,7 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_INPUT {
-        if let Some(raw) = keymouse_rawinput::read_raw_input(lparam) {
+        if let Some(raw) = flowdesk_rawinput::read_raw_input(lparam) {
             if raw.header.dwType == RIM_TYPEMOUSE {
                 let _ = raw.data.mouse.Anonymous.Anonymous.usButtonFlags;
             }
@@ -167,7 +167,7 @@ unsafe extern "system" fn wnd_proc(
 
 fn bench_rawinput_wndproc() -> Duration {
     unsafe {
-        let hwnd = match keymouse_rawinput::create_message_window(b"BenchWndProc\0", Some(wnd_proc))
+        let hwnd = match flowdesk_rawinput::create_message_window(b"BenchWndProc\0", Some(wnd_proc))
         {
             Ok(h) => h,
             Err(e) => {
@@ -175,7 +175,7 @@ fn bench_rawinput_wndproc() -> Duration {
                 return Duration::ZERO;
             }
         };
-        if !keymouse_rawinput::register_raw_input_device(
+        if !flowdesk_rawinput::register_raw_input_device(
             hwnd,
             0x01,
             0x02,
@@ -199,7 +199,7 @@ fn bench_rawinput_wndproc() -> Duration {
 // ── Approach 3: Raw Input directly in message loop ────────────────────────
 
 unsafe fn process_raw_input(lparam: LPARAM) {
-    if let Some(raw) = keymouse_rawinput::read_raw_input(lparam) {
+    if let Some(raw) = flowdesk_rawinput::read_raw_input(lparam) {
         if raw.header.dwType == RIM_TYPEMOUSE {
             let _ = raw.data.mouse.Anonymous.Anonymous.usButtonFlags;
         }
@@ -208,7 +208,7 @@ unsafe fn process_raw_input(lparam: LPARAM) {
 
 fn bench_rawinput_direct() -> Duration {
     unsafe {
-        let hwnd = match keymouse_rawinput::create_message_window(
+        let hwnd = match flowdesk_rawinput::create_message_window(
             b"BenchDirect\0",
             Some(DefWindowProcA),
         ) {
@@ -218,7 +218,7 @@ fn bench_rawinput_direct() -> Duration {
                 return Duration::ZERO;
             }
         };
-        if !keymouse_rawinput::register_raw_input_device(
+        if !flowdesk_rawinput::register_raw_input_device(
             hwnd,
             0x01,
             0x02,
@@ -370,14 +370,14 @@ unsafe fn parallel_wh_mouse_ll(stop: &AtomicBool) -> Duration {
 }
 
 unsafe fn parallel_rawinput_wndproc(stop: &AtomicBool) -> Duration {
-    let hwnd = match keymouse_rawinput::create_message_window(b"ParWndProc\0", Some(wnd_proc)) {
+    let hwnd = match flowdesk_rawinput::create_message_window(b"ParWndProc\0", Some(wnd_proc)) {
         Ok(h) => h,
         Err(e) => {
             let _ = writeln!(std::io::stdout(), "  ParWndProc: {}", e);
             return Duration::ZERO;
         }
     };
-    if !keymouse_rawinput::register_raw_input_device(hwnd, 0x01, 0x02, RIDEV_INPUTSINK) {
+    if !flowdesk_rawinput::register_raw_input_device(hwnd, 0x01, 0x02, RIDEV_INPUTSINK) {
         let _ = writeln!(
             std::io::stdout(),
             "  ParWndProc: RegisterRawInputDevices err=0x{:x}",
@@ -394,7 +394,7 @@ unsafe fn parallel_rawinput_wndproc(stop: &AtomicBool) -> Duration {
 }
 
 unsafe fn parallel_rawinput_direct(stop: &AtomicBool) -> Duration {
-    let hwnd = match keymouse_rawinput::create_message_window(b"ParDirect\0", Some(DefWindowProcA))
+    let hwnd = match flowdesk_rawinput::create_message_window(b"ParDirect\0", Some(DefWindowProcA))
     {
         Ok(h) => h,
         Err(e) => {
@@ -402,7 +402,7 @@ unsafe fn parallel_rawinput_direct(stop: &AtomicBool) -> Duration {
             return Duration::ZERO;
         }
     };
-    if !keymouse_rawinput::register_raw_input_device(hwnd, 0x01, 0x02, RIDEV_INPUTSINK) {
+    if !flowdesk_rawinput::register_raw_input_device(hwnd, 0x01, 0x02, RIDEV_INPUTSINK) {
         let _ = writeln!(
             std::io::stdout(),
             "  ParDirect: RegisterRawInputDevices err=0x{:x}",

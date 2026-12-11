@@ -157,7 +157,7 @@ export const appName = (a: string) =>
     .replace(/^code$/i, "Visual Studio Code")
     .replace(/^msedge$/i, "Microsoft Edge")
     .replace(/^chrome$/i, "Google Chrome")
-    .replace(/^keymouse-desktop$/i, "Keymouse");
+    .replace(/^flowdesk-desktop$/i, "FlowDesk");
 export const classify = (counts: Record<string, number>): Totals =>
   Object.entries(counts).reduce(
     (t, [k, v]) => {

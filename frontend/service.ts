@@ -333,12 +333,12 @@ export async function exportFile(
   demo: boolean,
   format: "json" | "csv",
 ) {
-  const name = "keymouse-" + report.start + "_" + report.end + "." + format;
+  const name = "input-" + report.start + "_" + report.end + "." + format;
   const text =
     format === "csv"
       ? reportCSV(report)
       : demo
-        ? JSON.stringify({ schema: "keymouse-preview/v1", report }, null, 2)
+        ? JSON.stringify({ schema: "flowdesk-preview/v1", report }, null, 2)
         : await invoke<string>("export_data");
   if (!desktop) {
     download(
@@ -367,7 +367,7 @@ export async function selectImport(): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const file = await open({
     multiple: false,
-    filters: [{ name: "Keymouse JSON 备份", extensions: ["json"] }],
+    filters: [{ name: "FlowDesk JSON 备份", extensions: ["json"] }],
   });
   if (!file) return null;
   const { readTextFile } = await import("@tauri-apps/plugin-fs");
@@ -376,7 +376,7 @@ export async function selectImport(): Promise<string | null> {
 /** Export the whole todo list to a user-chosen JSON file (desktop) or a
  * browser download. The text is the same v4 file format used on disk. */
 export async function exportTodosFile(): Promise<boolean> {
-  const name = "keymouse-todos-" + new Date().toISOString().slice(0, 10) + ".json";
+  const name = "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
   const text = desktop
     ? await invoke<string>("export_todos")
     : JSON.stringify({ version: 4, items: await listTodos() }, null, 2);

@@ -148,7 +148,7 @@ impl Runtime {
                 .and_then(|s| s.passphrase.as_deref())
                 .is_some_and(|p| !p.trim().is_empty());
             if e2e_enabled {
-                keymouse_common::crypto::self_test()
+                flowdesk_common::crypto::self_test()
                     .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
             }
             let db = Database::connect(&config.database);
@@ -435,6 +435,7 @@ impl Runtime {
         *self.previous_cache.lock() = None;
         Ok(())
     }
+
     pub fn list_unclassified_apps(&self) -> Result<Value, String> {
         Ok(serde_json::to_value(self.category_store().list_unclassified_apps(7)?).map_err(|e| e.to_string())?)
     }
@@ -703,7 +704,7 @@ impl Runtime {
         let activity = self.activity.lock().snapshot(&pending)?;
         let foreground = self.foreground.snapshot()?;
         serde_json::to_string_pretty(&json!({
-            "schema":"keymouse-desktop/v1", "exported_at":Local::now().to_rfc3339(),
+            "schema":"flowdesk-desktop/v1", "exported_at":Local::now().to_rfc3339(),
             "legacy":legacy, "activity":activity, "metadata":metadata,
             "foreground": foreground,
             "unflushed_snapshot":unflushed, "save_error":save_error
@@ -725,7 +726,7 @@ impl Runtime {
             return Err("导入文件超过 100MB 限制".into());
         }
         let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let metadata: Vec<DayMetadata> = if value["schema"] == "keymouse-desktop/v1" {
+        let metadata: Vec<DayMetadata> = if value["schema"] == "flowdesk-desktop/v1" || value["schema"] == "keymouse-desktop/v1" {
             serde_json::from_value(value.get("metadata").cloned().unwrap_or(json!([])))
                 .map_err(|e| e.to_string())?
         } else {
@@ -742,7 +743,7 @@ impl Runtime {
                 return Err("日统计计数过大".into());
             }
         }
-        let (legacy, rows) = if value["schema"] == "keymouse-desktop/v1" {
+        let (legacy, rows) = if value["schema"] == "flowdesk-desktop/v1" || value["schema"] == "keymouse-desktop/v1" {
             let rows: Vec<analytics::Bucket> =
                 serde_json::from_value(value["activity"].clone()).map_err(|e| e.to_string())?;
             for r in &rows {
@@ -887,25 +888,35 @@ fn resolve_path(file: &mut String, dir: &Path) {
 /// source read-only and uses `VACUUM INTO`, which folds any committed WAL
 /// content into a single static image with no sidecars.
 fn migrate_legacy_databases(db_dir: &Path) {
-    let Some(legacy_dir) = std::env::var_os("APPDATA").map(|root| {
-        std::path::PathBuf::from(root).join("dev.flowdesk.input")
-    }) else {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
         return;
     };
+    let root = std::path::PathBuf::from(appdata);
+    // Read both directory names: the first is a pre-release build,
+    // the second is the original identity used by older installs.
+    let legacy_dirs = [
+        root.join("dev.input.desktop"),
+        root.join("top.keymouse.monitor"),
+    ];
     for file in ["monitor.sqlite", "activity.sqlite"] {
-        let source = legacy_dir.join(file);
-        if !source.exists() {
-            continue;
-        }
         let target = db_dir.join(file);
         // Never clobber data that is already newer here; a partially
         // migrated run leaves both sides intact.
         if target.exists() {
             continue;
         }
-        match crate::storage::copy_database_consistently(&source, &target) {
-            Ok(()) => tinfo!("storage", "已从 {} 迁移 {}", legacy_dir.display(), file),
-            Err(e) => twarn!("storage", "迁移 {} 失败：{}", file, e),
+        for legacy_dir in &legacy_dirs {
+            let source = legacy_dir.join(file);
+            if !source.exists() {
+                continue;
+            }
+            match crate::storage::copy_database_consistently(&source, &target) {
+                Ok(()) => {
+                    tinfo!("storage", "已从 {} 迁移 {}", legacy_dir.display(), file);
+                    break;
+                }
+                Err(e) => twarn!("storage", "迁移 {} 失败：{}", file, e),
+            }
         }
     }
 }
@@ -1214,7 +1225,7 @@ mod tests {
         // minutes and produced pre-1970 session timestamps.
         let rt = runtime();
         let bad = json!({
-            "schema": "keymouse-desktop/v1",
+            "schema": "flowdesk-desktop/v1",
             "legacy": {},
             "activity": [{
                 "minute": -60,

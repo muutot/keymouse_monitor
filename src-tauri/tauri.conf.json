@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Keymouse",
+  "productName": "FlowDesk",
   "version": "3.4.0",
-  "identifier": "top.keymouse.monitor",
+  "identifier": "dev.input.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Keymouse · 输入洞察",
+        "title": "FlowDesk · 输入洞察",
         "width": 1440,
         "height": 960,
         "minWidth": 900,

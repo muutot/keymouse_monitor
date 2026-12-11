@@ -1,4 +1,4 @@
-pub use keymouse_common::config::{
+pub use flowdesk_common::config::{
     DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig,
 };
 use serde::{Deserialize, Serialize};

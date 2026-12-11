@@ -13,14 +13,14 @@ members = [
 ]
 
 [package]
-name = "keymouse-monitor"
+name = "flowdesk"
 version = "3.4.0"
 edition = "2021"
 build = "scripts/build.rs"
 autobins = false
 
 [[bin]]
-name = "keymouse-service"
+name = "flowdesk-service"
 path = "src/main.rs"
 
 [profile.release]
@@ -34,7 +34,7 @@ strip = true
 panic = "unwind"
 
 [target.'cfg(windows)'.dependencies]
-keymouse-rawinput = { path = "rawinput" }
+flowdesk-rawinput = { path = "rawinput" }
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Graphics_Gdi", "Win32_UI_Input", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [build-dependencies]
@@ -44,7 +44,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 ico = "0.3"
 
 [dependencies]
-keymouse-common = { path = "common" }
+flowdesk-common = { path = "common" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 rusqlite = { version = "0.40", features = ["bundled"] }

@@ -1198,7 +1198,7 @@ mod tests {
     #[test]
     fn legacy_app_sessions_are_migrated_without_loss() {
         // Build a throwaway file DB with the OLD per-session schema + history.
-        let dir = std::env::temp_dir().join(format!("keymouse-migrate-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flowdesk-migrate-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("foreground.sqlite");
         {
@@ -1279,7 +1279,7 @@ mod tests {
 
     #[test]
     fn reopening_store_preserves_accurate_hourly_samples() {
-        let dir = std::env::temp_dir().join(format!("keymouse-hourly-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flowdesk-hourly-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("f.sqlite");
         let epoch = 1_770_000_000;
@@ -1436,7 +1436,7 @@ mod tests {
 
     #[test]
     fn probe_migration_marker_blocks_re_aggregation() {
-        let dir = std::env::temp_dir().join(format!("keymouse-mig-probe-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flowdesk-mig-probe-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("f.sqlite");
         {
@@ -1530,12 +1530,12 @@ mod tests {
     }
 
     /// Hardware-cost benchmark on a throwaway temp DB (never the user's data).
-    /// Run: cargo test -p keymouse-monitor --lib hw_cost -- --ignored --nocapture
+    /// Run: cargo test -p flowdesk --lib hw_cost -- --ignored --nocapture
     #[test]
     #[ignore]
     fn hw_cost() {
         use std::time::Instant;
-        let dir = std::env::temp_dir().join(format!("keymouse-hw-audit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flowdesk-hw-audit-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("foreground.sqlite");
         let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
@@ -1576,12 +1576,12 @@ mod tests {
     }
 
     /// Compare storage layouts on identical synthetic data (throwaway DBs).
-    /// Run: cargo test -p keymouse-monitor --lib storage_compare -- --ignored --nocapture
+    /// Run: cargo test -p flowdesk --lib storage_compare -- --ignored --nocapture
     #[test]
     #[ignore]
     fn storage_compare() {
         use std::time::Instant;
-        let root = std::env::temp_dir().join(format!("keymouse-store-compare-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("flowdesk-store-compare-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&root);
         let apps = ["code.exe", "chrome.exe", "explorer.exe", "msedge.exe", "winword.exe"];
         let days = 90u32;

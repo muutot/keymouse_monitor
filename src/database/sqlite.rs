@@ -6,7 +6,7 @@ use std::time::Instant;
 use rusqlite::Connection;
 
 use crate::{config::SqliteConfig, tdebug, terror, tinfo, twarn};
-use keymouse_common::slots::{column_to_label, is_data_column, label_to_column};
+use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
     update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress,

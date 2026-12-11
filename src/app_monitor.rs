@@ -28,7 +28,7 @@ use crate::terror;
 /// `"unknown"` — no polling loop is used.
 ///
 /// The hook deliberately does NOT set `WINEVENT_SKIPOWNPROCESS`: when this app's
-/// own window takes focus we still resolve it (to `keymouse-desktop.exe`), so
+/// own window takes focus we still resolve it (to `flowdesk-desktop.exe`), so
 /// usage of this app is attributed to itself and input sent while its UI is
 /// focused is not misattributed to the previously focused app. This mirrors
 /// how ordinary screen-time trackers count the app itself.

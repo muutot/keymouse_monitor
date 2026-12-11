@@ -1,5 +1,5 @@
 //! Fail closed on unsupported low-integrity launches. No auto-elevation.
-use keymouse_monitor::security::{current_integrity, Integrity};
+use flowdesk::security::{current_integrity, Integrity};
 pub(crate) fn verify_permissions() -> Result<Integrity, String> {
     let integrity = current_integrity()?;
     integrity.require_desktop_access()?;
@@ -11,7 +11,7 @@ pub(crate) fn report_error(error: &str) {
     unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
         let message: Vec<u16> = error.encode_utf16().chain(Some(0)).collect();
-        let title: Vec<u16> = "Keymouse 启动失败".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = "FlowDesk 启动失败".encode_utf16().chain(Some(0)).collect();
         MessageBoxW(
             std::ptr::null_mut(),
             message.as_ptr(),
@@ -47,11 +47,12 @@ mod autostart {
         HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     };
     const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    const VALUE_NAME: &str = "Keymouse";
+    const VALUE_NAME: &str = "FlowDesk";
+    const LEGACY_VALUE_NAMES: [&str; 2] = ["InputDesktop", "Keymouse"];
 
-    fn read_value() -> Result<Option<String>, String> {
+    fn read_value_name(name: &str) -> Result<Option<String>, String> {
         let subkey = to_wide(RUN_SUBKEY);
-        let name = to_wide(VALUE_NAME);
+        let name = to_wide(name);
         let mut buf = [0u16; 1024];
         let mut size = (buf.len() * 2) as u32;
         let status = unsafe {
@@ -81,13 +82,17 @@ mod autostart {
     }
 
     pub(super) fn enabled() -> Result<bool, String> {
-        Ok(read_value()?.is_some())
+        for name in std::iter::once(VALUE_NAME).chain(LEGACY_VALUE_NAMES) {
+            if read_value_name(name)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn set(on: bool) -> Result<(), String> {
         if !on {
             let subkey = to_wide(RUN_SUBKEY);
-            let name = to_wide(VALUE_NAME);
             let mut hkey: HKEY = std::ptr::null_mut();
             let status = unsafe {
                 RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey)
@@ -100,14 +105,16 @@ mod autostart {
                     Err(format!("打开自启动注册表失败（错误码 {status}）"))
                 };
             }
-            let status = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+            for name in std::iter::once(VALUE_NAME).chain(LEGACY_VALUE_NAMES) {
+                let name = to_wide(name);
+                let status = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+                if status != 0 && status != ERROR_FILE_NOT_FOUND {
+                    unsafe { RegCloseKey(hkey) };
+                    return Err(format!("删除自启动注册表失败（错误码 {status}）"));
+                }
+            }
             unsafe { RegCloseKey(hkey) };
-            // An absent value also counts as disabled.
-            return if status == 0 || status == ERROR_FILE_NOT_FOUND {
-                Ok(())
-            } else {
-                Err(format!("删除自启动注册表失败（错误码 {status}）"))
-            };
+            return Ok(());
         }
         let exe = std::env::current_exe().map_err(|e| format!("无法定位程序：{e}"))?;
         let data = to_wide(&super::autostart_command(&exe));
@@ -175,11 +182,11 @@ mod tests {
     #[test]
     fn autostart_entry_quotes_the_executable_and_boots_into_tray_mode() {
         let command = super::autostart_command(std::path::Path::new(
-            "C:\\Program Files\\Keymouse\\keymouse-desktop.exe",
+            "C:\\Program Files\\InputDesktop\\flowdesk-desktop.exe",
         ));
         assert_eq!(
             command,
-            "\"C:\\Program Files\\Keymouse\\keymouse-desktop.exe\" --tray"
+            "\"C:\\Program Files\\InputDesktop\\flowdesk-desktop.exe\" --tray"
         );
     }
 }

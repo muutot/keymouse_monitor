@@ -1,4 +1,4 @@
-/* Keymouse · liquid glass visual system */
+/* Input desktop · liquid glass visual system */
 :root {
   color-scheme: dark;
   --bg: #101a1d;
@@ -2241,7 +2241,7 @@ html.panel-window #root { background: transparent !important; }
 .floating-panel {
   position: relative;
   container-type: inline-size;
-  container-name: keymouse-panel;
+  container-name: input-panel;
   display: flex;
   width: 100%;
   max-width: 450px;
@@ -2906,11 +2906,11 @@ html.panel-window #root { background: transparent !important; }
   .keyboard-mouse-key b { font-size: 15px; }
 }
 
-@container keymouse-panel (max-width: 560px) {
+@container input-panel (max-width: 560px) {
   .floating-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .floating-app-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@container keymouse-panel (max-width: 480px) {
+@container input-panel (max-width: 480px) {
   .floating-top-row { gap: 5px; }
   .floating-top-title { gap: 6px; }
   .floating-top-title h1 { font-size: 14px; }
@@ -2932,7 +2932,7 @@ html.panel-window #root { background: transparent !important; }
   .keyboard-mouse-key span { font-size: var(--font-small); }
   .keyboard-mouse-key b { font-size: 15px; }
 }
-@container keymouse-panel (max-width: 480px) {
+@container input-panel (max-width: 480px) {
   .floating-workbench-button {
     width: auto;
     padding: 0 6px;

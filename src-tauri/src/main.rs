@@ -6,9 +6,9 @@ mod stats_events;
 mod toast_identity;
 mod ui_events;
 use desktop_actions::{dispatch, DesktopAction, DesktopActions};
-use keymouse_monitor::runtime::Runtime;
-use keymouse_monitor::todo::{TodoDoneResult, TodoInput, TodoItem, TodoPatch, TodoStore};
-use keymouse_monitor::todo_reminder;
+use flowdesk::runtime::Runtime;
+use flowdesk::todo::{TodoDoneResult, TodoInput, TodoItem, TodoPatch, TodoStore};
+use flowdesk::todo_reminder;
 use serde_json::Value;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -21,10 +21,17 @@ use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
 /// WebView2 can fail to create the window (0x800700AA / 0x8000FFFF) and the app
 /// appears to flash-exit with no log. Place the profile next to the executable
 /// so exe and profile are always on the same drive, and allow the user to
-/// relocate it with INPUT_WEBVIEW_DATA_DIR.
+/// relocate it with FLOWDESK_WEBVIEW_DATA_DIR (older INPUT_/KEYMOUSE_ names
+/// remain accepted).
 fn webview_data_dir() -> std::path::PathBuf {
-    if let Some(dir) = std::env::var_os("INPUT_WEBVIEW_DATA_DIR") {
-        return std::path::PathBuf::from(dir);
+    for name in [
+        "FLOWDESK_WEBVIEW_DATA_DIR",
+        "INPUT_WEBVIEW_DATA_DIR",
+        "KEYMOUSE_WEBVIEW_DATA_DIR",
+    ] {
+        if let Some(dir) = std::env::var_os(name) {
+            return std::path::PathBuf::from(dir);
+        }
     }
     // Tauri's own binary lives next to (or one level above) the executable.
     let exe_dir = std::env::current_exe()
@@ -223,7 +230,7 @@ async fn list_categories(state: tauri::State<'_, DesktopState>) -> Result<Value,
 #[tauri::command]
 async fn create_category(
     state: tauri::State<'_, DesktopState>,
-    input: keymouse_monitor::categories::CategoryInput,
+    input: flowdesk::categories::CategoryInput,
 ) -> Result<Value, String> {
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || rt.create_category(input))
@@ -234,7 +241,7 @@ async fn create_category(
 async fn update_category(
     state: tauri::State<'_, DesktopState>,
     id: String,
-    patch: keymouse_monitor::categories::CategoryPatch,
+    patch: flowdesk::categories::CategoryPatch,
 ) -> Result<(), String> {
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || rt.update_category(&id, patch))
@@ -435,7 +442,7 @@ async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, Stri
         let mut status = rt.status();
         status["capture_enabled"] = Value::Bool(capture_enabled);
         status["integrity"] =
-            serde_json::to_value(keymouse_monitor::security::current_integrity().ok())
+            serde_json::to_value(flowdesk::security::current_integrity().ok())
                 .unwrap_or(Value::Null);
         status
     })
@@ -471,7 +478,7 @@ async fn export_data(state: tauri::State<'_, DesktopState>) -> Result<String, St
 #[tauri::command]
 async fn import_data(state: tauri::State<'_, DesktopState>, text: String) -> Result<(), String> {
     let rt = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || rt.import(&text, keymouse_monitor::database::ImportMode::Overwrite))
+    tauri::async_runtime::spawn_blocking(move || rt.import(&text, flowdesk::database::ImportMode::Overwrite))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -565,7 +572,7 @@ async fn smoke_desktop_actions(
         return Err("Not in verification mode".into());
     }
     let paused = state.0.clone();
-    let tray_registered = app.tray_by_id("keymouse-main-tray").is_some();
+    let tray_registered = app.tray_by_id("flowdesk-main-tray").is_some();
     let tray_visible = app
         .state::<tauri::tray::TrayIcon>()
         .rect()
@@ -637,7 +644,9 @@ async fn smoke_complete(
     let tray_released = app.webview_windows().is_empty();
     eprintln!("Smoke tray mode entered");
     // Resource verification can sample native CPU/memory after WebView2 exits.
-    if std::env::var_os("KEYMOUSE_RESOURCE_TEST").is_some() {
+    if std::env::var_os("FLOWDESK_RESOURCE_TEST").is_some()
+        || std::env::var_os("KEYMOUSE_RESOURCE_TEST").is_some()
+    {
         tokio::time::sleep(std::time::Duration::from_secs(12)).await;
     }
     actions.request(DesktopAction::ShowMain).await?;
@@ -766,7 +775,7 @@ fn show_overview_panel(app: &tauri::AppHandle) -> Result<(), String> {
         tauri::WebviewUrl::App("index.html#panel".into()),
     )
     .data_directory(data_dir)
-    .title("Keymouse · 悬浮总览")
+    .title("FlowDesk · 悬浮总览")
     .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
     .min_inner_size(400.0, 560.0)
     .resizable(true)
@@ -885,7 +894,7 @@ fn main() {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = toast_identity::register(
                         &app.config().identifier,
-                        "Keymouse",
+                        "FlowDesk",
                         &exe,
                     );
                 }
@@ -895,7 +904,7 @@ fn main() {
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                     let result = deliver_toast(
                         &handle,
-                        "Keymouse 提醒测试",
+                        "FlowDesk 提醒测试",
                         "如果你看到这条通知，桌面提醒可以正常工作。",
                     );
                     match &result {
@@ -946,9 +955,13 @@ fn main() {
 
     // Keep WebView2's profile out of the default local-data location, which can
     // become locked/corrupted and make the window fail to create (0x800700AA).
-    let webview_dir = if smoke && std::env::var_os("KEYMOUSE_WEBVIEW_DATA_DIR").is_none() {
+    let webview_dir = if smoke
+        && std::env::var_os("FLOWDESK_WEBVIEW_DATA_DIR").is_none()
+        && std::env::var_os("INPUT_WEBVIEW_DATA_DIR").is_none()
+        && std::env::var_os("KEYMOUSE_WEBVIEW_DATA_DIR").is_none()
+    {
         std::env::temp_dir()
-            .join(format!("keymouse-smoke-{}", std::process::id()))
+            .join(format!("flowdesk-smoke-{}", std::process::id()))
             .join("webview")
     } else {
         webview_data_dir()
@@ -1034,7 +1047,7 @@ fn main() {
             // Portable layout: config.json and logs live beside the
             // executable, databases live in the sibling `db` directory.
             let dir = if smoke || resource_test {
-                std::env::temp_dir().join(format!("keymouse-smoke-{}", std::process::id()))
+                std::env::temp_dir().join(format!("flowdesk-smoke-{}", std::process::id()))
             } else {
                 std::env::current_exe()
                     .ok()
@@ -1048,14 +1061,14 @@ fn main() {
                 for _ in 0..7 {
                     d.record_event(
                         "a",
-                        keymouse_monitor::data::EventKind::Keyboard,
+                        flowdesk::data::EventKind::Keyboard,
                         &std::sync::Arc::from("smoke.exe"),
                     );
                 }
                 for _ in 0..3 {
                     d.record_event(
                         "m_left",
-                        keymouse_monitor::data::EventKind::MouseClick,
+                        flowdesk::data::EventKind::MouseClick,
                         &std::sync::Arc::from("smoke.exe"),
                     );
                 }
@@ -1085,7 +1098,7 @@ fn main() {
             if let Ok(exe) = std::env::current_exe() {
                 if let Err(error) = toast_identity::register(
                     &app.config().identifier,
-                    "Keymouse",
+                    "FlowDesk",
                     &exe,
                 ) {
                     eprintln!("注册通知标识失败：{error}");
@@ -1128,14 +1141,14 @@ fn main() {
                 live: reminder_tx,
             });
 
-            let open = MenuItem::with_id(app, "show", "打开 Keymouse", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "show", "打开 FlowDesk", true, None::<&str>)?;
             let overview = MenuItem::with_id(app, "overview", "打开悬浮总览", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "暂停 / 继续采集", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "保存并退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &overview, &pause, &quit])?;
-            let tray = TrayIconBuilder::with_id("keymouse-main-tray")
+            let tray = TrayIconBuilder::with_id("flowdesk-main-tray")
                 .icon(tauri::include_image!("icons/32x32.png"))
-                .tooltip("Keymouse · 键鼠输入洞察")
+                .tooltip("FlowDesk · 键鼠输入洞察")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
@@ -1198,7 +1211,7 @@ fn main() {
         })
         .build(context)
         .unwrap_or_else(|error| {
-            startup::report_error(&format!("启动 Keymouse 失败：{error}\n请检查上面列出的数据库路径和进程权限。未删除或替换已有数据库。"));
+            startup::report_error(&format!("启动 FlowDesk 失败：{error}\n请检查上面列出的数据库路径和进程权限。未删除或替换已有数据库。"));
             std::process::exit(1);
         });
     app.run(move |app, event| {

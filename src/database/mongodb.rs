@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 
 use crate::{config::MongoConfig, tdebug, tinfo, twarn};
-use keymouse_common::crypto;
-use keymouse_common::database::{build_uri, redact_credentials};
-use keymouse_common::slots::{column_to_label, is_data_column, label_to_column};
+use flowdesk_common::crypto;
+use flowdesk_common::database::{build_uri, redact_credentials};
+use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
     update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
@@ -19,7 +19,7 @@ use super::{
 
 /// Plaintext MongoDB storage uses a *wide* document per day:
 /// `{ _id: "<date>", stats: { "c1": <count>, "m1": <count>, ... } }`
-/// where each key is the column name from `keymouse_common::slots`
+/// where each key is the column name from `flowdesk_common::slots`
 /// (keyboard `c{n}`, mouse `m{n}`, separate enum spaces). Unknown / dynamic
 /// keys get their own column (option C), never merged into a single "other"
 /// bucket. This mirrors the SQLite wide-table backend.
@@ -355,7 +355,7 @@ impl MongoBackend {
                 };
                 let blob = doc.blob.clone();
                 let is_v2 = {
-                    let bytes = keymouse_common::crypto::base64_decode_public(&blob);
+                    let bytes = flowdesk_common::crypto::base64_decode_public(&blob);
                     matches!(bytes, Ok(ref b) if !b.is_empty() && b[0] == 0x02)
                 };
                 let needs_rev = doc.revision == 0;
@@ -363,14 +363,14 @@ impl MongoBackend {
                     continue;
                 }
                 // Decrypt with the legacy/v2 auto path, then re-encrypt with v2.
-                let plaintext = match keymouse_common::crypto::decrypt(&blob, &sync.passphrase) {
+                let plaintext = match flowdesk_common::crypto::decrypt(&blob, &sync.passphrase) {
                     Ok(p) => p,
                     Err(e) => {
                         twarn!("mongodb", "skip migrate (decrypt failed): {}", e);
                         continue;
                     }
                 };
-                let new_blob = match keymouse_common::crypto::encrypt_v2_public(&plaintext, &sync.key) {
+                let new_blob = match flowdesk_common::crypto::encrypt_v2_public(&plaintext, &sync.key) {
                     Ok(b) => b,
                     Err(e) => {
                         twarn!("mongodb", "skip migrate (encrypt failed): {}", e);
@@ -1795,7 +1795,7 @@ mod integration_tests {
             ssl: false,
             server_selection_timeout_ms: 2000,
             sync: match (device_id, passphrase) {
-                (Some(d), Some(p)) => Some(keymouse_common::config::MongoSyncConfig {
+                (Some(d), Some(p)) => Some(flowdesk_common::config::MongoSyncConfig {
                     passphrase: Some(p.to_string()),
                     device_id: Some(d.to_string()),
                 }),
@@ -1812,7 +1812,7 @@ mod integration_tests {
             eprintln!("MONGO_TEST_URI not set; skipping");
             return;
         };
-        let db_name = format!("keymouse_it_plain_{}", std::process::id());
+        let db_name = format!("input_it_plain_{}", std::process::id());
         let mut backend = MongoBackend::new(&cfg(&db_name, None, None));
         let day1: HashMap<String, u64> =
             HashMap::from([("a".to_string(), 10), ("b".to_string(), 5)]);
@@ -1888,7 +1888,7 @@ mod integration_tests {
             eprintln!("MONGO_TEST_URI not set; skipping");
             return;
         };
-        let db_name = format!("keymouse_it_secure_{}", std::process::id());
+        let db_name = format!("input_it_secure_{}", std::process::id());
         let backend_a = MongoBackend::new(&cfg(&db_name, Some("dev-a"), Some("test-passphrase")));
         // Secure mode silently falls back to plaintext when the platform
         // crypto is unavailable; multi-device per-date documents then do not

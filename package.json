@@ -1,5 +1,5 @@
 {
-  "name": "keymouse-monitor",
+  "name": "flowdesk",
   "version": "3.4.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "tauri": "tauri",
     "dist": "tauri build",
     "test": "vitest run",
-    "test:rust": "cargo test -p keymouse-monitor --lib",
+    "test:rust": "cargo test -p flowdesk --lib",
     "test:desktop": "node scripts/smoke-desktop.mjs",
     "format": "prettier --write frontend vite.config.ts",
     "check": "tsc --noEmit && vitest run"

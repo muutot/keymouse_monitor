@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 const exe = path.resolve(
-  process.argv[2] ?? "target/debug/keymouse-desktop.exe",
+  process.argv[2] ?? "target/debug/flowdesk-desktop.exe",
 );
 const tempDir = path.resolve("build/smoke-tmp");
 await mkdir(tempDir, { recursive: true });
@@ -18,7 +18,7 @@ child.stdout.on("data", (d) => (output += d));
 child.stderr.on("data", (d) => (output += d));
 const resultPath = path.join(
   tempDir,
-  "keymouse-smoke-" + child.pid,
+  "flowdesk-smoke-" + child.pid,
   "result.json",
 );
 const timer = setTimeout(() => {

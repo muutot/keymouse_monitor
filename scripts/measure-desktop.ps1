@@ -1,5 +1,5 @@
 param(
-    [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\keymouse-desktop.exe'),
+    [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\flowdesk-desktop.exe'),
     [switch]$AfterUi
 )
 $ErrorActionPreference = 'Stop'
@@ -16,8 +16,8 @@ $tempDir = Join-Path $build 'resource-tmp'
 New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 $env:TEMP = $tempDir
 $env:TMP = $tempDir
-$oldResource = $env:KEYMOUSE_RESOURCE_TEST
-if ($AfterUi) { $env:KEYMOUSE_RESOURCE_TEST = '1' }
+$oldResource = $env:FLOWDESK_RESOURCE_TEST
+if ($AfterUi) { $env:FLOWDESK_RESOURCE_TEST = '1' }
 $argument = if ($AfterUi) { '--smoke-test' } else { '--resource-test' }
 $process = Start-Process -FilePath $exePath -ArgumentList $argument -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
 try {
@@ -74,14 +74,14 @@ try {
     $process.WaitForExit(25000) | Out-Null
     if (-not $process.HasExited) { throw 'Test did not shut down gracefully' }
     if ($AfterUi) {
-        $smoke = Join-Path $tempDir "keymouse-smoke-$($process.Id)\result.json"
+        $smoke = Join-Path $tempDir "flowdesk-smoke-$($process.Id)\result.json"
         $verification = Get-Content -LiteralPath $smoke -Raw | ConvertFrom-Json
         if (-not $verification.ok) { throw "Smoke verification failed: $($verification | ConvertTo-Json -Depth 2 -Compress)" }
     }
     $result | ConvertTo-Json -Depth 6
     Write-Output "Evidence: $path"
 } finally {
-    $env:KEYMOUSE_RESOURCE_TEST = $oldResource
+    $env:FLOWDESK_RESOURCE_TEST = $oldResource
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
     if (-not $process.HasExited) { Stop-Process -InputObject $process }
