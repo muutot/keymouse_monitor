@@ -143,6 +143,82 @@ export function filterTodos(items: TodoItem[], query: string): TodoItem[] {
   });
 }
 
+/**
+ * How the list tab shows children of a parent. Stored as a view preference in
+ * localStorage, never in todos.json: hiding a sub-item from one view must not
+ * change the saved to-do itself.
+ * - collapsed: children are reachable through the parent's expander
+ * - first: show at most `limit` children (the rest stay in the detail panel)
+ * - hidden: never inline; the count remains on the parent row
+ * - all: the existing behaviour, show every child
+ */
+export type TodoChildView =
+  | { mode: "collapsed" }
+  | { mode: "first"; limit: number }
+  | { mode: "hidden" }
+  | { mode: "all" };
+
+export const TODO_CHILD_PREVIEW_LIMITS = [3, 5, 10, 20] as const;
+export const DEFAULT_CHILD_PREVIEW_LIMIT = 5;
+
+export const TODO_CHILD_VIEW_KEY = "flowdesk-todo-child-view";
+
+export function compareTodoBySavedOrder(a: TodoItem, b: TodoItem): number {
+  const aOrder = a.sort_order ?? Number.MAX_SAFE_INTEGER;
+  const bOrder = b.sort_order ?? Number.MAX_SAFE_INTEGER;
+  return aOrder - bOrder;
+}
+
+/** Parse the stored view preference; anything unknown falls back to "collapsed". */
+export function parseChildView(raw: string | null): TodoChildView {
+  if (!raw) return { mode: "collapsed" };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { mode: "collapsed" };
+    const mode = (parsed as { mode?: unknown }).mode;
+    if (mode === "collapsed" || mode === "hidden" || mode === "all") {
+      return { mode };
+    }
+    if (mode === "first") {
+      const value = (parsed as { limit?: unknown }).limit;
+      const limit = typeof value === "number" && Number.isFinite(value)
+        ? Math.max(1, Math.floor(value))
+        : DEFAULT_CHILD_PREVIEW_LIMIT;
+      return { mode, limit };
+    }
+  } catch {
+    // A malformed preference is a view bug, not a reason to fail startup.
+  }
+  return { mode: "collapsed" };
+}
+
+/** Serialize a view preference for localStorage. */
+export function formatChildView(view: TodoChildView): string {
+  return JSON.stringify(view);
+}
+
+/**
+ * Children inline under a parent for a given view preference. This is purely a
+ * display rule: the underlying todo tree and the detail panel always keep all
+ * children.
+ */
+export function visibleTodoChildren(
+  children: TodoItem[],
+  view: TodoChildView,
+  expanded: boolean,
+): TodoItem[] {
+  switch (view.mode) {
+    case "hidden":
+      return [];
+    case "collapsed":
+      return expanded ? children : [];
+    case "first":
+      return expanded ? children : children.slice(0, view.limit);
+    default:
+      return children;
+  }
+}
+
 export type TodoTree = { parent: TodoItem; children: TodoItem[] };
 
 /**
@@ -166,7 +242,7 @@ export function buildTodoTree(items: TodoItem[]): TodoTree[] {
   }
   return roots.map((parent) => ({
     parent,
-    children: childrenOf.get(parent.id) ?? [],
+    children: (childrenOf.get(parent.id) ?? []).slice().sort(compareTodoBySavedOrder),
   }));
 }
 

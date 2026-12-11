@@ -11,6 +11,7 @@ import {
   formatTodoTime,
   formatWeeklyList,
   monthGrid,
+  parseChildView,
   parseTags,
   shiftAnchor,
   splitTodos,
@@ -19,10 +20,12 @@ import {
   todayKeyOf,
   validateDueDate,
   validateDueTime,
+  formatChildView,
   leadUnitFor,
   leadToSeconds,
   validateTags,
   validateTodoTitle,
+  visibleTodoChildren,
 } from "./todos";
 import type { TodoItem } from "./types";
 
@@ -219,6 +222,45 @@ describe("父子结构与统计", () => {
     const groups = splitTodos([parent, kidA]);
     expect(groups.active.map((i) => i.id)).toEqual(["p"]);
     expect(groups.done.map((i) => i.id)).toEqual(["a"]);
+  });
+});
+
+describe("子项显示方式", () => {
+  const children = ["c1", "c2", "c3", "c4"].map((id) => item({ id }));
+
+  it("折叠/隐藏不改变树中的子项数量", () => {
+    expect(visibleTodoChildren(children, { mode: "collapsed" }, false)).toEqual([]);
+    expect(visibleTodoChildren(children, { mode: "collapsed" }, true)).toHaveLength(4);
+    expect(visibleTodoChildren(children, { mode: "hidden" }, true)).toEqual([]);
+    expect(buildTodoTree([item({ id: "p" }), ...children.map((c) => ({ ...c, parent_id: "p" }))])[0].children).toHaveLength(4);
+  });
+
+  it("前 N 项默认收起只看前 N 个，展开后看全部", () => {
+    expect(
+      visibleTodoChildren(children, { mode: "first", limit: 2 }, false).map((c) => c.id),
+    ).toEqual(["c1", "c2"]);
+    expect(
+      visibleTodoChildren(children, { mode: "first", limit: 2 }, true).map((c) => c.id),
+    ).toEqual(["c1", "c2", "c3", "c4"]);
+    expect(
+      visibleTodoChildren(children, { mode: "all" }, false).map((c) => c.id),
+    ).toEqual(["c1", "c2", "c3", "c4"]);
+  });
+
+  it("本地偏好往返解析，缺失或损坏值回退到折叠", () => {
+    const view = { mode: "first" as const, limit: 3 };
+    expect(parseChildView(formatChildView(view))).toEqual(view);
+    expect(parseChildView('{"mode":"hidden"}')).toEqual({ mode: "hidden" });
+    expect(parseChildView('{"mode":"all"}')).toEqual({ mode: "all" });
+    expect(parseChildView(null)).toEqual({ mode: "collapsed" });
+    expect(parseChildView("{oops")).toEqual({ mode: "collapsed" });
+    expect(parseChildView('{"mode":"first","limit":0}')).toEqual({
+      mode: "first",
+      limit: 1,
+    });
+  });
+  it("隐藏模式只保留父项计数，不显示展开按钮", () => {
+    expect(visibleTodoChildren(children, { mode: "hidden" }, true)).toEqual([]);
   });
 });
 
