@@ -580,6 +580,14 @@ describe("子项详情显示父项并可跳转", () => {
     expect(detail).toContain("属于");
   });
 
+  it("子项可打开、编辑并排序", () => {
+    expect(detail).toContain("onOpenChild: (child: TodoItem) => void");
+    expect(detail).toContain('aria-label="编辑子项"');
+    expect(detail).toContain('aria-label="上移子项"');
+    expect(detail).toContain('aria-label="下移子项"');
+    expect(detail).toContain("reorderTodoChildren");
+  });
+
   it("页面按 parent_id 查父项并把跳转接到 openDetail", () => {
     expect(page).toMatch(/byId\.get\(detail\.parent_id\)/);
     expect(page).toContain("onOpenParent={(next) => openDetail(next.id)}");

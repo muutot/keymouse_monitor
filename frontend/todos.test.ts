@@ -9,10 +9,12 @@ import {
   filterTodos,
   formatDueLabel,
   formatTodoTime,
+  formatWeeklyList,
   monthGrid,
   parseTags,
   shiftAnchor,
   splitTodos,
+  selectWeeklyTodos,
   todoStats,
   todayKeyOf,
   validateDueDate,
@@ -308,5 +310,69 @@ describe("时间戳渲染", () => {
     );
     expect(formatTodoTime(null, now)).toBe("");
     expect(formatTodoTime("not-a-date", now)).toBe("");
+  });
+});
+
+describe("按周导出清单", () => {
+  const now = new Date(2026, 11, 9, 20, 0); // Tue of the Dec 7–13 week
+  const items: TodoItem[] = [
+    item({
+      id: "p-done",
+      title: "完成主项",
+      done: true,
+      done_at: "2026-12-08T16:30:00+08:00",
+      progress: [{ at: "2026-12-08T15:00:00+08:00", text: "主项进展" }],
+    }),
+    item({
+      id: "p-active",
+      title: "进行主项",
+      due_date: "2026-12-20",
+      progress: [{ at: "2026-12-09T09:05:00+08:00", text: "主项今日进展" }],
+    }),
+    item({
+      id: "p-old",
+      title: "过期主项",
+      done: false,
+      due_date: "2026-12-01",
+    }),
+    item({
+      id: "c-done",
+      title: "完成子项",
+      parent_id: "p-done",
+      done: true,
+      done_at: "2026-12-09T10:00:00+08:00",
+      progress: [{ at: "2026-12-09T10:30:00+08:00", text: "子项进展" }],
+    }),
+    item({
+      id: "c-active",
+      title: "进行子项",
+      parent_id: "p-active",
+      progress: [{ at: "2026-12-06T10:30:00+08:00", text: "上周进展" }],
+    }),
+  ];
+
+  it("完成项按完成日期筛选，子项跟随", () => {
+    const ids = selectWeeklyTodos(items, "done", now).map((i) => i.id);
+    expect(ids).toEqual(["p-done", "c-done"]);
+  });
+
+  it("进行中项按无完成时间或截止日期不早于本周一筛选", () => {
+    const ids = selectWeeklyTodos(items, "active", now).map((i) => i.id);
+    expect(ids).toEqual(["p-active", "c-active"]);
+  });
+
+  it("分级缩进与进展时间戳正确", () => {
+    const text = formatWeeklyList(
+      items.filter((i) => i.id === "p-active" || i.id === "c-active"),
+      "active",
+      now,
+      4,
+    );
+    const lines = text.split("\n");
+    expect(lines[0]).toContain("2026-12-07 ~ 2026-12-13");
+    expect(lines).toContain("- 进行主项");
+    expect(lines).toContain("    - 进行子项");
+    expect(lines).toContain("    (12-09 09:05) 主项今日进展");
+    expect(text).not.toContain("上周进展");
   });
 });

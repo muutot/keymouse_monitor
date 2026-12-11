@@ -6,6 +6,16 @@ export const TODO_TAG_MAX = 24;
 export const TODO_TAGS_MAX = 8;
 export const TODO_PROGRESS_MAX = 500;
 
+/** Weekly text export: one sub-item level, then its progress notes. */
+export type WeeklyListKind = "done" | "active";
+export const TODO_INDENT_MIN = 0;
+export const TODO_INDENT_MAX = 8;
+export const TODO_INDENT_DEFAULT = 2;
+const WEEKLY_STATUS: Record<WeeklyListKind, string> = {
+  done: "本周已完成清单",
+  active: "本周正在进行清单",
+};
+
 /** Priorities the backend accepts; 0 renders as "无优先级". */
 export const PRIORITIES: { value: number; label: string; tone: string }[] = [
   { value: 0, label: "无", tone: "none" },
@@ -376,4 +386,109 @@ export function leadToSeconds(value: string, unit: LeadUnit): number | null {
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
   return Math.round(n * LEAD_UNIT_SECONDS[unit]);
+}
+
+// ---- Weekly text export ----------------------------------------------------
+
+/** Clamp a persisted indent preference to the supported 0–8 spaces. */
+export function weeklyIndentWidth(value: number): number {
+  if (!Number.isFinite(value)) return TODO_INDENT_DEFAULT;
+  return Math.max(TODO_INDENT_MIN, Math.min(TODO_INDENT_MAX, Math.floor(value)));
+}
+
+/** `(MM-DD HH:MM)` from either an RFC 3339 stamp or a local date-time string. */
+function weeklyStamp(value: string): string {
+  const match = value.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/,
+  );
+  return match ? `(${match[2]}-${match[3]} ${match[4]}:${match[5]})` : "";
+}
+
+function localDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const match = iso.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (match) return match[1];
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? "" : todayKey(at);
+}
+
+/**
+ * Done items are selected by completion day; active items have no completion
+ * stamp or a due date at/after this week's Monday. Children follow the parent
+ * selection so a parent/child pair is never torn apart. Only notes from the
+ * matching week are exported, keeping a long-running item's weekly report
+ * focused on that week.
+ */
+export function selectWeeklyTodos(
+  items: TodoItem[],
+  kind: WeeklyListKind,
+  now: Date,
+): TodoItem[] {
+  const start = weekStart(todayKey(now));
+  const end = shiftDay(start, 6);
+  const trees = buildTodoTree(items);
+  const included = new Set<string>();
+  for (const { parent, children } of trees) {
+    const parentStamp = localDay(parent.done_at);
+    const parentDoneThisWeek =
+      !!parentStamp && parentStamp >= start && parentStamp <= end;
+    const parentActive =
+      !parent.done &&
+      !parent.done_at &&
+      (!parent.due_date || parent.due_date >= start);
+    const childrenMatch = children.filter((child) => {
+      const stamp = localDay(child.done_at);
+      return kind === "done"
+        ? !!stamp && stamp >= start && stamp <= end
+        : !child.done &&
+            !child.done_at &&
+            (!child.due_date || child.due_date >= start);
+    });
+    const matched =
+      kind === "done"
+        ? parentDoneThisWeek || childrenMatch.length > 0
+        : parentActive || childrenMatch.length > 0;
+    if (!matched) continue;
+    included.add(parent.id);
+    for (const child of children) included.add(child.id);
+  }
+  return items.filter((item) => included.has(item.id));
+}
+
+/** Render one parent, its children and this week's notes with distinct indents. */
+export function formatWeeklyList(
+  items: TodoItem[],
+  kind: WeeklyListKind,
+  now: Date = new Date(),
+  indent: number = TODO_INDENT_DEFAULT,
+): string {
+  const width = weeklyIndentWidth(indent);
+  const step = " ".repeat(width);
+  const start = weekStart(todayKey(now));
+  const end = shiftDay(start, 6);
+  const lines = [
+    `${WEEKLY_STATUS[kind]}（${start} ~ ${end}）`,
+    `缩进：主项 0 空格 / 子项 ${width} 空格 / 进展 ${width * 2} 空格`,
+    "",
+  ];
+  for (const { parent, children } of buildTodoTree(items)) {
+    lines.push(`- ${parent.title}`);
+    for (const child of children) {
+      lines.push(`${step}- ${child.title}`);
+      for (const note of child.progress) {
+        const day = localDay(note.at);
+        if (day < start || day > end) continue;
+        const stamp = weeklyStamp(note.at);
+        lines.push(`${step}${step}${stamp ? stamp + " " : ""}${note.text}`);
+      }
+    }
+    for (const note of parent.progress) {
+      const day = localDay(note.at);
+      if (day < start || day > end) continue;
+      const stamp = weeklyStamp(note.at);
+      lines.push(`${step}${stamp ? stamp + " " : ""}${note.text}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n").trimEnd() + "\n";
 }

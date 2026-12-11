@@ -473,7 +473,7 @@ export default function TodoPage() {
               placeholder="要做什么？回车添加"
               maxLength={TODO_TITLE_MAX}
               value={draft}
-              disabled={!service.desktop}
+              disabled={!service.desktop && !service.todosDemo}
               onChange={(e) => {
                 setDraft(e.target.value);
                 if (error) setError("");
@@ -482,7 +482,7 @@ export default function TodoPage() {
             <button
               type="submit"
               className="primary-button"
-              disabled={!service.desktop || busy || !draft.trim()}
+              disabled={(!service.desktop && !service.todosDemo) || busy || !draft.trim()}
             >
               <Plus size={14} />
               添加
@@ -595,6 +595,7 @@ export default function TodoPage() {
               onClose={() => setDetailId(null)}
               onChanged={reload}
               onOpenParent={(next) => openDetail(next.id)}
+              onOpenChild={(next) => openDetail(next.id, "detail")}
               onNavigate={(delta) => {
                 const ids = ordered.filter((i) => !i.parent_id).map((i) => i.id);
                 const at = ids.indexOf(detail.id);

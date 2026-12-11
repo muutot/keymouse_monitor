@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarCheck,
   CalendarX2,
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronLeft,
   ChevronRight,
+  Pencil,
   Plus,
   Trash2,
   X,
@@ -19,6 +22,7 @@ import {
   TODO_NOTES_MAX,
   TODO_PROGRESS_MAX,
   TODO_TAGS_MAX,
+  TODO_TITLE_MAX,
   childProgress,
   formatTodoTime,
   leadToSeconds,
@@ -51,6 +55,7 @@ export default function TodoDetail({
   canNavigatePrev,
   canNavigateNext,
   initialTab = "detail",
+  onOpenChild,
 }: {
   item: TodoItem;
   /** The parent when this item is a sub-task; null for a top-level todo. */
@@ -59,6 +64,8 @@ export default function TodoDetail({
   onClose: () => void;
   /** Jump to the parent's own detail view. */
   onOpenParent: (parent: TodoItem) => void;
+  /** Open a sub-task's own detail panel. */
+  onOpenChild: (child: TodoItem) => void;
   /** Shared delete guard; asks for confirmation when children exist. */
   onDelete: (item: TodoItem) => void;
   /** Move to the previous/next task in the current list. */
@@ -92,6 +99,8 @@ export default function TodoDetail({
   const [dateResetKey, setDateResetKey] = useState(0);
   const [editingProgressIndex, setEditingProgressIndex] = useState<number | null>(null);
   const [progressEditDraft, setProgressEditDraft] = useState("");
+  const [editingChildId, setEditingChildId] = useState<string | null>(null);
+  const [childEditDraft, setChildEditDraft] = useState("");
   const notesRef = useRef<HTMLTextAreaElement>(null);
 
   // Keyboard shortcuts while the detail panel is open: Esc closes, Up/Down
@@ -234,6 +243,26 @@ export default function TodoDetail({
     setEditingProgressIndex(null);
     if (text === item.progress[index].text) return;
     void run(() => service.updateTodoProgress(item.id, index, text));
+  };
+
+  const saveChildEdit = (child: TodoItem) => {
+    const invalid = validateTodoTitle(childEditDraft);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
+    const title = childEditDraft.trim();
+    setEditingChildId(null);
+    if (title === child.title) return;
+    void run(() => service.updateTodo(child.id, { title }));
+  };
+
+  const moveChild = (index: number, delta: number) => {
+    const next = [...children];
+    const target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    void run(() => service.reorderTodoChildren(item.id, next.map((child) => child.id)));
   };
 
   const doneChildren = children.filter((child) => child.done).length;
@@ -513,7 +542,7 @@ export default function TodoDetail({
             </div>
           )}
           <ul className="todo-list">
-            {children.map((child) => (
+            {children.map((child, index) => (
               <li
                 key={child.id}
                 className={"todo-row" + (child.done ? " done" : "")}
@@ -530,10 +559,77 @@ export default function TodoDetail({
                 >
                   {child.done && <Check size={12} />}
                 </button>
-                <div className="todo-body">
-                  <b>{child.title}</b>
-                </div>
+                {editingChildId === child.id ? (
+                  <form
+                    className="todo-edit"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      saveChildEdit(child);
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      aria-label="编辑子项标题"
+                      maxLength={TODO_TITLE_MAX}
+                      value={childEditDraft}
+                      onChange={(e) => setChildEditDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setEditingChildId(null);
+                      }}
+                    />
+                    <button type="submit" aria-label="保存子项标题" disabled={busy}>
+                      <Check size={13} />
+                    </button>
+                  </form>
+                ) : (
+                  <div
+                    className="todo-body"
+                    role="button"
+                    tabIndex={0}
+                    title="打开子项详情"
+                    onClick={() => onOpenChild(child)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onOpenChild(child);
+                      }
+                    }}
+                  >
+                    <b>{child.title}</b>
+                  </div>
+                )}
                 <div className="todo-actions">
+                  <button
+                    type="button"
+                    aria-label="上移子项"
+                    title="上移"
+                    disabled={busy || index === 0}
+                    onClick={() => moveChild(index, -1)}
+                  >
+                    <ArrowUp size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="下移子项"
+                    title="下移"
+                    disabled={busy || index === children.length - 1}
+                    onClick={() => moveChild(index, 1)}
+                  >
+                    <ArrowDown size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="编辑子项"
+                    title="编辑子项"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditingChildId(child.id);
+                      setChildEditDraft(child.title);
+                      setError("");
+                    }}
+                  >
+                    <Pencil size={12} />
+                  </button>
                   <button
                     type="button"
                     aria-label="删除子项"
