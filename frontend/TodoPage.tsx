@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import {
   CalendarDays,
   Check,
+  ChevronDown,
+  ChevronRight,
   PanelRightOpen,
   LayoutDashboard,
   LayoutGrid,
@@ -27,11 +29,16 @@ import {
   childProgress,
   dueState,
   filterTodos,
+  formatChildView,
   formatDueLabel,
+  parseChildView,
   splitTodos,
+  TODO_CHILD_PREVIEW_LIMITS,
+  TODO_CHILD_VIEW_KEY,
   todoStats,
   todayKeyOf,
   validateTodoTitle,
+  visibleTodoChildren,
 } from "./todos";
 
 function TodoDeleteDialog({
@@ -107,6 +114,45 @@ export default function TodoPage() {
   const [detailTab, setDetailTab] = useState<"detail" | "subs" | "progress">(
     "detail",
   );
+  const [childView, setChildView] = useState(() =>
+    service.todosDemo
+      ? { mode: "collapsed" as const }
+      : parseChildView(localStorage.getItem(TODO_CHILD_VIEW_KEY)),
+  );
+  const [expandedParents, setExpandedParents] = useState<string[]>([]);
+  const childViewOptions = [
+    { value: "collapsed", label: "折叠子项" },
+    ...TODO_CHILD_PREVIEW_LIMITS.map((limit) => ({
+      value: `first:${limit}`,
+      label: `显示前 ${limit} 个`,
+    })),
+    { value: "hidden", label: "隐藏子项" },
+    { value: "all", label: "显示全部" },
+  ];
+  const childViewValue =
+    childView.mode === "first"
+      ? `first:${childView.limit}`
+      : childView.mode;
+  const changeChildView = (value: string) => {
+    const next = value.startsWith("first:")
+      ? { mode: "first" as const, limit: Number(value.slice(6)) }
+      : {
+          mode: value as "collapsed" | "hidden" | "all",
+        };
+    setChildView(next);
+    setExpandedParents([]);
+    if (!service.todosDemo) {
+      try {
+        localStorage.setItem(TODO_CHILD_VIEW_KEY, formatChildView(next));
+      } catch {
+        // Private-mode storage can throw; the view still works for this session.
+      }
+    }
+  };
+  const toggleParent = (id: string) =>
+    setExpandedParents((prev) =>
+      prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id],
+    );
   const openDetail = (id: string, tab: "detail" | "subs" | "progress" = "detail") => {
     setDetailTab(tab);
     setDetailId(id);
@@ -230,11 +276,28 @@ export default function TodoPage() {
     </div>
   );
 
-  const listRow = (item: TodoItem, children: TodoItem[]) => {
+  const listRow = (item: TodoItem, children: TodoItem[], groupExpanded = false) => {
     const ratio = childProgress(children);
     const state = dueState(item);
+    const canExpand =
+      children.length > 0 &&
+      !item.done &&
+      (childView.mode === "collapsed" || childView.mode === "first");
+    const expanded = expandedParents.includes(item.id) || groupExpanded;
     return (
       <li key={item.id} className={"todo-row" + (item.done ? " done" : "")}>
+        {canExpand && (
+          <button
+            type="button"
+            className="todo-expand"
+            aria-label={expanded ? "折叠子项" : "展开子项"}
+            aria-expanded={expanded}
+            disabled={busy}
+            onClick={() => toggleParent(item.id)}
+          >
+            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </button>
+        )}
         <button
           type="button"
           className="todo-check"
@@ -286,6 +349,7 @@ export default function TodoPage() {
               {children.length > 0 && (
                 <span className="todo-child-count">
                   {children.filter((child) => child.done).length}/{children.length}
+                  {childView.mode === "hidden" && " · 已隐藏"}
                 </span>
               )}
               {item.tags.map((tag) => (
@@ -422,6 +486,12 @@ export default function TodoPage() {
           action={
             <div className="ranking-tools">
               <span className="panel-tag">{stats.active} 项待办</span>
+              <DropdownSelect
+                ariaLabel="子项显示方式"
+                value={childViewValue}
+                options={childViewOptions}
+                onChange={changeChildView}
+              />
               <label className="search-box">
                 <Search size={13} aria-hidden="true" />
                 <input
@@ -503,16 +573,45 @@ export default function TodoPage() {
             <>
               {tree.length > 0 && (
                 <ul className="todo-list">
-                  {tree.map(({ parent, children }) => (
-                    <div key={parent.id} className="todo-group">
-                      {listRow(parent, children)}
-                      {children.length > 0 && (
-                        <ul className="todo-list todo-children">
-                          {children.map((kid) => listRow(kid, []))}
-                        </ul>
-                      )}
-                    </div>
-                  ))}
+                  {tree.map(({ parent, children }) => {
+                    const groupExpanded = expandedParents.includes(parent.id);
+                    const shown = visibleTodoChildren(
+                      children,
+                      childView,
+                      groupExpanded,
+                    );
+                    return (
+                      <div key={parent.id} className="todo-group">
+                        {listRow(parent, children, groupExpanded)}
+                        {shown.length > 0 && (
+                          <ul className="todo-list todo-children">
+                            {shown.map((kid) => listRow(kid, []))}
+                            {!groupExpanded &&
+                              shown.length < children.length && (
+                                <li className="todo-more-children">
+                                  <button
+                                    type="button"
+                                    className="text-button"
+                                    disabled={busy}
+                                    onClick={() => toggleParent(parent.id)}
+                                  >
+                                    展开其余 {children.length - shown.length} 个子项
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="text-button"
+                                    disabled={busy}
+                                    onClick={() => openDetail(parent.id, "subs")}
+                                  >
+                                    在详情中查看
+                                  </button>
+                                </li>
+                              )}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
                 </ul>
               )}
               {doneTree.length > 0 && (
