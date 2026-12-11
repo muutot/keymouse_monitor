@@ -8,7 +8,7 @@ fn main() {
         let ico_path = std::path::Path::new("static/icon/app.ico");
         let svg_path = std::path::Path::new("static/svg/logo_monitor.svg");
 
-        if !ico_path.exists() && svg_path.exists() {
+        if svg_path.exists() && ico_path.exists() && ico_older_than_svg(ico_path, svg_path) {
             if let Some(bytes) = render_svg_to_ico(svg_path) {
                 let _ = std::fs::write(ico_path, &bytes);
             }
@@ -85,6 +85,14 @@ fn render_svg_to_ico(svg_path: &std::path::Path) -> Option<Vec<u8>> {
     let mut buf = std::io::Cursor::new(Vec::new());
     icon_dir.write(&mut buf).ok()?;
     Some(buf.into_inner())
+}
+
+#[cfg(windows)]
+fn ico_older_than_svg(ico_path: &std::path::Path, svg_path: &std::path::Path) -> bool {
+    match (ico_path.metadata().and_then(|m| m.modified()), svg_path.metadata().and_then(|m| m.modified())) {
+        (Ok(ico_time), Ok(svg_time)) => ico_time < svg_time,
+        _ => false,
+    }
 }
 
 #[cfg(windows)]
