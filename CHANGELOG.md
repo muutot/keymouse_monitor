@@ -1,3 +1,15 @@
+## [3.5.1]
+
+- (todos) The list view can collapse sub-items, show only the first N, hide them, or
+  show everything; the default is collapsed and the preference is stored locally without
+  changing saved to-dos — ([`01ca6d2`](https://github.com/muutot/keymouse_monitor/commit/01ca6d2), [`95d22d0`](https://github.com/muutot/keymouse_monitor/commit/95d22d0))
+- (todos) Child drag reordering is committed only on a successful drop, keeps a live
+  preview order during fast drags, and refreshes after a partial bulk-complete failure;
+  first-N previews now follow the saved child order used by the detail panel — [`3eda9e0`](https://github.com/muutot/keymouse_monitor/commit/3eda9e0)
+- (desktop) The floating panel now remembers its position by default, and the sidebar
+  tagline is shortened — ([`7669c3d`](https://github.com/muutot/keymouse_monitor/commit/7669c3d), [`dddde72`](https://github.com/muutot/keymouse_monitor/commit/dddde72))
+- (ui) Neutralized the todo detail panel background — [`0d8a34c`](https://github.com/muutot/keymouse_monitor/commit/0d8a34c)
+
 ## [3.5.0]
 
 - (todos) Sub-items can be edited in place and reordered with explicit up/down controls;
