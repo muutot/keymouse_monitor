@@ -837,7 +837,7 @@ export default function App() {
               alt=""
             />
             <span className="brand-copy">
-              FlowDesk<small>Input, in perspective</small>
+              FlowDesk<small>Input, clarified</small>
             </span>
           </a>
           <div className="workspace">
