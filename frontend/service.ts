@@ -482,11 +482,6 @@ declare global { interface Window { __TODO_FIXTURE__?: TodoItem[] } }
 export const todosDemo = todosDemoNow();
 
 let demoItems: TodoItem[] | null = null;
-function daysFromNow(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
-}
 function demoItem(
   id: string,
   title: string,
@@ -500,19 +495,33 @@ function demoItem(
     priority: 0, tags: [], parent_id: null, progress: [], ...extra,
   };
 }
+/**
+ * Default demo todos. These mirror the original screenshot demo (four research
+ * parents with their children) so ?demo=1 always starts with a full example.
+ * Browser-only: never read or written in desktop mode.
+ */
 function demoFixtures(): TodoItem[] {
   if (demoItems) return demoItems;
   demoItems = [
-    demoItem("t1", "修复登录超时", { due_date: daysFromNow(-1), priority: 3, tags: ["线上"], progress: [{ at: new Date().toISOString(), text: "已定位到超时重试逻辑" }] }),
-    demoItem("t1-1", "复现登录超时", { parent_id: "t1", sort_order: 0, done: true, done_at: new Date().toISOString() }),
-    demoItem("t1-2", "检查 token 刷新", { parent_id: "t1", sort_order: 1 }),
-    demoItem("t1-3", "补一条回归用例", { parent_id: "t1", sort_order: 2 }),
-    demoItem("t2", "季度规划", { due_date: daysFromNow(5), priority: 2, tags: ["规划"] }),
-    demoItem("t2-1", "收集各团队目标", { parent_id: "t2", sort_order: 0 }),
-    demoItem("t2-2", "整理里程碑", { parent_id: "t2", sort_order: 1 }),
-    demoItem("t3", "回复邮件", { due_date: daysFromNow(0), priority: 1 }),
-    demoItem("t4", "读技术文章", { priority: 0 }),
-    demoItem("t5", "升级依赖", { due_date: daysFromNow(2), priority: 2, duration_minutes: 90, reminder_lead_seconds: 30, repeat_rule: "weekly" }),
+    demoItem("demo-paper", "论文阅读"),
+    demoItem("demo-torch", "Torchtitan"),
+    demoItem("demo-profile", "Profile 分析"),
+    demoItem("demo-review", "CodeReview"),
+    demoItem("demo-paper-pangu", "Pangu", { parent_id: "demo-paper", sort_order: 0 }),
+    demoItem("demo-paper-minimax", "Minimax M4", { parent_id: "demo-paper", sort_order: 1 }),
+    demoItem("demo-paper-attention", "Attention", { parent_id: "demo-paper", sort_order: 2 }),
+    demoItem("demo-paper-megamoe", "MegaMoe", { parent_id: "demo-paper", sort_order: 3 }),
+    demoItem("demo-paper-kvu", "KVU", { parent_id: "demo-paper", sort_order: 4 }),
+    demoItem("demo-torch-hif8", "deepseek v4.1 HiF8", { parent_id: "demo-torch", sort_order: 0, priority: 2 }),
+    demoItem("demo-torch-mxfp8", "deepseek v4.1 mxfp8", {
+      parent_id: "demo-torch",
+      sort_order: 1,
+      done: true,
+      done_at: new Date().toISOString(),
+    }),
+    demoItem("demo-torch-w4a8", "deepseek v4.1 W4a8", { parent_id: "demo-torch", sort_order: 2 }),
+    demoItem("demo-profile-deepseek", "Deepseek 4P", { parent_id: "demo-profile", sort_order: 0 }),
+    demoItem("demo-review-gemm", "custom_gemm", { parent_id: "demo-review", sort_order: 0 }),
   ];
   return demoItems;
 }
@@ -583,6 +592,9 @@ export async function reorderTodoChildren(
       throw new Error("子项顺序必须包含该父项下的全部子项，且不重复");
     }
     for (const item of siblings) item.sort_order = position.get(item.id) ?? null;
+    // listTodos() returns the caller-owned fixture verbatim. Clone it so a
+    // reorder mutates the same store the next reload reads.
+    if (items === window.__TODO_FIXTURE__) demoItems = items.map((item) => ({ ...item }));
     return siblings.sort(
       (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
     );
