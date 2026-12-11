@@ -320,6 +320,14 @@ fn clear_done_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, Stri
     state.clear_done()
 }
 #[tauri::command]
+fn reorder_todo_children(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    parent_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<TodoItem>, String> {
+    state.reorder_children(&parent_id, &ordered_ids)
+}
+#[tauri::command]
 fn export_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<String, String> {
     state.export_json()
 }
@@ -993,6 +1001,7 @@ fn main() {
             set_todo_done,
             delete_todo,
             clear_done_todos,
+            reorder_todo_children,
         export_todos,
         import_todos,
             add_todo_progress,

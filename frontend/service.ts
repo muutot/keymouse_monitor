@@ -503,8 +503,13 @@ function demoItem(
 function demoFixtures(): TodoItem[] {
   if (demoItems) return demoItems;
   demoItems = [
-    demoItem("t1", "修复登录超时", { due_date: daysFromNow(-1), priority: 3, tags: ["线上"] }),
+    demoItem("t1", "修复登录超时", { due_date: daysFromNow(-1), priority: 3, tags: ["线上"], progress: [{ at: new Date().toISOString(), text: "已定位到超时重试逻辑" }] }),
+    demoItem("t1-1", "复现登录超时", { parent_id: "t1", sort_order: 0, done: true, done_at: new Date().toISOString() }),
+    demoItem("t1-2", "检查 token 刷新", { parent_id: "t1", sort_order: 1 }),
+    demoItem("t1-3", "补一条回归用例", { parent_id: "t1", sort_order: 2 }),
     demoItem("t2", "季度规划", { due_date: daysFromNow(5), priority: 2, tags: ["规划"] }),
+    demoItem("t2-1", "收集各团队目标", { parent_id: "t2", sort_order: 0 }),
+    demoItem("t2-2", "整理里程碑", { parent_id: "t2", sort_order: 1 }),
     demoItem("t3", "回复邮件", { due_date: daysFromNow(0), priority: 1 }),
     demoItem("t4", "读技术文章", { priority: 0 }),
     demoItem("t5", "升级依赖", { due_date: daysFromNow(2), priority: 2, duration_minutes: 90, reminder_lead_seconds: 30, repeat_rule: "weekly" }),
@@ -518,8 +523,12 @@ export async function listTodos(): Promise<TodoItem[]> {
 }
 export async function createTodo(input: TodoInput): Promise<TodoItem> {
   if (todosDemoNow()) {
+    const fixtures = demoFixtures();
+    // A fixture supplied through __TODO_FIXTURE__ is read-only by design: don't
+    // silently mutate a caller-owned array; take a local copy first.
+    if (fixtures === window.__TODO_FIXTURE__) demoItems = [...fixtures];
     const item = demoItem("demo-" + Date.now(), input.title, input as Partial<TodoItem>);
-    demoFixtures().push(item);
+    demoItems!.push(item);
     return item;
   }
   return invoke<TodoItem>("create_todo", { input });
@@ -553,6 +562,32 @@ export async function deleteTodo(id: string): Promise<number> {
 export async function clearDoneTodos(): Promise<number> {
   if (!desktop) return 0;
   return invoke<number>("clear_done_todos");
+}
+/** Persist the complete child order for one parent. */
+export async function reorderTodoChildren(
+  parentId: string,
+  orderedIds: string[],
+): Promise<TodoItem[]> {
+  if (todosDemoNow()) {
+    const items = demoFixtures();
+    const position = new Map(orderedIds.map((id, index) => [id, index]));
+    const siblings = items.filter((item) => item.parent_id === parentId);
+    if (
+      siblings.length !== orderedIds.length ||
+      orderedIds.some(
+        (id) =>
+          !position.has(id) ||
+          !items.some((item) => item.id === id && item.parent_id === parentId),
+      )
+    ) {
+      throw new Error("子项顺序必须包含该父项下的全部子项，且不重复");
+    }
+    for (const item of siblings) item.sort_order = position.get(item.id) ?? null;
+    return siblings.sort(
+      (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
+    );
+  }
+  return invoke<TodoItem[]>("reorder_todo_children", { parentId, orderedIds });
 }
 export async function addTodoProgress(
   id: string,

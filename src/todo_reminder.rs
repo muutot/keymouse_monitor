@@ -321,6 +321,7 @@ mod tests {
             priority: 0,
             tags: Vec::new(),
             parent_id: None,
+            sort_order: None,
             progress: Vec::new(),
         }
     }

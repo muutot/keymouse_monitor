@@ -134,6 +134,8 @@ export type TodoItem = {
   priority: number;
   tags: string[];
   parent_id: string | null;
+  /** Explicit sibling position; older files fall back to their array order. */
+  sort_order?: number | null;
   progress: TodoProgress[];
 };
 /** Fields accepted when creating a todo; every field but `title` is optional. */
