@@ -3690,7 +3690,7 @@ textarea { font-size: inherit; }
 .floating-app-chip .floating-app-icon { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 7px; }
 .floating-section-title { flex-wrap: wrap; gap: 8px; }
 .floating-keymap-top { flex-wrap: wrap; }
-@container keymouse-panel (max-width: 560px) {
+@container input-panel (max-width: 560px) {
   .floating-metrics, .floating-app-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .floating-metric:nth-child(3) { border-left: 0 !important; }
 }
@@ -4062,15 +4062,21 @@ textarea { font-size: inherit; }
 .cat-assign-list { display:flex; flex-direction:column; gap:2px; max-height:340px; overflow-y:auto; padding-right:2px; }
 .cat-assign-row { display:flex; align-items:center; gap:6px; padding:3px 6px; min-height:28px; border-radius:var(--radius-sm); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
 .cat-app-name { flex:1; min-width:0; color:var(--text); font-size:var(--font-caption); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cat-assign-row .app-sort-trigger { min-width:88px; min-height:24px; padding:0 6px; font-size:var(--font-caption); }
+.cat-assign-row .app-sort-trigger { min-width:88px; min-height:28px; height:28px; padding:0 6px; font-size:var(--font-caption); }
 /* 列表是 max-height:340px 的滚动 flex 列，26 行放不下时 flex-shrink 会把每行压到 min-height:28px，
    而行内按钮若沿用全局 .icon-button 的 36px，就会溢出到自己行外面，压到上下相邻行的 X 上（截图问题 2）。
-   把行内按钮缩到 22px：22 + 上下 padding 3px×2 = 28px，正好等于行高，按钮再也不越界。
+   行内所有控件统一 28px：22px 图标按钮 + 上下 padding 3px×2，与 28px 下拉框和分类标签同轴。
    搜索框里的清除按钮同样按 20px 收在 26px 高的框内。 */
-.cat-assign-row .icon-button { width:22px; min-height:22px; }
+.cat-assign-row .icon-button { width:22px; height:22px; min-height:22px; }
 .cat-search .icon-button { width:20px; min-height:20px; }
-.cat-tag { padding:1px 7px; border-radius:4px; color:#10151c; font-size:var(--font-caption); font-weight:600; }
+.cat-tag { display:inline-flex; align-items:center; min-height:28px; padding:1px 7px; border-radius:4px; color:#10151c; font-size:var(--font-caption); font-weight:600; white-space:nowrap; }
 .cat-loading { color:var(--faint); font-size:var(--font-caption); }
+.cat-merge-trigger { color:var(--muted); }
+.cat-merge-trigger:hover { color:var(--accent-blue); }
+.cat-merge-bar { display:flex; align-items:center; gap:8px; padding:6px 9px; border-radius:var(--radius-sm); border:1px solid rgb(var(--glass-rgb) / .22); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); color:var(--muted); font-size:var(--font-caption); }
+.cat-merge-source { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cat-merge-bar .app-sort-trigger { min-width:130px; min-height:28px; height:28px; }
+.cat-merge-bar .icon-button { width:22px; height:22px; min-height:22px; }
 @media (max-width:900px) { .cat-columns { grid-template-columns:1fr; } }
 
 /* 分类点击筛选：分类行变按钮 + 选中态 + 应用列表筛选条 */
