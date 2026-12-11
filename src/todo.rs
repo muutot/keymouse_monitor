@@ -31,13 +31,13 @@ pub const MAX_CHILDREN: usize = 100;
 pub const MAX_PROGRESS_ENTRIES: usize = 200;
 pub const MAX_PROGRESS_CHARS: usize = 500;
 
-/// Schema version written by every save and export. Older files share the
-/// same item layout, apart from fields that gained defaults; the 3.4.0 export
-/// already used this stamp. `reminder_lead_seconds` has always been seconds —
-/// an earlier build wrongly treated v4 as minutes and scaled it.
-pub const TODO_SCHEMA_VERSION: u32 = 5;
-/// Highest stamp any released build has written.
-const MAX_KNOWN_TODO_VERSION: u32 = 5;
+/// Schema version this build writes, on disk and in exports. v1–v5 share the
+/// item layout; v6 adds `sort_order` to persist a user-chosen child order.
+/// `reminder_lead_seconds` has always been seconds — an earlier build wrongly
+/// treated v4 as minutes and scaled it.
+pub const TODO_SCHEMA_VERSION: u32 = 6;
+/// Highest stamp any released build has written (the 3.4.0 export used 5).
+const MAX_KNOWN_TODO_VERSION: u32 = 6;
 /// Largest per-task early reminder, in seconds (one day). Shared by input
 /// validation and by the repair of values an earlier build corrupted.
 const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
@@ -99,6 +99,10 @@ pub struct TodoItem {
     pub tags: Vec<String>,
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// Position among siblings. Defaults to creation order for existing files;
+    /// only child rows use it, and the UI writes the full sibling order at once.
+    #[serde(default)]
+    pub sort_order: Option<usize>,
     #[serde(default)]
     pub progress: Vec<ProgressEntry>,
 }
@@ -310,8 +314,10 @@ impl TodoStore {
         let due_time = clean_due_time(input.due_time.as_deref(), due_date.as_deref())?;
         check_priority(input.priority)?;
         let tags = clean_tags(input.tags)?;
-
+        // Children are ordered explicitly; top-level rows keep sort_items' view.
+        let mut sort_order = None;
         let mut items = self.items.lock();
+
         if let Some(parent_id) = input.parent_id.as_deref() {
             let parent = items
                 .iter()
@@ -327,6 +333,13 @@ impl TodoStore {
             if siblings >= MAX_CHILDREN {
                 return Err(ERR_TOO_MANY_CHILDREN.to_string());
             }
+            sort_order = items
+                .iter()
+                .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+                .filter_map(|item| item.sort_order)
+                .max()
+                .map_or(0, |max| max.saturating_add(1))
+                .into();
         } else if items.iter().filter(|item| !item.is_child()).count() >= MAX_ITEMS {
             return Err(ERR_FULL.to_string());
         }
@@ -351,6 +364,7 @@ impl TodoStore {
             priority: input.priority,
             tags,
             parent_id: input.parent_id,
+            sort_order,
             progress: Vec::new(),
         };
         let mut next = items.clone();
@@ -608,6 +622,43 @@ impl TodoStore {
         Ok(updated)
     }
 
+    /// Replace the sibling order under one parent. The caller sends every child
+    /// id exactly once; a partial or duplicated list is rejected rather than
+    /// silently dropping a row. Only `sort_order` changes — due dates and
+    /// priorities still govern the top-level view.
+    pub fn reorder_children(&self, parent_id: &str, ordered_ids: &[String]) -> Result<Vec<TodoItem>, String> {
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        if !next.iter().any(|item| item.id == parent_id) {
+            return Err(ERR_MISSING_PARENT.to_string());
+        }
+        let ids: std::collections::HashSet<&str> =
+            ordered_ids.iter().map(String::as_str).collect();
+        let children: Vec<&TodoItem> = next
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+            .collect();
+        if ids.len() != ordered_ids.len()
+            || children.len() != ordered_ids.len()
+            || children.iter().any(|item| !ids.contains(item.id.as_str()))
+        {
+            return Err(ERR_BAD_ORDER.to_string());
+        }
+        for (position, id) in ordered_ids.iter().enumerate() {
+            if let Some(item) = next.iter_mut().find(|item| item.id == *id) {
+                item.sort_order = Some(position);
+            }
+        }
+        let mut children: Vec<TodoItem> = next
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+            .cloned()
+            .collect();
+        children.sort_by_key(|item| item.sort_order.unwrap_or(usize::MAX));
+        self.commit(&mut items, next)?;
+        Ok(children)
+    }
+
     /// Persist `next`, then make it visible and wake anything waiting on the
     /// list. The order matters: a subscriber that wakes must find the new list,
     /// and the file must never be ahead of what a failed write left in memory.
@@ -720,7 +771,7 @@ fn clean_reminder_lead(value: Option<u32>) -> Result<Option<u32>, String> {
 
 /// Every version stamp a released build has written. v1–v5 are the on-disk
 /// layout (identical apart from fields that gained defaults); v5 was stamped
-/// only by the 3.4.0 export and has that same layout.
+/// only by the 3.4.0 export and has that same layout. v6 adds `sort_order`.
 /// Anything above is a file from a build that knows more than this one.
 fn version_supported(version: u32) -> bool {
     (1..=MAX_KNOWN_TODO_VERSION).contains(&version)
@@ -732,7 +783,18 @@ fn version_supported(version: u32) -> bool {
 /// cannot be one the user chose: divide it back down. Leads that are still in
 /// range are indistinguishable from deliberate ones and are left alone.
 fn repair_loaded_items(items: &mut [TodoItem]) {
+    // Legacy files have no sort_order: their existing array order is the best
+    // available user order, so number siblings by first-seen position.
+    let mut counters: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for item in items {
+        if let Some(parent) = &item.parent_id {
+            if item.sort_order.is_none() {
+                let next = counters.entry(parent.clone()).or_insert(0);
+                item.sort_order = Some(*next);
+                *next += 1;
+            }
+        }
         while let Some(seconds) = item.reminder_lead_seconds {
             if seconds <= MAX_REMINDER_LEAD_SECONDS {
                 break;
@@ -803,7 +865,25 @@ fn clean_tags(tags: Vec<String>) -> Result<Vec<String>, String> {
 /// Open items first by due date (undated last), then by priority, then age.
 /// Finished items after, newest finish first.
 fn sort_items(items: &mut [TodoItem]) {
-    items.sort_by(|a, b| match (a.done, b.done) {
+    // Sub-items are stored flat with their parent id, but their deliberate
+    // order must survive every save. Keep the top-level group in view order and
+    // each child group in sort_order, then place children next to their parent.
+    items.sort_by(|a, b| match (&a.parent_id, &b.parent_id) {
+        (None, None) => compare_todo_view(a, b),
+        (Some(a_parent), Some(b_parent)) if a_parent == b_parent => a
+            .sort_order
+            .unwrap_or(usize::MAX)
+            .cmp(&b.sort_order.unwrap_or(usize::MAX))
+            .then_with(|| compare_todo_view(a, b)),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (Some(a_parent), Some(b_parent)) => compare_todo_view(a, b)
+            .then_with(|| a_parent.cmp(b_parent)),
+    });
+}
+
+fn compare_todo_view(a: &TodoItem, b: &TodoItem) -> Ordering {
+    match (a.done, b.done) {
         (false, false) => match (&a.due_date, &b.due_date) {
             (Some(a_due), Some(b_due)) => a_due
                 .cmp(b_due)
@@ -826,7 +906,7 @@ fn sort_items(items: &mut [TodoItem]) {
         },
         (false, true) => Ordering::Less,
         (true, false) => Ordering::Greater,
-    });
+    }
 }
 
 fn sibling(file: &Path, suffix: &str) -> PathBuf {
@@ -852,7 +932,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "keymouse-todo-{}-{}",
+                "flowdesk-todo-{}-{}",
                 std::process::id(),
                 name
             ));
@@ -1079,6 +1159,45 @@ mod tests {
                 .unwrap_err(),
             ERR_TOO_MANY_CHILDREN
         );
+    }
+
+    #[test]
+    fn children_can_be_reordered_persistently() {
+        let dir = TempDir::new("child-reorder");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "A");
+        let b = child(&s, &parent, "B");
+        let c = child(&s, &parent, "C");
+        let wanted = vec![c.id.clone(), a.id.clone(), b.id.clone()];
+        s.reorder_children(&parent.id, &wanted).unwrap();
+        let actual: Vec<String> = s.list().iter().filter(|item| item.is_child()).map(|item| item.id.clone()).collect();
+        assert_eq!(actual, wanted);
+        assert_eq!(store(&dir).list().iter().filter(|item| item.is_child()).map(|item| item.id.clone()).collect::<Vec<_>>(), wanted);
+        assert_eq!(s.reorder_children(&parent.id, &[a.id.clone()]).unwrap_err(), ERR_BAD_ORDER);
+        assert_eq!(s.reorder_children(&parent.id, &[a.id.clone(), a.id.clone(), b.id.clone()]).unwrap_err(), ERR_BAD_ORDER);
+    }
+
+    #[test]
+    fn legacy_files_keep_their_child_order() {
+        let dir = TempDir::new("legacy-child-order");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let parent_id = parent.id.clone();
+        let a = child(&s, &parent, "A");
+        let b = child(&s, &parent, "B");
+        let legacy = serde_json::json!({
+            "version": 4,
+            "items": [
+                parent,
+                serde_json::json!({ "id": b.id, "title": "B", "done": false, "created_at": "2026-12-10T09:00:00+08:00", "parent_id": parent_id }),
+                serde_json::json!({ "id": a.id, "title": "A", "done": false, "created_at": "2026-12-10T09:01:00+08:00", "parent_id": parent_id })
+            ]
+        });
+        fs::write(dir.file(), legacy.to_string()).unwrap();
+        let reopened = store(&dir);
+        let ids: Vec<String> = reopened.list().iter().filter(|item| item.is_child()).map(|item| item.id.clone()).collect();
+        assert_eq!(ids, vec![b.id, a.id]);
     }
 
     #[test]
@@ -1309,7 +1428,7 @@ mod tests {
         assert!(items[0].progress.is_empty());
 
         s.create(input("新待办")).unwrap();
-        assert!(fs::read_to_string(dir.file()).unwrap().contains("\"version\": 5"));
+        assert!(fs::read_to_string(dir.file()).unwrap().contains("\"version\": 6"));
     }
 
     #[test]
