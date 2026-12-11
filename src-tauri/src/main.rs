@@ -21,9 +21,9 @@ use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
 /// WebView2 can fail to create the window (0x800700AA / 0x8000FFFF) and the app
 /// appears to flash-exit with no log. Place the profile next to the executable
 /// so exe and profile are always on the same drive, and allow the user to
-/// relocate it with KEYMOUSE_WEBVIEW_DATA_DIR.
+/// relocate it with INPUT_WEBVIEW_DATA_DIR.
 fn webview_data_dir() -> std::path::PathBuf {
-    if let Some(dir) = std::env::var_os("KEYMOUSE_WEBVIEW_DATA_DIR") {
+    if let Some(dir) = std::env::var_os("INPUT_WEBVIEW_DATA_DIR") {
         return std::path::PathBuf::from(dir);
     }
     // Tauri's own binary lives next to (or one level above) the executable.
@@ -198,10 +198,13 @@ async fn get_app_icons(
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let icon_dir = rt.data_dir.join("icons");
+        let resolved = app_icons::resolve_many(&apps, Some(&icon_dir));
         let icons: serde_json::Map<String, Value> = apps
             .into_iter()
             .filter_map(|app| {
-                app_icons::resolve(&app, Some(&icon_dir)).map(|url| (app, Value::String(url)))
+                resolved
+                    .get(&app.to_ascii_lowercase())
+                    .map(|url| (app, Value::String(url.clone())))
             })
             .collect();
         Ok(Value::Object(icons))
@@ -317,42 +320,29 @@ fn import_todos(
     state.import_json(&text)
 }
 
-/// Settings for desktop reminders. Persisted in `config.json` next to the other
-/// portable settings so the choice survives a restart.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ReminderSettings {
-    enabled: bool,
-    /// How many minutes before a deadline the early reminder fires.
-    lead_minutes: u64,
-}
-
-impl Default for ReminderSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            lead_minutes: todo_reminder::DEFAULT_LEAD_MINUTES,
-        }
-    }
-}
-
+/// Desktop reminder settings, persisted in `reminders.json` next to the other
+/// portable data so the choice survives a restart.
 struct ReminderState {
     file: std::path::PathBuf,
-    value: std::sync::Mutex<ReminderSettings>,
-    wake: todo_reminder::ReminderWake,
+    /// Mirrors the file so `get` never has to read it back.
+    value: std::sync::Mutex<todo_reminder::ReminderSettings>,
+    /// The scheduler reads its settings from here: saving publishes, and the
+    /// loop re-reads them on its next wake-up instead of at the next restart.
+    live: tokio::sync::watch::Sender<todo_reminder::ReminderSettings>,
 }
 
 impl ReminderState {
-    fn get(&self) -> ReminderSettings {
-        self.value.lock().unwrap().clone()
+    fn get(&self) -> todo_reminder::ReminderSettings {
+        *self.value.lock().unwrap()
     }
-    fn save(&self, value: ReminderSettings) -> Result<(), String> {
+    fn save(&self, value: todo_reminder::ReminderSettings) -> Result<(), String> {
         if let Some(parent) = self.file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
         std::fs::write(&self.file, text).map_err(|e| e.to_string())?;
         *self.value.lock().unwrap() = value;
-        self.wake.poke();
+        self.live.send_replace(value);
         Ok(())
     }
 }
@@ -370,7 +360,9 @@ fn deliver_toast(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), 
 }
 
 #[tauri::command]
-fn get_reminder_settings(state: tauri::State<'_, ReminderState>) -> ReminderSettings {
+fn get_reminder_settings(
+    state: tauri::State<'_, ReminderState>,
+) -> todo_reminder::ReminderSettings {
     state.get()
 }
 
@@ -379,15 +371,16 @@ fn set_reminder_settings(
     state: tauri::State<'_, ReminderState>,
     enabled: bool,
     lead_minutes: u64,
-) -> Result<ReminderSettings, String> {
-    // A zero lead would silently mean "no early reminder", which is what
-    // `enabled: false` already expresses; clamp instead of failing the save.
-    let lead_minutes = lead_minutes.clamp(5, 240);
-    state.save(ReminderSettings {
+) -> Result<todo_reminder::ReminderSettings, String> {
+    // Out-of-range values (a hand-edited file, a stale slider) are clamped
+    // instead of rejected: the supported range is the slider's 5–120 minutes.
+    let value = todo_reminder::ReminderSettings {
         enabled,
         lead_minutes,
-    })?;
-    Ok(state.get())
+    }
+    .clamped();
+    state.save(value)?;
+    Ok(value)
 }
 #[tauri::command]
 fn add_todo_progress(
@@ -1080,18 +1073,18 @@ fn main() {
             let reminder_file = data_dir_for_reminders.join("reminders.json");
             let reminder_settings = std::fs::read_to_string(&reminder_file)
                 .ok()
-                .and_then(|text| serde_json::from_str::<ReminderSettings>(&text).ok())
-                .unwrap_or_default();
-            let reminder_store = todo_store.clone();
+                .and_then(|text| {
+                    serde_json::from_str::<todo_reminder::ReminderSettings>(&text).ok()
+                })
+                .unwrap_or_default()
+                .clamped();
             let app_handle = app.handle().clone();
-            let settings_for_loop = reminder_settings.clone();
             // Spawn on the app's own runtime: `setup` runs synchronously, so
             // `tokio::spawn` here would panic with "no reactor running".
-            let (reminder_tx, reminder_rx) = tokio::sync::mpsc::channel::<()>(1);
-            let wake = todo_reminder::ReminderWake::new(reminder_tx);
+            let (reminder_tx, reminder_rx) =
+                tokio::sync::watch::channel(reminder_settings);
             tauri::async_runtime::spawn(todo_reminder::run(
-                reminder_store,
-                settings_for_loop.lead_minutes,
+                todo_store.clone(),
                 reminder_rx,
                 move |reminder| {
                     use tauri_plugin_notification::NotificationExt;
@@ -1111,7 +1104,7 @@ fn main() {
             app.manage(ReminderState {
                 file: reminder_file,
                 value: std::sync::Mutex::new(reminder_settings),
-                wake,
+                live: reminder_tx,
             });
 
             let open = MenuItem::with_id(app, "show", "打开 Keymouse", true, None::<&str>)?;

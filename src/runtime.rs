@@ -304,10 +304,12 @@ impl Runtime {
             }
         }
     }
+    /// Collector state the UI shows. Only fields something reads are built:
+    /// the per-key day counts used to be cloned into every response, on every
+    /// stats refresh, for no consumer.
     pub fn status(&self) -> Value {
-        let d = self.data.read();
-        let rates = d.rates();
-        json!({"paused":d.paused,"today":d.today,"counts":d.get_key_counts(),"kps":rates.0,"cps":rates.1,"app":&*self.app_monitor.current_app(),"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs})
+        let paused = self.data.read().paused;
+        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs})
     }
     /// Foreground app usage time report, independent of the input journal.
     pub fn foreground_report(&self, start: &str, end: &str) -> Result<Value, String> {
@@ -877,7 +879,7 @@ fn resolve_path(file: &mut String, dir: &Path) {
 /// content into a single static image with no sidecars.
 fn migrate_legacy_databases(db_dir: &Path) {
     let Some(legacy_dir) = std::env::var_os("APPDATA").map(|root| {
-        std::path::PathBuf::from(root).join("top.keymouse.monitor")
+        std::path::PathBuf::from(root).join("dev.flowdesk.input")
     }) else {
         return;
     };

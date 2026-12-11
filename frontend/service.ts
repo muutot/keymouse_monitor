@@ -9,6 +9,8 @@ import type {
   TodoPatch,
 } from "./types";
 import { demoReport, dateKey, reportCSV } from "./lib";
+import type { WeeklyListKind } from "./todos";
+import { formatWeeklyList, selectWeeklyTodos } from "./todos";
 export const desktop = isTauri();
 export const initialDemo =
   !desktop && new URLSearchParams(location.search).get("demo") === "1";
@@ -238,14 +240,8 @@ export async function listUnclassifiedApps(): Promise<string[]> {
 
 export async function getStatus(demo: boolean): Promise<Status> {
   if (demo) {
-    const today = dateKey(new Date());
     return {
       paused,
-      today,
-      counts: demoReport(today, today).current.counts,
-      kps: 0,
-      cps: 0,
-      app: "code.exe",
       backend: "演示数据",
       listener: "未连接采集器",
       data_dir: "演示模式 · 不访问本地统计数据库",

@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicU64;
 use chrono::{Datelike, Local, NaiveDate};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 /// Hard cap on top-level items; keeps the JSON rewrite cost bounded.
 pub const MAX_ITEMS: usize = 500;
@@ -29,6 +30,17 @@ pub const MAX_TAGS: usize = 8;
 pub const MAX_CHILDREN: usize = 100;
 pub const MAX_PROGRESS_ENTRIES: usize = 200;
 pub const MAX_PROGRESS_CHARS: usize = 500;
+
+/// Schema version written by every save and export. Older files share the
+/// same item layout, apart from fields that gained defaults; the 3.4.0 export
+/// already used this stamp. `reminder_lead_seconds` has always been seconds —
+/// an earlier build wrongly treated v4 as minutes and scaled it.
+pub const TODO_SCHEMA_VERSION: u32 = 5;
+/// Highest stamp any released build has written.
+const MAX_KNOWN_TODO_VERSION: u32 = 5;
+/// Largest per-task early reminder, in seconds (one day). Shared by input
+/// validation and by the repair of values an earlier build corrupted.
+const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
 
 const ERR_EMPTY_TITLE: &str = "待办内容不能为空";
 const ERR_TITLE_TOO_LONG: &str = "待办内容最多 200 个字符";
@@ -44,6 +56,7 @@ const ERR_TAG_TOO_LONG: &str = "单个标签最多 24 个字符";
 const ERR_MISSING_PARENT: &str = "父待办不存在";
 const ERR_TOO_DEEP: &str = "只支持一层子项";
 const ERR_TOO_MANY_CHILDREN: &str = "同一父待办下最多 100 个子项";
+const ERR_BAD_ORDER: &str = "子项顺序必须包含该父项下的全部子项，且不重复";
 const ERR_EMPTY_PROGRESS: &str = "进展内容不能为空";
 const ERR_PROGRESS_TOO_LONG: &str = "进展内容最多 500 个字符";
 const ERR_TOO_MANY_PROGRESS: &str = "进展记录最多 200 条";
@@ -167,11 +180,19 @@ pub struct TodoDoneResult {
     pub cascaded: Vec<TodoItem>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct TodoFile {
+#[derive(Deserialize)]
+struct TodoFileIn {
     version: u32,
     #[serde(default)]
     items: Vec<TodoItem>,
+}
+
+/// Same shape for writing. Borrowing the items avoids cloning the whole list
+/// into a throwaway payload on every save.
+#[derive(Serialize)]
+struct TodoFileOut<'a> {
+    version: u32,
+    items: &'a [TodoItem],
 }
 
 /// Persisted to-do list. Cheap to share: all state sits behind one mutex.
@@ -182,32 +203,30 @@ pub struct TodoStore {
     /// distinct ids; a fresh process starts again at 0 and the timestamp part
     /// keeps it unique across runs.
     seq: AtomicU64,
+    /// Bumped after every committed mutation. A scheduler waits on this
+    /// instead of polling the list, so an idle list costs it no wake-ups.
+    changed: watch::Sender<u64>,
 }
 
 impl TodoStore {
     /// A missing or unreadable file is an empty list. A file that exists but no
     /// longer parses is moved aside once so the bad content is preserved for
     /// inspection instead of being silently overwritten on the next save. A
-    /// *newer* schema version is left untouched — an older build must never
-    /// destroy data it cannot read.
+    /// version this build does not know is left untouched — an older build must
+    /// never destroy data it cannot read.
     pub fn load(file: PathBuf) -> Self {
         let items = match fs::read_to_string(&file) {
-            Ok(text) => match serde_json::from_str::<TodoFile>(&text) {
-                Ok(mut parsed) if parsed.version <= 4 => {
-                    // v4 stored the lead in minutes; v5 stores seconds. Scale so
-                    // an existing "30" means 30 minutes, not 30 seconds.
-                    if parsed.version < 5 {
-                        for item in &mut parsed.items {
-                            item.reminder_lead_seconds = item.reminder_lead_seconds.map(|m| m.saturating_mul(60));
-                        }
-                    }
+            Ok(text) => match serde_json::from_str::<TodoFileIn>(&text) {
+                Ok(mut parsed) if version_supported(parsed.version) => {
+                    repair_loaded_items(&mut parsed.items);
                     parsed.items
                 },
                 Ok(parsed) => {
                     crate::twarn!(
                         "todo",
-                        "todos.json 版本 {} 高于本程序支持的 5，已跳过读取且不改动文件",
-                        parsed.version
+                        "todos.json 版本 {} 不受支持（本程序支持 1–{}），已跳过读取且不改动文件",
+                        parsed.version,
+                        TODO_SCHEMA_VERSION
                     );
                     Vec::new()
                 }
@@ -218,29 +237,40 @@ impl TodoStore {
             },
             Err(_) => Vec::new(),
         };
+        let (changed, _) = watch::channel(0u64);
         Self {
             file,
             items: Mutex::new(items),
             seq: AtomicU64::new(0),
+            changed,
         }
     }
 
-    /// Serialize the whole list in the same v4 file format used on disk, so an
-    /// export is byte-for-byte restorable with `import_json`.
+    /// Resolves as soon as any mutation commits; never resolves while the list
+    /// is untouched.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// Serialize the whole list in the same format used on disk, so an export
+    /// can be restored with `import_json`.
     pub fn export_json(&self) -> Result<String, String> {
         let mut items = self.items.lock().clone();
         sort_items(&mut items);
-        serde_json::to_string_pretty(&TodoFile { version: 5, items })
-            .map_err(|e| e.to_string())
+        serde_json::to_string_pretty(&TodoFileOut {
+            version: TODO_SCHEMA_VERSION,
+            items: &items,
+        })
+        .map_err(|e| e.to_string())
     }
 
     /// Replace the current list from an exported JSON text. Validates version,
     /// count and parent references before touching the live list, so a bad file
     /// leaves the existing todos untouched.
     pub fn import_json(&self, text: &str) -> Result<usize, String> {
-        let parsed: TodoFile = serde_json::from_str(text)
+        let mut parsed: TodoFileIn = serde_json::from_str(text)
             .map_err(|_| "待办文件格式不正确".to_string())?;
-        if parsed.version == 0 || parsed.version > 4 {
+        if !version_supported(parsed.version) {
             return Err("待办文件版本不支持".to_string());
         }
         if parsed.items.len() > MAX_ITEMS {
@@ -258,11 +288,12 @@ impl TodoStore {
                 }
             }
         }
+        repair_loaded_items(&mut parsed.items);
         let mut items = parsed.items;
         sort_items(&mut items);
         let count = items.len();
-        self.persist(&items)?;
-        *self.items.lock() = items;
+        let mut current = self.items.lock();
+        self.commit(&mut current, items)?;
         Ok(count)
     }
 
@@ -325,8 +356,7 @@ impl TodoStore {
         let mut next = items.clone();
         next.push(item.clone());
         sort_items(&mut next);
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(item)
     }
 
@@ -377,8 +407,7 @@ impl TodoStore {
 
         next[index] = updated.clone();
         sort_items(&mut next);
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(updated)
     }
 
@@ -469,8 +498,7 @@ impl TodoStore {
             }
         }
         sort_items(&mut next);
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(TodoDoneResult { item, cascaded })
     }
 
@@ -484,8 +512,7 @@ impl TodoStore {
         if removed == 0 {
             return Err(ERR_MISSING_ID.to_string());
         }
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(removed)
     }
 
@@ -504,8 +531,7 @@ impl TodoStore {
         if removed == 0 {
             return Ok(0);
         }
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(removed)
     }
 
@@ -531,8 +557,7 @@ impl TodoStore {
             text: trimmed.to_string(),
         });
         let updated = item.clone();
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(updated)
     }
 
@@ -563,8 +588,7 @@ impl TodoStore {
             .ok_or_else(|| ERR_MISSING_PROGRESS.to_string())?;
         entry.text = trimmed.to_string();
         let updated = item.clone();
-        self.persist(&next)?;
-        *items = next;
+        self.commit(&mut items, next)?;
         Ok(updated)
     }
 
@@ -580,9 +604,18 @@ impl TodoStore {
         }
         item.progress.remove(index);
         let updated = item.clone();
+        self.commit(&mut items, next)?;
+        Ok(updated)
+    }
+
+    /// Persist `next`, then make it visible and wake anything waiting on the
+    /// list. The order matters: a subscriber that wakes must find the new list,
+    /// and the file must never be ahead of what a failed write left in memory.
+    fn commit(&self, items: &mut Vec<TodoItem>, next: Vec<TodoItem>) -> Result<(), String> {
         self.persist(&next)?;
         *items = next;
-        Ok(updated)
+        self.changed.send_modify(|revision| *revision += 1);
+        Ok(())
     }
 
     /// Write-through with a temp file + rename so a crash mid-save leaves the
@@ -591,11 +624,11 @@ impl TodoStore {
         if let Some(parent) = self.file.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let payload = TodoFile {
-            version: 4,
-            items: items.to_vec(),
-        };
-        let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&TodoFileOut {
+            version: TODO_SCHEMA_VERSION,
+            items,
+        })
+        .map_err(|e| e.to_string())?;
         let tmp = sibling(&self.file, ".tmp");
         fs::write(&tmp, text).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
@@ -678,8 +711,34 @@ fn clean_duration(value: Option<u32>) -> Result<Option<u32>, String> {
 fn clean_reminder_lead(value: Option<u32>) -> Result<Option<u32>, String> {
     match value {
         None => Ok(None),
-        Some(seconds) if seconds > 86_400 => Err("提前提醒不能超过 1 天".to_string()),
+        Some(seconds) if seconds > MAX_REMINDER_LEAD_SECONDS => {
+            Err("提前提醒不能超过 1 天".to_string())
+        }
         Some(seconds) => Ok(Some(seconds)),
+    }
+}
+
+/// Every version stamp a released build has written. v1–v5 are the on-disk
+/// layout (identical apart from fields that gained defaults); v5 was stamped
+/// only by the 3.4.0 export and has that same layout.
+/// Anything above is a file from a build that knows more than this one.
+fn version_supported(version: u32) -> bool {
+    (1..=MAX_KNOWN_TODO_VERSION).contains(&version)
+}
+
+/// Repair what an earlier build wrote wrongly. 3.4.0 multiplied every per-task
+/// lead by 60 on each load and saved the result, so a file can hold leads far
+/// beyond the one-day cap input validation enforces. A value above the cap
+/// cannot be one the user chose: divide it back down. Leads that are still in
+/// range are indistinguishable from deliberate ones and are left alone.
+fn repair_loaded_items(items: &mut [TodoItem]) {
+    for item in items {
+        while let Some(seconds) = item.reminder_lead_seconds {
+            if seconds <= MAX_REMINDER_LEAD_SECONDS {
+                break;
+            }
+            item.reminder_lead_seconds = Some(seconds / 60);
+        }
     }
 }
 
@@ -1250,7 +1309,7 @@ mod tests {
         assert!(items[0].progress.is_empty());
 
         s.create(input("新待办")).unwrap();
-        assert!(fs::read_to_string(dir.file()).unwrap().contains("\"version\": 4"));
+        assert!(fs::read_to_string(dir.file()).unwrap().contains("\"version\": 5"));
     }
 
     #[test]
@@ -1262,6 +1321,114 @@ mod tests {
         assert!(s.list().is_empty());
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
         assert!(!dir.0.join("todos.json.bad").exists(), "不能把未来版本当作损坏文件");
+    }
+
+    #[test]
+    fn per_task_lead_keeps_its_seconds_across_restarts() {
+        let dir = TempDir::new("lead-seconds");
+        let item = store(&dir)
+            .create(TodoInput {
+                title: "半小时前提醒".to_string(),
+                reminder_lead_seconds: Some(1800),
+                ..Default::default()
+            })
+            .unwrap();
+        // 3.4.0 multiplied by 60 on every load (30 min -> 30 h -> 1800 h), and
+        // the next unrelated save made the wrong value permanent.
+        for _ in 0..3 {
+            let s = store(&dir);
+            assert_eq!(s.list()[0].reminder_lead_seconds, Some(1800));
+            s.set_done(&item.id, true).unwrap();
+            s.set_done(&item.id, false).unwrap();
+        }
+        let s = store(&dir);
+        assert_eq!(s.list()[0].reminder_lead_seconds, Some(1800));
+    }
+
+    #[test]
+    fn leads_multiplied_by_an_earlier_build_are_repaired() {
+        let dir = TempDir::new("lead-repair");
+        let lead = |id: &str, seconds: u32| {
+            format!(
+                r#"{{"id":"{id}","title":"{id}","done":false,"created_at":"2026-12-01T09:00:00+08:00","reminder_lead_seconds":{seconds}}}"#
+            )
+        };
+        fs::write(
+            dir.file(),
+            format!(
+                r#"{{"version":4,"items":[{},{},{},{}]}}"#,
+                lead("once", 108_000),
+                lead("twice", 6_480_000),
+                lead("ambiguous", 36_000),
+                lead("plain", 1800)
+            ),
+        )
+        .unwrap();
+        let s = store(&dir);
+        let lead_of = |id: &str| {
+            s.list()
+                .into_iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .reminder_lead_seconds
+        };
+        // Out of range: undo the multiplication until the value fits again.
+        assert_eq!(lead_of("once"), Some(1800));
+        assert_eq!(lead_of("twice"), Some(1800));
+        // In range: a 60x error cannot be told from a deliberate choice.
+        assert_eq!(lead_of("ambiguous"), Some(36_000));
+        assert_eq!(lead_of("plain"), Some(1800));
+    }
+
+    #[test]
+    fn exported_list_can_be_imported_back() {
+        let dir = TempDir::new("export-import");
+        let s = store(&dir);
+        s.create(TodoInput {
+            title: "导出再导入".to_string(),
+            reminder_lead_seconds: Some(900),
+            ..Default::default()
+        })
+        .unwrap();
+        let exported = s.export_json().unwrap();
+        assert!(exported.contains(&format!("\"version\": {TODO_SCHEMA_VERSION}")));
+        s.clear_done().unwrap();
+        s.create(input("会被替换")).unwrap();
+        // 3.4.0 exported "version": 5 while import rejected anything above 4.
+        assert_eq!(s.import_json(&exported).unwrap(), 1);
+        let items = s.list();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "导出再导入");
+        assert_eq!(items[0].reminder_lead_seconds, Some(900));
+    }
+
+    #[test]
+    fn import_accepts_the_version_stamp_3_4_0_exported() {
+        let dir = TempDir::new("import-v5");
+        let s = store(&dir);
+        let text = r#"{"version":5,"items":[{"id":"t1-1","title":"旧导出","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        assert_eq!(s.import_json(text).unwrap(), 1);
+        assert_eq!(s.list()[0].title, "旧导出");
+        assert!(s
+            .import_json(r#"{"version":7,"items":[]}"#)
+            .is_err());
+        assert!(s.import_json(r#"{"version":0,"items":[]}"#).is_err());
+    }
+
+    #[test]
+    fn subscribers_are_notified_only_by_committed_mutations() {
+        let dir = TempDir::new("subscribe");
+        let s = store(&dir);
+        let mut rx = s.subscribe();
+        assert!(!rx.has_changed().unwrap(), "空闲列表不应唤醒订阅者");
+        let item = s.create(input("新建")).unwrap();
+        assert!(rx.has_changed().unwrap());
+        rx.borrow_and_update();
+        // A rejected mutation changes nothing and must stay silent.
+        assert!(s.update("missing", TodoPatch::default()).is_err());
+        assert!(!rx.has_changed().unwrap());
+        s.set_done(&item.id, true).unwrap();
+        assert!(rx.has_changed().unwrap());
     }
 
     #[test]

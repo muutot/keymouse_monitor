@@ -267,13 +267,6 @@ impl MonitorData {
             self.peak_cps.max(self.cur_sec_clicks),
         )
     }
-    pub fn rates(&self) -> (u64, u64) {
-        if self.cur_sec_epoch == now_secs() {
-            (self.cur_sec_keys, self.cur_sec_clicks)
-        } else {
-            (0, 0)
-        }
-    }
     pub fn app_counts(&self) -> HashMap<String, (u64, u64)> {
         let mut apps = self.app_base.clone();
         for (a, (k, c)) in &self.app_incr {

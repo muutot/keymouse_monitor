@@ -1,10 +1,11 @@
 //! Desktop reminders for timed to-dos.
 //!
 //! Scheduling is deadline-driven, not polling: the loop computes the soonest
-//! future reminder moment from the current list and sleeps exactly until then
-//! (or until the list changes). An idle todo list therefore costs zero wake-ups
-//! — which is what the "tray mode stays event-driven" rule in AGENTS.md asks
-//! for, and why this does not reuse a fixed-interval timer.
+//! future reminder moment from the current list and settings and sleeps exactly
+//! until then (or until the list or the settings change). An idle todo list
+//! therefore costs zero wake-ups — which is what the "tray mode stays
+//! event-driven" rule in AGENTS.md asks for, and why this does not reuse a
+//! fixed-interval timer.
 //!
 //! Reminder bookkeeping is kept in memory only. A restart never replays past
 //! moments: only reminders due within a short grace window around now fire, so
@@ -16,13 +17,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
-use tokio::sync::mpsc;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::todo::{TodoItem, TodoStore};
-use crate::twarn;
 
 /// How early a due-time reminder fires before the deadline.
 pub const DEFAULT_LEAD_MINUTES: u64 = 15;
+/// Bounds of the user-facing lead setting. A zero lead would silently mean
+/// "no early reminder", which `enabled: false` already expresses.
+pub const MIN_LEAD_MINUTES: u64 = 5;
+pub const MAX_LEAD_MINUTES: u64 = 120;
 /// Guard against a pathological sleep length (and keep the wake-up cheap).
 const MAX_SLEEP: Duration = Duration::from_secs(24 * 60 * 60);
 /// Minimum sleep so a burst of list changes cannot spin the loop.
@@ -30,6 +35,44 @@ const MIN_SLEEP: Duration = Duration::from_millis(250);
 /// Only fire moments within this many seconds *before* now. Anything older was
 /// missed while the app was closed (or across a restart) and must not replay.
 const STALE_GRACE_SECS: i64 = 90;
+
+/// Scheduler settings, persisted by the caller and handed to the loop through
+/// a watch channel so a change takes effect on the next wake-up rather than
+/// the next restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReminderSettings {
+    /// When false the loop stays asleep and fires nothing, even for moments
+    /// that come due while it is disabled.
+    pub enabled: bool,
+    /// How many minutes before a deadline the early reminder fires.
+    pub lead_minutes: u64,
+}
+
+impl Default for ReminderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            lead_minutes: DEFAULT_LEAD_MINUTES,
+        }
+    }
+}
+
+impl ReminderSettings {
+    /// The same settings with the lead forced into the supported range.
+    pub fn clamped(self) -> Self {
+        Self {
+            lead_minutes: self
+                .lead_minutes
+                .clamp(MIN_LEAD_MINUTES, MAX_LEAD_MINUTES),
+            ..self
+        }
+    }
+
+    pub fn lead_seconds(self) -> i64 {
+        (self.lead_minutes.min(i64::MAX as u64 / 60) * 60) as i64
+    }
+}
 
 /// One reminder the user should see.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +195,18 @@ impl FiredSet {
     fn insert(&mut self, id: &str, moment: i64) {
         self.seen.insert((id.to_string(), moment));
     }
+    /// Spend every moment at or before `now` without showing it.
+    fn skip_past(&mut self, items: &[TodoItem], now: i64, lead_seconds: i64) {
+        for item in items.iter().filter(|item| !item.done) {
+            let Some(at) = due_at(item) else { continue };
+            let lead = lead_seconds_for(item, lead_seconds);
+            for moment in [at - lead, at] {
+                if moment <= now {
+                    self.insert(&item.id, moment);
+                }
+            }
+        }
+    }
     /// Drop entries whose moment is far in the past so the set cannot grow
     /// without bound over a long session.
     pub fn prune(&mut self, now: i64) {
@@ -168,65 +223,80 @@ fn format_due(item: &TodoItem) -> String {
     }
 }
 
-/// Handle used by commands to nudge the scheduler after the list changed.
-#[derive(Clone)]
-pub struct ReminderWake(mpsc::Sender<()>);
-
-impl ReminderWake {
-    pub fn new(tx: mpsc::Sender<()>) -> Self {
-        Self(tx)
+/// One scheduler pass at `now`: the reminders to show, given what already
+/// fired. A moment that comes due while reminders are disabled is spent here
+/// instead of shown, so turning reminders back on replays nothing;
+/// `was_enabled` carries that state from the previous pass.
+fn pass(
+    items: &[TodoItem],
+    settings: ReminderSettings,
+    now: i64,
+    was_enabled: &mut bool,
+    fired: &mut FiredSet,
+) -> Vec<Reminder> {
+    if !settings.enabled {
+        *was_enabled = false;
+        return Vec::new();
     }
-    /// Ask the loop to re-read the list and recompute its next wake-up.
-    pub fn poke(&self) {
-        // A full channel already means "a wake is pending", so a failed send is
-        // not an error worth surfacing.
-        let _ = self.0.try_send(());
+    if !*was_enabled {
+        fired.skip_past(items, now, settings.lead_seconds());
     }
+    *was_enabled = true;
+    due_reminders(items, now, settings.lead_seconds(), fired)
 }
 
 /// The reminder loop body. Kept separate from spawning so this crate stays free
 /// of any framework dependency (it is a plain library), and so a caller that
 /// has no reactor in scope can decide how to start it: `tokio::spawn` panics
 /// outside a runtime context, which is exactly Tauri's synchronous `setup`.
+///
+/// The loop re-reads the list and the settings on every wake-up, and a wake-up
+/// happens only for three reasons: the next due moment arrived, the list
+/// changed, or the settings changed. Nothing polls, and a disabled scheduler
+/// wakes for neither of the first two.
 pub async fn run<F>(
     store: Arc<TodoStore>,
-    lead_minutes: u64,
-    mut rx: mpsc::Receiver<()>,
+    mut settings: watch::Receiver<ReminderSettings>,
     notify: F,
 ) where
     F: Fn(Reminder),
 {
-    {
-        let lead_seconds = (lead_minutes * 60) as i64;
-        let mut fired = FiredSet::default();
-        // No startup replay: deadlines that elapsed while the app was closed
-        // stay silent. Only moments arriving from now on produce a reminder.
-        loop {
-            let items = store.list();
-            let now = Local::now().timestamp();
-            fired.prune(now);
-            for reminder in due_reminders(&items, now, lead_seconds, &mut fired) {
-                notify(reminder);
-            }
-            let sleep = match next_wake(&items, Local::now().timestamp(), lead_seconds, &fired) {
+    let mut fired = FiredSet::default();
+    let mut list = store.subscribe();
+    // Start as if enabled, so the first pass keeps the startup grace rule
+    // instead of treating moments it finds already past as "spent while off".
+    let mut was_enabled = true;
+    // No startup replay: deadlines that elapsed while the app was closed
+    // stay silent. Only moments arriving from now on produce a reminder.
+    loop {
+        let current = *settings.borrow_and_update();
+        let _ = list.borrow_and_update();
+        let items = store.list();
+        let now = Local::now().timestamp();
+        fired.prune(now);
+        for reminder in pass(&items, current, now, &mut was_enabled, &mut fired) {
+            notify(reminder);
+        }
+        let sleep = if current.enabled {
+            match next_wake(&items, Local::now().timestamp(), current.lead_seconds(), &fired) {
                 Some(at) => {
                     let delta = at - Local::now().timestamp();
                     Duration::from_secs(delta.max(0) as u64).clamp(MIN_SLEEP, MAX_SLEEP)
                 }
-                // Nothing scheduled: sleep only until the list changes. The
-                // long cap keeps this branch from ever being a busy loop even if
-                // a poke is lost.
+                // Nothing scheduled: sleep only until the list or the settings
+                // change. The long cap keeps this branch from ever being a busy
+                // loop even if a change notification is lost.
                 None => MAX_SLEEP,
-            };
-            tokio::select! {
-                _ = tokio::time::sleep(sleep) => {},
-                poke = rx.recv() => {
-                    if poke.is_none() {
-                        twarn!("todo", "提醒循环的唤醒通道已关闭，退出");
-                        return;
-                    }
-                }
             }
+        } else {
+            MAX_SLEEP
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(sleep) => {}
+            // Both senders live as long as the application, so a closed
+            // channel means the app is tearing down: stop quietly.
+            changed = list.changed() => if changed.is_err() { return },
+            changed = settings.changed() => if changed.is_err() { return },
         }
     }
 }
@@ -404,5 +474,139 @@ mod tests {
         fired.prune(now);
         assert!(!fired.contains("old", now - 30 * 86400));
         assert!(fired.contains("recent", now - 60));
+    }
+
+    fn settings(enabled: bool, lead_minutes: u64) -> ReminderSettings {
+        ReminderSettings {
+            enabled,
+            lead_minutes,
+        }
+    }
+
+    #[test]
+    fn settings_are_clamped_to_the_supported_range() {
+        assert_eq!(settings(true, 0).clamped().lead_minutes, MIN_LEAD_MINUTES);
+        assert_eq!(settings(true, 240).clamped().lead_minutes, MAX_LEAD_MINUTES);
+        assert_eq!(settings(true, 30).clamped().lead_minutes, 30);
+        assert!(!settings(false, 30).clamped().enabled);
+        assert_eq!(settings(true, 30).lead_seconds(), 1800);
+        // A missing field in reminders.json falls back to the default.
+        let parsed: ReminderSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert_eq!(parsed, settings(false, DEFAULT_LEAD_MINUTES));
+    }
+
+    #[test]
+    fn disabled_reminders_fire_nothing_and_replay_nothing_when_re_enabled() {
+        let target = item("a", Some("2026-12-10"), Some("18:00"));
+        let at = due_at(&target).unwrap();
+        let mut fired = FiredSet::default();
+        let mut was_enabled = true;
+        // Off: the deadline arrives and produces nothing.
+        assert!(pass(
+            std::slice::from_ref(&target),
+            settings(false, 15),
+            at,
+            &mut was_enabled,
+            &mut fired
+        )
+        .is_empty());
+        assert!(!was_enabled);
+        // Back on, one second later: the moment is inside the grace window,
+        // but it came due while reminders were off, so it stays silent.
+        assert!(pass(
+            std::slice::from_ref(&target),
+            settings(true, 15),
+            at + 1,
+            &mut was_enabled,
+            &mut fired
+        )
+        .is_empty());
+        assert!(was_enabled);
+        // A moment that arrives while reminders are on still fires.
+        let later = item("b", Some("2026-12-10"), Some("18:30"));
+        let later_at = due_at(&later).unwrap();
+        let out = pass(
+            &[target, later],
+            settings(true, 15),
+            later_at,
+            &mut was_enabled,
+            &mut fired,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].todo_id.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn startup_keeps_the_grace_window_even_though_it_starts_as_enabled() {
+        let target = item("a", Some("2026-12-10"), Some("18:00"));
+        let at = due_at(&target).unwrap();
+        let mut fired = FiredSet::default();
+        let mut was_enabled = true;
+        // The app was closed when the deadline passed ten seconds ago: this is
+        // inside the grace window, so it is shown rather than skipped.
+        let out = pass(&[target], settings(true, 15), at + 10, &mut was_enabled, &mut fired);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn list_and_settings_changes_wake_the_loop() {
+        use crate::todo::TodoInput;
+        use tokio::sync::mpsc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-reminder-{}-wake",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(TodoStore::load(dir.join("todos.json")));
+        let (tx, rx) = watch::channel(ReminderSettings::default());
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let loop_task = tokio::spawn(run(store.clone(), rx, move |reminder| {
+            let _ = seen_tx.send(reminder.todo_id.unwrap_or_default());
+        }));
+        let due_in = |secs: i64| {
+            let at = Local::now() + chrono::Duration::seconds(secs);
+            TodoInput {
+                title: format!("{secs}s"),
+                due_date: Some(at.format("%Y-%m-%d").to_string()),
+                due_time: Some(at.format("%H:%M:%S").to_string()),
+                // At the deadline only, so the test does not depend on the lead.
+                reminder_lead_seconds: Some(0),
+                ..Default::default()
+            }
+        };
+        let wait = Duration::from_secs(10);
+
+        // 1. A new item due one second from now must fire without waiting for
+        //    the 24-hour cap the loop sleeps under when nothing is scheduled.
+        let first = store.create(due_in(1)).unwrap();
+        let got = tokio::time::timeout(wait, seen.recv()).await;
+        assert_eq!(got.expect("列表变化必须唤醒循环").as_deref(), Some(&*first.id));
+
+        // 2. Off: an item that comes due while disabled fires nothing.
+        tx.send_replace(settings(false, DEFAULT_LEAD_MINUTES));
+        let hidden = store.create(due_in(0)).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1200), seen.recv())
+                .await
+                .is_err(),
+            "关闭提醒后不应再弹通知"
+        );
+
+        // 3. Turning reminders back on must re-arm the loop at once, and the
+        //    hidden item must not come back with it.
+        let visible = store.create(due_in(2)).unwrap();
+        tx.send_replace(settings(true, DEFAULT_LEAD_MINUTES));
+        let got = tokio::time::timeout(wait, seen.recv()).await;
+        assert_eq!(
+            got.expect("设置变化必须唤醒循环").as_deref(),
+            Some(&*visible.id),
+            "重新开启后只应提醒开启之后到期的条目"
+        );
+        assert_ne!(hidden.id, visible.id);
+
+        loop_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

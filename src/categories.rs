@@ -316,11 +316,19 @@ impl CategoryStore {
     }
 
     pub fn unassign_app(&self, app: &str) -> Result<(), String> {
+        // Same normalization as `assign_app`, and a case-insensitive match so
+        // rows written before normalization existed are removed too. Deleting
+        // the raw name would leave the row behind while the index entry
+        // disappears, and the next start would resurrect the assignment.
+        let app = app.trim().to_ascii_lowercase();
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM app_category WHERE process_name=?1", params![app])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM app_category WHERE process_name=?1 COLLATE NOCASE",
+            params![app],
+        )
+        .map_err(|e| e.to_string())?;
         drop(conn);
-        self.index.write().unwrap().remove(&app.to_ascii_lowercase());
+        self.index.write().unwrap().remove(&app);
         Ok(())
     }
 
@@ -342,14 +350,17 @@ impl CategoryStore {
         Ok(rows)
     }
 
-    /// Apps seen in `daily_usage` over the last `days` days that have no custom
-    /// assignment — feeds the "to classify" list.
+    /// Apps seen in `daily_usage` that have no custom assignment — feeds the
+    /// "to classify" list. `days` is accepted for call-site symmetry but not
+    /// applied: all-time is deliberate, so an app stays classifiable in a week
+    /// it was never used. The join folds case because assignments are stored
+    /// lowercase while usage rows carry the exe name as the OS reports it.
     pub fn list_unclassified_apps(&self, days: i64) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT DISTINCT d.process_name FROM daily_usage d
-                 LEFT JOIN app_category a ON a.process_name = d.process_name
+                 LEFT JOIN app_category a ON a.process_name = d.process_name COLLATE NOCASE
                  WHERE a.process_name IS NULL
                  ORDER BY d.process_name",
             )
@@ -359,7 +370,7 @@ impl CategoryStore {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let _ = days; // daily_usage has no epoch column; all-time is enough for a small list.
+        let _ = days;
         Ok(rows)
     }
 }
@@ -399,8 +410,73 @@ mod tests {
         assert_eq!(s.category_of("code.EXE").as_deref(), Some("work"));
         s.unassign_app("Code.exe").unwrap();
         assert_eq!(s.category_of("Code.exe"), None);
+        assert!(
+            s.list_assignments().unwrap().is_empty(),
+            "内存索引和数据库行必须一起消失"
+        );
         s.delete_category("work").unwrap();
         assert_eq!(s.list_categories().unwrap().len(), 8); // builtins remain
+    }
+
+    #[test]
+    fn unassign_removes_rows_written_before_normalization() {
+        let s = store();
+        s.create_category(CategoryInput {
+            id: "work".into(),
+            name: "工作".into(),
+            color: "#a78bfa".into(),
+        })
+        .unwrap();
+        // A row from before assign_app started lowercasing names.
+        s.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_category(process_name, category_id) VALUES('Legacy.EXE','work')",
+                [],
+            )
+            .unwrap();
+        s.reload_mut().unwrap();
+        assert_eq!(s.category_of("legacy.exe").as_deref(), Some("work"));
+        s.unassign_app("legacy.exe").unwrap();
+        assert!(s.list_assignments().unwrap().is_empty());
+        assert_eq!(s.category_of("Legacy.EXE"), None);
+    }
+
+    #[test]
+    fn assigned_apps_are_not_listed_as_unclassified() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE daily_usage (
+                 local_date TEXT NOT NULL, process_name TEXT NOT NULL,
+                 seconds INTEGER NOT NULL, PRIMARY KEY(local_date, process_name)
+             ) WITHOUT ROWID;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO daily_usage VALUES ('2026-12-10','Code.exe',600)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO daily_usage VALUES ('2026-12-10','notepad.exe',60)",
+            [],
+        )
+        .unwrap();
+        let s = CategoryStore::open(conn).unwrap();
+        s.create_category(CategoryInput {
+            id: "work".into(),
+            name: "工作".into(),
+            color: "#a78bfa".into(),
+        })
+        .unwrap();
+        s.assign_app("Code.exe", "work").unwrap();
+        assert_eq!(s.list_unclassified_apps(7).unwrap(), ["notepad.exe"]);
+        s.unassign_app("Code.exe").unwrap();
+        assert_eq!(
+            s.list_unclassified_apps(7).unwrap(),
+            ["Code.exe", "notepad.exe"]
+        );
     }
 
     #[test]

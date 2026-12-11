@@ -36,7 +36,7 @@ import {
   Maximize2,
   ListTodo,
 } from "lucide-react";
-import { createPortal } from "react-dom";
+import { version } from "../package.json";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { installTip } from "./tip";
@@ -881,8 +881,8 @@ export default function App() {
             <i />
           </button>
           <div className="version">
-            <span>KEYMOUSE DESKTOP</span>
-            <b>v3.0</b>
+            <span>FLOWDESK DESKTOP</span>
+            <b>v{version}</b>
           </div>
         </div>
       </aside>
@@ -1348,7 +1348,7 @@ export default function App() {
                         <b>提前提醒</b>
                         <p>
                           在截止时间前多少分钟先提醒一次；到点本身还会再提醒一次。
-                          5–240 分钟。
+                          5–120 分钟。
                         </p>
                       </div>
                       <div className="glass-control">

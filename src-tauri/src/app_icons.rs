@@ -47,38 +47,55 @@ fn cache() -> &'static Mutex<HashMap<String, String>> {
 /// for the same exe must not overwrite each other's temp file.
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// PNG data URL for `app`'s icon, or None when unavailable. `cache_dir` is
-/// the persistent `<data_dir>/icons` directory (None in tests). Failures are
-/// NOT cached: the next report refresh (focus/visibility change) retries, so
-/// an app launched later picks up its icon without restarting Keymouse.
-pub fn resolve(app: &str, cache_dir: Option<&Path>) -> Option<String> {
-    if app.is_empty() {
-        return None;
+/// PNG data URLs for every app in `apps` that can be resolved, keyed by
+/// lowercase exe name; an absent name means "no icon available".
+///
+/// One process snapshot serves the whole batch. Resolving each app on its own
+/// re-enumerates every running process — about 11 ms with a few hundred
+/// processes — once per unresolved app, on every report refresh.
+pub fn resolve_many(apps: &[String], cache_dir: Option<&Path>) -> HashMap<String, String> {
+    let mut resolved = HashMap::new();
+    let mut wanted: Vec<String> = Vec::new();
+    for app in apps {
+        if app.is_empty() {
+            continue;
+        }
+        let key = app.to_ascii_lowercase();
+        match cache().lock().unwrap().get(&key).cloned() {
+            Some(hit) => {
+                resolved.insert(key, hit);
+            }
+            None => wanted.push(key),
+        }
     }
-    let key = app.to_ascii_lowercase();
-    if let Some(hit) = cache().lock().unwrap().get(&key).cloned() {
-        return Some(hit);
+    wanted.sort_unstable();
+    wanted.dedup();
+    if wanted.is_empty() {
+        return resolved;
     }
-    let resolved = resolve_uncached(&key, cache_dir);
-    if let Some(url) = &resolved {
-        cache().lock().unwrap().insert(key, url.clone());
+    let running = running_process_paths(&wanted);
+    for key in wanted {
+        let url = match running.get(&key) {
+            Some(path) => extract_icon_data_url(path).inspect(|url| {
+                write_disk_cache(cache_dir, &key, url);
+            }),
+            // Not running: the disk cache is the only way an icon exists at all.
+            None => read_disk_cache(cache_dir, &key),
+        };
+        if let Some(url) = url {
+            cache().lock().unwrap().insert(key.clone(), url.clone());
+            resolved.insert(key, url);
+        }
     }
     resolved
 }
 
-fn resolve_uncached(exe_name: &str, cache_dir: Option<&Path>) -> Option<String> {
-    // A running process is the source of truth: re-extract so a changed app
-    // icon self-heals, then write the result through to the disk cache. The
-    // memory layer (checked by `resolve`) short-circuits repeat calls.
-    if let Some(path) = find_running_process_path(exe_name) {
-        let url = extract_icon_data_url(&path);
-        if let Some(url) = &url {
-            write_disk_cache(cache_dir, exe_name, url);
-        }
-        return url;
-    }
-    // Not running: the disk cache is the only way an icon exists at all.
-    read_disk_cache(cache_dir, exe_name)
+/// PNG data URL for one app's icon, or None when unavailable. The app itself
+/// resolves in batches through `resolve_many`; this single-name form exists
+/// for the tests.
+#[cfg(test)]
+pub fn resolve(app: &str, cache_dir: Option<&Path>) -> Option<String> {
+    resolve_many(&[app.to_string()], cache_dir).remove(&app.to_ascii_lowercase())
 }
 
 /// Map an exe name to a safe, stable cache-file stem inside `cache_dir`
@@ -187,30 +204,33 @@ fn png_bytes_from_data_url(url: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(b64).ok()
 }
 
-/// Enumerate running processes and return the full image path of the first
-/// process whose executable name matches `exe_name` case-insensitively.
-fn find_running_process_path(exe_name: &str) -> Option<String> {
+/// Enumerate running processes once and return the full image path of the
+/// first process whose executable name matches each wanted name
+/// (case-insensitively). Wanted names that are not running are absent.
+fn running_process_paths(wanted: &[String]) -> HashMap<String, String> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
+    let mut found: HashMap<String, String> = HashMap::new();
+    if wanted.is_empty() {
+        return found;
+    }
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return None;
+        return found;
     }
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    let mut found: Option<String> = None;
     unsafe {
         if Process32FirstW(snapshot, &mut entry) != 0 {
             loop {
                 let name = String::from_utf16_lossy(&entry.szExeFile);
-                let name = name.trim_end_matches('\0');
-                if name.eq_ignore_ascii_case(exe_name) {
+                let name = name.trim_end_matches('\0').to_ascii_lowercase();
+                if wanted.binary_search(&name).is_ok() && !found.contains_key(&name) {
                     if let Some(path) = query_image_path(entry.th32ProcessID) {
-                        found = Some(path);
-                        break;
+                        found.insert(name, path);
                     }
                 }
                 if Process32NextW(snapshot, &mut entry) == 0 {
@@ -449,6 +469,35 @@ mod tests {
 
         // No cache dir at all (tests): unresolvable apps stay None.
         assert!(resolve("km-resolve-probe-2.exe", None).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_many_serves_a_batch_from_one_pass() {
+        let dir = std::env::temp_dir().join(format!("flowdesk-icons-b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = image::RgbaImage::from_raw(1, 1, vec![7, 7, 7, 255]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = data_url_from_png_bytes(png.get_ref()).unwrap();
+        write_disk_cache(Some(&dir), "km-batch-probe.exe", &url);
+
+        let out = resolve_many(
+            &[
+                String::new(),
+                "KM-Batch-Probe.exe".to_string(),
+                "km-batch-probe.exe".to_string(),
+                "km-batch-missing.exe".to_string(),
+            ],
+            Some(&dir),
+        );
+        assert_eq!(out.len(), 1, "同名不同大小写只算一个，空名跳过");
+        assert_eq!(
+            out.get("km-batch-probe.exe").map(String::as_str),
+            Some(url.as_str())
+        );
+        assert!(!out.contains_key("km-batch-missing.exe"));
+        assert!(resolve_many(&[], Some(&dir)).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

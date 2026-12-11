@@ -97,11 +97,6 @@ export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;
   paused: boolean;
-  today: string;
-  counts: Record<string, number>;
-  kps: number;
-  cps: number;
-  app: string;
   backend: string;
   listener: string;
   data_dir: string;
