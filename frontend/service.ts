@@ -233,6 +233,10 @@ export async function assignAppCategory(
 export async function unassignApp(app: string): Promise<void> {
   if (desktop) await invoke("unassign_app", { app });
 }
+/** Redirect a renamed app to another identity, including all stored usage. */
+export async function mergeApp(from: string, to: string): Promise<void> {
+  if (desktop) await invoke("merge_app", { from, to });
+}
 export async function listUnclassifiedApps(): Promise<string[]> {
   if (!desktop) return [];
   return invoke("list_unclassified_apps");

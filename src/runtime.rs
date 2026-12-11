@@ -426,6 +426,15 @@ impl Runtime {
         }
         result
     }
+    /// Merge a renamed app into another identity. Category mapping and all
+    /// historical usage buckets must both succeed before caches are cleared.
+    pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
+        self.foreground.merge_app(from, to)?;
+        self.category_store().merge_app(from, to)?;
+        *self.report_cache.lock() = None;
+        *self.previous_cache.lock() = None;
+        Ok(())
+    }
     pub fn list_unclassified_apps(&self) -> Result<Value, String> {
         Ok(serde_json::to_value(self.category_store().list_unclassified_apps(7)?).map_err(|e| e.to_string())?)
     }

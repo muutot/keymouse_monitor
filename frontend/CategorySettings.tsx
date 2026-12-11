@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Check, GitMerge, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { DropdownSelect } from "./components";
 import { AppIcon } from "./AppIcon";
 import type { AppAssignment, CategoryDef } from "./service";
@@ -48,6 +48,7 @@ export default function CategorySettings({
   const [assignTab, setAssignTab] = useState<"pending" | "assigned">("assigned");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [chipFilter, setChipFilter] = useState<string | null>(null);
+  const [mergeFrom, setMergeFrom] = useState<string | null>(null);
   // Click a category chip to filter the assigned list to that category.
   const [editName, setEditName] = useState("");
   const editRef = useRef<HTMLInputElement>(null);
@@ -141,6 +142,32 @@ export default function CategorySettings({
   const filteredAssignments = assignments.filter(
     (a) => matchFilter(a.app) && (!chipFilter || a.category === chipFilter),
   );
+  const allKnownApps = useMemo(() => {
+    const apps = new Set<string>([...unclassified, ...assignments.map((a) => a.app)]);
+    return [...apps].sort((a, b) => a.localeCompare(b));
+  }, [unclassified, assignments]);
+  const mergeTargets = mergeFrom
+    ? allKnownApps.filter((app) => app.toLowerCase() !== mergeFrom.toLowerCase())
+    : [];
+  const commitMerge = (from: string, to: string) => {
+    setMergeFrom(null);
+    if (to === from) return;
+    if (
+      !window.confirm(
+        `把「${from}」合并到「${to}」？\n该操作会把旧名称的全部历史使用时长归入目标应用，且不可撤销。`,
+      )
+    )
+      return;
+    void apply(async () => {
+      await service.mergeApp(from, to);
+      setAssignments((prev) =>
+        prev.map((a) =>
+          a.app.toLowerCase() === from.toLowerCase() ? { ...a, app: to } : a,
+        ),
+      );
+      setMergeFrom(null);
+    });
+  };
 
   return (
     <div className="cat-settings">
@@ -314,6 +341,14 @@ export default function CategorySettings({
                       iconClass="cat-app-icon"
                     />
                     <span className="cat-app-name">{app}</span>
+                    <button
+                      className="icon-button cat-merge-trigger"
+                      aria-label={`把 ${app} 合并到其它应用`}
+                      data-tip="合并到其它应用（改名）"
+                      onClick={() => setMergeFrom(app)}
+                    >
+                      <GitMerge size={12} />
+                    </button>
                     <DropdownSelect
                       ariaLabel={`将 ${app} 归类到`}
                       value=""
@@ -368,6 +403,14 @@ export default function CategorySettings({
                       {catById.get(a.category)?.name ?? a.category}
                     </span>
                     <button
+                      className="icon-button cat-merge-trigger"
+                      aria-label={`把 ${a.app} 合并到其它应用`}
+                      data-tip="合并到其它应用（改名）"
+                      onClick={() => setMergeFrom(a.app)}
+                    >
+                      <GitMerge size={12} />
+                    </button>
+                    <button
                       className="icon-button"
                       aria-label={`取消 ${a.app} 的归类`}
                       onClick={() =>
@@ -389,6 +432,26 @@ export default function CategorySettings({
           </div>
         </div>
       </div>
+      {mergeFrom && (
+        <div className="cat-merge-bar" role="group" aria-label="合并应用到其它应用">
+          <GitMerge size={13} />
+          <span className="cat-merge-source">合并「{mergeFrom}」到</span>
+          <DropdownSelect
+            ariaLabel={`把 ${mergeFrom} 合并到`}
+            value=""
+            triggerLabel="选择目标应用…"
+            options={mergeTargets.map((app) => ({ value: app, label: app }))}
+            onChange={(to) => commitMerge(mergeFrom, to)}
+          />
+          <button
+            className="icon-button"
+            aria-label="取消合并"
+            onClick={() => setMergeFrom(null)}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
       {loading && <div className="cat-loading">加载中…</div>}
     </div>
   );

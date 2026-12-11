@@ -14,8 +14,17 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+fn normalize_app(app: &str) -> Result<String, String> {
+    let app = app.trim().to_ascii_lowercase();
+    if app.is_empty() || app.len() > 160 {
+        Err("进程名不能为空或过长".into())
+    } else {
+        Ok(app)
+    }
+}
 
 /// A user-visible category. `id` is a stable short slug (`work`, `focus`, ...).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,10 +294,7 @@ impl CategoryStore {
         // (keyed by lowercase) never diverge: assigning "Code.exe" and
         // "code.exe" must be one row, and unassigning either variant must
         // not delete the other's mapping.
-        let app = app.trim().to_ascii_lowercase();
-        if app.is_empty() || app.len() > 160 {
-            return Err("进程名不能为空或过长".into());
-        }
+        let app = normalize_app(app)?;
         let conn = self.conn.lock().unwrap();
         let is_builtin = BUILTIN_CATEGORIES
             .iter()
@@ -320,7 +326,7 @@ impl CategoryStore {
         // rows written before normalization existed are removed too. Deleting
         // the raw name would leave the row behind while the index entry
         // disappears, and the next start would resurrect the assignment.
-        let app = app.trim().to_ascii_lowercase();
+        let app = normalize_app(app)?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "DELETE FROM app_category WHERE process_name=?1 COLLATE NOCASE",
@@ -329,6 +335,48 @@ impl CategoryStore {
         .map_err(|e| e.to_string())?;
         drop(conn);
         self.index.write().unwrap().remove(&app);
+        Ok(())
+    }
+
+    /// Redirect a renamed app to an existing identity in the category index.
+    /// Usage history is rewritten separately; this keeps future samples
+    /// (and any assignment on the old name) under the target's category.
+    pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
+        let from = normalize_app(from)?;
+        let to = normalize_app(to)?;
+        if from == to {
+            return Err("不能合并到自身".into());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT category_id FROM app_category WHERE process_name=?1 COLLATE NOCASE")
+            .map_err(|e| e.to_string())?;
+        let target_category = stmt
+            .query_row(params![to], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM app_category WHERE process_name=?1 COLLATE NOCASE",
+            params![from],
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(category_id) = &target_category {
+            tx.execute(
+                "INSERT INTO app_category(process_name, category_id) VALUES(?1,?2)
+                 ON CONFLICT(process_name) DO UPDATE SET category_id=excluded.category_id",
+                params![to, category_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        let mut index = self.index.write().unwrap();
+        if let Some(category_id) = &target_category {
+            index.insert(to.clone(), category_id.clone());
+        }
+        index.remove(&from);
         Ok(())
     }
 
@@ -441,6 +489,26 @@ mod tests {
         s.unassign_app("legacy.exe").unwrap();
         assert!(s.list_assignments().unwrap().is_empty());
         assert_eq!(s.category_of("Legacy.EXE"), None);
+    }
+
+    #[test]
+    fn merge_app_redirects_category_mapping() {
+        let s = store();
+        s.assign_app("Old Tool.exe", "work").unwrap_or_else(|_| {
+            s.create_category(CategoryInput {
+                id: "work".into(),
+                name: "工作".into(),
+                color: "#a78bfa".into(),
+            })
+            .unwrap();
+            s.assign_app("Old Tool.exe", "work").unwrap();
+        });
+        s.assign_app("new tool.exe", "browse").unwrap();
+        s.merge_app("OLD TOOL.EXE", "New Tool.exe").unwrap();
+        assert_eq!(s.category_of("old tool.exe"), None);
+        assert_eq!(s.category_of("New Tool.exe").as_deref(), Some("browse"));
+        assert_eq!(s.list_assignments().unwrap().len(), 1);
+        assert!(s.merge_app("New Tool.exe", "new tool.exe").is_err());
     }
 
     #[test]
