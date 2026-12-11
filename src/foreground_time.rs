@@ -660,6 +660,86 @@ impl UsageStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
+    /// Merge one app identity into another (software rename / installer
+    /// variant). Rewrites historical daily and hourly buckets in one
+    /// transaction, preserving per-day and per-hour totals. The source rows
+    /// disappear so the old name no longer shows up in the assign lists.
+    pub fn merge_app_time(&self, from: &str, to: &str) -> Result<(), String> {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || from.len() > 160 || to.is_empty() || to.len() > 160 {
+            return Err("进程名不能为空或过长".into());
+        }
+        if from.eq_ignore_ascii_case(to) {
+            return Err("不能合并到自身".into());
+        }
+        // Usage rows may contain several spellings of the same exe (different
+        // case from older builds). Fold every variant into the target's exact
+        // spelling, otherwise SQLite would keep "New Tool.exe" and
+        // "new tool.exe" as two separate report rows after the merge.
+        let daily_rows: Vec<(String, String, i64)> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn
+                .prepare("SELECT local_date, process_name, seconds FROM daily_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        let hourly_rows: Vec<(String, i64, String, i64)> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn
+                .prepare("SELECT local_date, local_hour, process_name, seconds FROM hourly_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        let category = self
+            .categories
+            .category_of(to)
+            .unwrap_or_else(|| categorize(to).as_str().to_string());
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // Remove every variant first, then reinsert the summed buckets under
+        // one canonical name. Inserting before the delete would erase rows
+        // whose old spelling happened to match the target case-insensitively.
+        tx.execute(
+            "DELETE FROM daily_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE",
+            params![from, to],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM hourly_usage WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE",
+            params![from, to],
+        )
+        .map_err(|e| e.to_string())?;
+        for (date, _old_name, seconds) in daily_rows {
+            tx.execute(
+                "INSERT INTO daily_usage(local_date, process_name, seconds, category)
+                 VALUES(?1,?2,?3,?4)",
+                params![date, to, seconds, category],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for (date, hour, _old_name, seconds) in hourly_rows {
+            tx.execute(
+                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
+                 VALUES(?1,?2,?3,?4)",
+                params![date, hour, to, seconds],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Merge import: add backup seconds into existing buckets (for `mode=merge`).
     pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
         let mut conn = self.conn.lock();
@@ -952,6 +1032,10 @@ impl Sampler {
     }
     pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
         self.store.merge_import(rows)
+    }
+    /// Merge one app identity into another, including all historical buckets.
+    pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
+        self.store.merge_app_time(from, to)
     }
 }
 
@@ -1303,6 +1387,33 @@ mod tests {
         let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
         // 100..100 -> 0s (dropped) + 300..320 -> 20s
         assert_eq!(code.seconds, 20, "idle gap must not be counted, only recovery segment");
+    }
+
+    #[test]
+    fn merge_app_time_combines_daily_and_hourly_history() {
+        let store = test_store();
+        store.add("Old Tool.exe", "2026-11-28", 120).unwrap();
+        store.add("new tool.exe", "2026-11-29", 60).unwrap();
+        // 08:00 local. `add_at` dual-writes a daily bucket, so the source app
+        // has 120 + 30 seconds on 11-28 and 60 seconds on 11-29.
+        store.add_at("Old Tool.exe", 1_795_795_200 + 8 * 3600, 30).unwrap();
+        store.merge_app_time("Old Tool.exe", "New Tool.exe").unwrap();
+
+        let daily = store.report("2026-11-28", "2026-11-29").unwrap();
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].app, "New Tool.exe");
+        assert_eq!(daily[0].seconds, 210);
+        assert!(!daily.iter().any(|r| r.app == "old tool.exe"));
+
+        // `add` seeds daily-only rows in this fixture; only `add_at` writes
+        // the hourly table, so the 24h chart carries the 30s sample.
+        let hours = store.report_by_hour("2026-11-28").unwrap();
+        let hour_total: u64 = hours
+            .iter()
+            .flat_map(|h| h.categories.iter().map(|c| c.seconds))
+            .sum();
+        assert_eq!(hour_total, 30, "hourly samples must follow the renamed app");
+        assert!(store.merge_app_time("New Tool.exe", "New Tool.exe").is_err());
     }
 
     #[test]
