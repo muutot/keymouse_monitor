@@ -459,7 +459,7 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
 }
 export type PanelPlacement = { remember: boolean; hasSaved: boolean };
 export async function getPanelPlacement(): Promise<PanelPlacement> {
-  if (!desktop) return { remember: false, hasSaved: false };
+  if (!desktop) return { remember: true, hasSaved: false };
   return invoke<PanelPlacement>("get_panel_placement");
 }
 export async function setPanelRemember(enabled: boolean): Promise<void> {

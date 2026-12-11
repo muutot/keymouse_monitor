@@ -269,7 +269,7 @@ export default function App() {
     lead_minutes: 15,
   });
   const [remindersReady, setRemindersReady] = useState(false);
-  const [panelRemember, setPanelRemember] = useState(false);
+  const [panelRemember, setPanelRemember] = useState(true);
   const [panelHasSaved, setPanelHasSaved] = useState(false);
   const [panelReady, setPanelReady] = useState(false);
   useEffect(() => {

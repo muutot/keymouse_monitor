@@ -80,15 +80,26 @@ struct MainPlacement(
 
 /// Persisted placement of the floating overview panel. Stored as JSON beside
 /// the other portable data (db/ next to the executable) so it survives restart
-/// and follows the portable layout. `remember` = false (default) keeps the
-/// existing behaviour: every open docks the panel to the main window's right.
-#[derive(Debug, Clone, Default)]
+/// and follows the portable layout. `remember` defaults to true; users can
+/// switch it off to make every open dock to the main window's right.
+#[derive(Debug, Clone)]
 struct PanelPlacement {
     remember: bool,
     x: Option<i32>,
     y: Option<i32>,
     width: Option<u32>,
     height: Option<u32>,
+}
+impl Default for PanelPlacement {
+    fn default() -> Self {
+        Self {
+            remember: true,
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+        }
+    }
 }
 impl PanelPlacement {
     fn to_value(&self) -> Value {
@@ -102,7 +113,7 @@ impl PanelPlacement {
     }
     fn from_value(v: &Value) -> Self {
         Self {
-            remember: v.get("remember").and_then(Value::as_bool).unwrap_or(false),
+            remember: v.get("remember").and_then(Value::as_bool).unwrap_or(true),
             x: v.get("x").and_then(Value::as_i64).map(|n| n as i32),
             y: v.get("y").and_then(Value::as_i64).map(|n| n as i32),
             width: v.get("width").and_then(Value::as_u64).map(|n| n as u32),
@@ -1282,5 +1293,18 @@ mod panel_placement_tests {
         assert_eq!(restored.y, None);
         assert_eq!(restored.width, None);
         assert_eq!(restored.height, None);
+    }
+
+    #[test]
+    fn missing_preference_file_enables_remember_by_default() {
+        let restored = PanelPlacement::from_value(&serde_json::json!({}));
+        assert!(restored.remember);
+        assert!(PanelPlacement::default().remember);
+    }
+
+    #[test]
+    fn explicit_remember_false_is_kept() {
+        let restored = PanelPlacement::from_value(&serde_json::json!({ "remember": false }));
+        assert!(!restored.remember);
     }
 }
