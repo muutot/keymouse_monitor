@@ -586,6 +586,13 @@ describe("子项详情显示父项并可跳转", () => {
     expect(detail).toContain('aria-label="上移子项"');
     expect(detail).toContain('aria-label="下移子项"');
     expect(detail).toContain("reorderTodoChildren");
+    expect(detail).toContain('aria-label="拖动子项排序"');
+    expect(detail).toContain("GripVertical");
+    expect(detail).toContain('aria-label="全部标记完成"');
+    expect(detail).toContain("CheckCheck");
+    expect(detail).toContain("onDragOver");
+    expect(detail).toContain("onDragEnd");
+    expect(detail).toContain("compareTodoBySavedOrder");
   });
 
   it("页面按 parent_id 查父项并把跳转接到 openDetail", () => {

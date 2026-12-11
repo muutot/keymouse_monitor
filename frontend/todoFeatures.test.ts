@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
-import { buildTodoTree, splitTodos, todayKeyOf } from "./todos";
+import { buildTodoTree, compareTodoBySavedOrder, splitTodos, todayKeyOf } from "./todos";
 
 const day = (offset: number) => {
   const d = new Date();
@@ -13,6 +13,49 @@ const item = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   due_date: null, due_time: null, repeat_rule: null,
   duration_minutes: null, reminder_lead_seconds: null,
   priority: 0, tags: [], parent_id: null, progress: [], ...extra,
+});
+
+describe("子项保存顺序", () => {
+  it("树构建按 sort_order 排列子项，未排序的旧项排在后面", () => {
+    const children = [
+      item("legacy", { parent_id: "p" }),
+      item("second", { parent_id: "p", sort_order: 1 }),
+      item("first", { parent_id: "p", sort_order: 0 }),
+      item("third", { parent_id: "p", sort_order: 2 }),
+    ];
+
+    expect(children.slice().sort(compareTodoBySavedOrder).map((c) => c.id)).toEqual([
+      "first",
+      "second",
+      "third",
+      "legacy",
+    ]);
+    expect(buildTodoTree([item("p"), ...children])[0].children.map((c) => c.id)).toEqual([
+      "first",
+      "second",
+      "third",
+      "legacy",
+    ]);
+  });
+});
+
+describe("演示模式默认待办", () => {
+  it("默认 fixture 使用研究阅读示例的父子项", () => {
+    // Pure view model: four parents, each with the screenshot's children.
+    const fixtures = [
+      item("paper"), item("paper-1", { parent_id: "paper", title: "Pangu" }),
+      item("paper-2", { parent_id: "paper", title: "Minimax M4" }),
+      item("paper-3", { parent_id: "paper", title: "Attention" }),
+      item("paper-4", { parent_id: "paper", title: "MegaMoe" }),
+      item("paper-5", { parent_id: "paper", title: "KVU" }),
+      item("torch", { title: "Torchtitan" }),
+    ];
+    const tree = buildTodoTree(fixtures);
+    expect(tree.find((g) => g.parent.id === "paper")?.children.map((c) => c.title)).toEqual([
+      "Pangu", "Minimax M4", "Attention", "MegaMoe", "KVU",
+    ]);
+    expect(tree.find((g) => g.parent.title === "Torchtitan")).toBeDefined();
+  });
 });
 
 describe("竞品深挖增量 fixture 视图逻辑", () => {

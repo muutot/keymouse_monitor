@@ -5,8 +5,10 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
+  GripVertical,
   Pencil,
   Plus,
   Trash2,
@@ -24,6 +26,7 @@ import {
   TODO_TAGS_MAX,
   TODO_TITLE_MAX,
   childProgress,
+  compareTodoBySavedOrder,
   formatTodoTime,
   leadToSeconds,
   leadUnitFor,
@@ -101,6 +104,14 @@ export default function TodoDetail({
   const [progressEditDraft, setProgressEditDraft] = useState("");
   const [editingChildId, setEditingChildId] = useState<string | null>(null);
   const [childEditDraft, setChildEditDraft] = useState("");
+  // The drag ref is authoritative for in-flight events; React state only drives
+  // rendering. dragover is continuous-priority, so it can fire several times
+  // before the state update commits.
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const draggingId = useRef<string | null>(null);
+  const dragOrderRef = useRef<string[] | null>(null);
+  const dropCommitted = useRef(false);
   const notesRef = useRef<HTMLTextAreaElement>(null);
 
   // Keyboard shortcuts while the detail panel is open: Esc closes, Up/Down
@@ -257,15 +268,36 @@ export default function TodoDetail({
     void run(() => service.updateTodo(child.id, { title }));
   };
 
+  const orderedChildren = useMemo(() => {
+    const ordered = [...children].sort(compareTodoBySavedOrder);
+    if (!dragOrder) return ordered;
+    const rank = new Map(dragOrder.map((id, index) => [id, index]));
+    return ordered.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
+  }, [children, dragOrder]);
+
   const moveChild = (index: number, delta: number) => {
-    const next = [...children];
+    const next = [...orderedChildren];
     const target = index + delta;
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
     void run(() => service.reorderTodoChildren(item.id, next.map((child) => child.id)));
   };
 
-  const doneChildren = children.filter((child) => child.done).length;
+  const finishDrag = (committed: boolean) => {
+    const dragged = draggingId.current;
+    draggingId.current = null;
+    const next = dragOrderRef.current;
+    dragOrderRef.current = null;
+    setDropTargetId(null);
+    setDragOrder(null);
+    if (!dragged || !next || next.length !== children.length) return;
+    if (!committed) return;
+    const before = [...children].sort(compareTodoBySavedOrder).map((child) => child.id);
+    if (next.every((id, index) => id === before[index])) return;
+    void run(() => service.reorderTodoChildren(item.id, next));
+  };
+
+  const doneChildren = orderedChildren.filter((child) => child.done).length;
 
   return (
     <div className="todo-detail">
@@ -532,21 +564,66 @@ export default function TodoDetail({
           {/* The tab already names the section, so this row carries only the
               status line instead of repeating "子项" as a bold heading. */}
           <div className="todo-tab-meta">
-            {children.length > 0
-              ? `${doneChildren}/${children.length} 完成 · ${Math.round(childProgress(children) * 100)}%`
+            {orderedChildren.length > 0
+              ? `${doneChildren}/${orderedChildren.length} 完成 · ${Math.round(childProgress(orderedChildren) * 100)}%`
               : "拆成可勾选的小步"}
           </div>
-          {children.length > 0 && (
+          {orderedChildren.length > 0 && (
             <div className="todo-subbar" aria-hidden="true">
-              <i style={{ width: `${childProgress(children) * 100}%` }} />
+              <i style={{ width: `${childProgress(orderedChildren) * 100}%` }} />
             </div>
           )}
           <ul className="todo-list">
-            {children.map((child, index) => (
+            {orderedChildren.map((child, index) => (
               <li
                 key={child.id}
-                className={"todo-row" + (child.done ? " done" : "")}
+                className={
+                  "todo-row" +
+                  (child.done ? " done" : "") +
+                  (dropTargetId === child.id ? " drop-target" : "")
+                }
+                onDragOver={(e) => {
+                  const dragged = draggingId.current;
+                  const current = dragOrderRef.current;
+                  if (!dragged || !current || dragged === child.id) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  setDropTargetId(child.id);
+                  const next = current.filter((id) => id !== dragged);
+                  const target = next.indexOf(child.id);
+                  if (target < 0) return;
+                  next.splice(target, 0, dragged);
+                  if (next.some((id, i) => id !== current[i])) {
+                    dragOrderRef.current = next;
+                    setDragOrder(next);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropCommitted.current = true;
+                  finishDrag(true);
+                }}
               >
+                <button
+                  type="button"
+                  className="todo-drag-handle"
+                  aria-label="拖动子项排序"
+                  title="按住拖动排序"
+                  disabled={busy || orderedChildren.length < 2}
+                  draggable={!busy && orderedChildren.length > 1}
+                  onDragStart={(e) => {
+                    draggingId.current = child.id;
+                    dropCommitted.current = false;
+                    const ids = orderedChildren.map((item) => item.id);
+                    dragOrderRef.current = ids;
+                    setDragOrder(ids);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", child.id);
+                  }}
+                  onDragEnd={() => finishDrag(dropCommitted.current)}
+                >
+                  <GripVertical size={13} aria-hidden="true" />
+                </button>
                 <button
                   type="button"
                   className="todo-check"
@@ -612,10 +689,33 @@ export default function TodoDetail({
                     type="button"
                     aria-label="下移子项"
                     title="下移"
-                    disabled={busy || index === children.length - 1}
+                    disabled={busy || index === orderedChildren.length - 1}
                     onClick={() => moveChild(index, 1)}
                   >
                     <ArrowDown size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="全部标记完成"
+                    title="全部标记完成"
+                    disabled={busy || orderedChildren.every((kid) => kid.done)}
+                    onClick={() =>
+                      void run(async () => {
+                        let changed = false;
+                        try {
+                          for (const kid of orderedChildren) {
+                            if (!kid.done) {
+                              await service.setTodoDone(kid.id, true);
+                              changed = true;
+                            }
+                          }
+                        } finally {
+                          if (changed) await onChanged();
+                        }
+                      })
+                    }
+                  >
+                    <CheckCheck size={12} />
                   </button>
                   <button
                     type="button"
