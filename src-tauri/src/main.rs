@@ -267,6 +267,17 @@ async fn unassign_app(state: tauri::State<'_, DesktopState>, app: String) -> Res
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn merge_app(
+    state: tauri::State<'_, DesktopState>,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.merge_app(&from, &to))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn list_unclassified_apps(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || rt.list_unclassified_apps())
@@ -974,6 +985,7 @@ fn main() {
             delete_category,
             assign_app_category,
             unassign_app,
+            merge_app,
             list_unclassified_apps,
             list_todos,
             create_todo,
