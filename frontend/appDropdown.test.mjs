@@ -21,12 +21,16 @@ describe("应用排序/数量下拉", () => {
     // portal 菜单带 .portal 类，可与旧静态定位区分
     expect(componentSource).toContain('"app-sort-menu portal"');
   });
-  it("默认向下打开，向上仅作为视口兜底", () => {
-    expect(componentSource).toContain(
-      "const up = box.bottom + 8 + menuHeight > window.innerHeight;",
-    );
-    expect(componentSource).toContain("top: up ? box.top - 6 - menuHeight");
-    expect(componentSource).toContain("box.bottom + 6");
+  it("长菜单在视口内滚动，锚点按上下空间选择并夹在窗口内", () => {
+    const menuRule = styles.match(/\.app-sort-menu\s*\{([^}]+)\}/)?.[1];
+    expect(menuRule).toContain("position: fixed");
+    expect(menuRule).toMatch(/overflow-y:\s*auto/);
+    expect(menuRule).toMatch(/overscroll-behavior:\s*contain/);
+    expect(componentSource).toContain("const DROPDOWN_MAX_HEIGHT = 320;");
+    expect(componentSource).toContain("const up = below < Math.min(fullHeight, above);");
+    expect(componentSource).toContain("window.innerWidth - width - viewportPad");
+    expect(componentSource).toContain("top: up ? box.top - viewportPad - maxHeight : box.bottom + 6");
+    expect(componentSource).toContain("maxHeight: menuPos?.maxHeight ?? DROPDOWN_MAX_HEIGHT");
   });
   it("排行支持前 N 个限制，图表仍用全量筛选结果", () => {
     expect(appSource).toContain(

@@ -70,6 +70,10 @@ import { AppIcon } from "./AppIcon";
  * trigger with viewport coordinates, and opens downward unless there is no
  * room below in the viewport.
  */
+const DROPDOWN_ITEM_HEIGHT = 30;
+const DROPDOWN_MENU_PADDING = 8;
+const DROPDOWN_MAX_HEIGHT = 320;
+
 export function DropdownSelect<T extends string | number>({
   value,
   options,
@@ -90,18 +94,40 @@ export function DropdownSelect<T extends string | number>({
   const [menuPos, setMenuPos] = useState<{
     left: number;
     top: number;
-    minWidth: number;
+    width: number;
+    maxHeight: number;
     up: boolean;
   } | null>(null);
   const place = useCallback(() => {
     const box = triggerRef.current?.getBoundingClientRect();
     if (!box) return;
-    const menuHeight = options.length * 30 + 10;
-    const up = box.bottom + 8 + menuHeight > window.innerHeight;
+    const viewportPad = 8;
+    const rowHeight = DROPDOWN_ITEM_HEIGHT;
+    const fullHeight = Math.min(
+      options.length * rowHeight + DROPDOWN_MENU_PADDING,
+      DROPDOWN_MAX_HEIGHT,
+    );
+    const below = window.innerHeight - box.bottom - viewportPad;
+    const above = box.top - viewportPad;
+    // Prefer the side with more space, and only open upward when the full
+    // menu does not fit below. Both directions are clamped to the viewport.
+    const up = below < Math.min(fullHeight, above);
+    const maxHeight = Math.max(
+      rowHeight,
+      Math.min(fullHeight, up ? above : below),
+    );
+    const width = Math.max(box.width, 180);
+    // Keep the menu inside the window for right-edge triggers such as the
+    // app-merge picker in the categories panel.
+    const left = Math.max(
+      viewportPad,
+      Math.min(box.left, window.innerWidth - width - viewportPad),
+    );
     setMenuPos({
-      left: box.left,
-      top: up ? box.top - 6 - menuHeight : box.bottom + 6,
-      minWidth: box.width,
+      left,
+      top: up ? box.top - viewportPad - maxHeight : box.bottom + 6,
+      width,
+      maxHeight,
       up,
     });
   }, [options.length]);
@@ -145,7 +171,8 @@ export function DropdownSelect<T extends string | number>({
       style={{
         left: menuPos?.left ?? 0,
         top: menuPos?.top ?? 0,
-        minWidth: menuPos?.minWidth,
+        width: menuPos?.width,
+        maxHeight: menuPos?.maxHeight ?? DROPDOWN_MAX_HEIGHT,
       }}
     >
       {options.map((option) => (
