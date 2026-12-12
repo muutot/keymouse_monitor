@@ -1,3 +1,8 @@
+## [3.5.2]
+
+- (todos) Child row reordering now uses pointer capture so the drag handle works inside the desktop WebView, and the redundant up/down/complete-all controls were removed — [`e3bf02f`](https://github.com/muutot/keymouse_monitor/commit/e3bf02f)
+- (settings) The backup tab now pairs JSON/CSV and to-do export/import in separate cards — [`d11fb23`](https://github.com/muutot/keymouse_monitor/commit/d11fb23)
+
 ## [3.5.1]
 
 - (todos) The list view can collapse sub-items, show only the first N, hide them, or
