@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
-import { buildTodoTree, compareTodoBySavedOrder, splitTodos, todayKeyOf } from "./todos";
+import { buildTodoTree, compareTodoBySavedOrder, moveIdToIndex, splitTodos, todayKeyOf } from "./todos";
 
 const day = (offset: number) => {
   const d = new Date();
@@ -36,6 +36,21 @@ describe("子项保存顺序", () => {
       "third",
       "legacy",
     ]);
+  });
+});
+
+describe("子项拖动重排", () => {
+  it("向下拖动插入到目标位置，向上拖动插入到目标之前", () => {
+    const ids = ["a", "b", "c", "d"];
+    expect(moveIdToIndex(ids, "a", "c")).toEqual(["b", "c", "a", "d"]);
+    expect(moveIdToIndex(ids, "d", "b")).toEqual(["a", "d", "b", "c"]);
+  });
+
+  it("原顺序、未知 id 与自拖都不改变列表", () => {
+    const ids = ["a", "b", "c"];
+    expect(moveIdToIndex(ids, "a", "a")).toBe(ids);
+    expect(moveIdToIndex(ids, "missing", "b")).toBe(ids);
+    expect(moveIdToIndex(ids, "a", "missing")).toBe(ids);
   });
 });
 

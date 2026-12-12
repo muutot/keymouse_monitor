@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   CalendarCheck,
   CalendarX2,
-  ArrowDown,
-  ArrowUp,
   Check,
-  CheckCheck,
   ChevronLeft,
   ChevronRight,
   GripVertical,
@@ -32,6 +30,7 @@ import {
   leadUnitFor,
   type LeadUnit,
   todayKeyOf,
+  moveIdToIndex,
   parseTags,
   validateDueDate,
   validateDueTime,
@@ -104,14 +103,16 @@ export default function TodoDetail({
   const [progressEditDraft, setProgressEditDraft] = useState("");
   const [editingChildId, setEditingChildId] = useState<string | null>(null);
   const [childEditDraft, setChildEditDraft] = useState("");
-  // The drag ref is authoritative for in-flight events; React state only drives
-  // rendering. dragover is continuous-priority, so it can fire several times
-  // before the state update commits.
+  // Pointer events drive the in-flight reorder. The webview's window-drag layer
+  // owns the same pointer stream, so the handle captures the pointer and blocks
+  // that layer from treating the gesture as a window move.
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const draggingId = useRef<string | null>(null);
   const dragOrderRef = useRef<string[] | null>(null);
-  const dropCommitted = useRef(false);
+  const dragPointerId = useRef<number | null>(null);
+  const dragHandleRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
 
   // Keyboard shortcuts while the detail panel is open: Esc closes, Up/Down
@@ -275,26 +276,91 @@ export default function TodoDetail({
     return ordered.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
   }, [children, dragOrder]);
 
-  const moveChild = (index: number, delta: number) => {
-    const next = [...orderedChildren];
-    const target = index + delta;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
-    void run(() => service.reorderTodoChildren(item.id, next.map((child) => child.id)));
-  };
-
-  const finishDrag = (committed: boolean) => {
+  const finishDrag = () => {
     const dragged = draggingId.current;
-    draggingId.current = null;
     const next = dragOrderRef.current;
+    const pointerId = dragPointerId.current;
+    if (!draggingId.current && pointerId === null) return;
+    draggingId.current = null;
     dragOrderRef.current = null;
+    dragPointerId.current = null;
     setDropTargetId(null);
     setDragOrder(null);
+    const handle = dragHandleRef.current;
+    dragHandleRef.current = null;
+    if (handle && pointerId !== null) {
+      try {
+        if (handle.hasPointerCapture(pointerId))
+          handle.releasePointerCapture(pointerId);
+      } catch {
+        // Capture is already released on pointerup/cancel.
+      }
+    }
+    if (handle) delete handle.dataset.todoDragPointer;
     if (!dragged || !next || next.length !== children.length) return;
-    if (!committed) return;
     const before = [...children].sort(compareTodoBySavedOrder).map((child) => child.id);
     if (next.every((id, index) => id === before[index])) return;
     void run(() => service.reorderTodoChildren(item.id, next));
+  };
+
+  const rowIdAt = (clientY: number): string | null => {
+    const list = listRef.current;
+    if (!list) return null;
+    for (const row of Array.from(list.querySelectorAll<HTMLElement>("li.todo-row"))) {
+      const rect = row.getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        return row.dataset.todoId ?? null;
+      }
+    }
+    return null;
+  };
+
+  const onDragHandlePointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    childId: string,
+  ) => {
+    if (
+      event.button !== 0 ||
+      busy ||
+      orderedChildren.length < 2 ||
+      draggingId.current
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget;
+    handle.dataset.todoDragPointer = String(event.pointerId);
+    handle.setPointerCapture(event.pointerId);
+    dragHandleRef.current = handle;
+    dragPointerId.current = event.pointerId;
+    draggingId.current = childId;
+    const ids = orderedChildren.map((item) => item.id);
+    dragOrderRef.current = ids;
+    setDragOrder(ids);
+    setDropTargetId(childId);
+  };
+
+  const onDragHandlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const dragged = draggingId.current;
+    const current = dragOrderRef.current;
+    if (!dragged || !current || dragPointerId.current !== event.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const targetId = rowIdAt(event.clientY);
+    if (!targetId) return;
+    setDropTargetId(targetId);
+    const next = moveIdToIndex(current, dragged, targetId);
+    if (next.some((id, index) => id !== current[index])) {
+      dragOrderRef.current = next;
+      setDragOrder(next);
+    }
+  };
+
+  const onDragHandlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (dragPointerId.current !== event.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    finishDrag();
   };
 
   const doneChildren = orderedChildren.filter((child) => child.done).length;
@@ -573,54 +639,32 @@ export default function TodoDetail({
               <i style={{ width: `${childProgress(orderedChildren) * 100}%` }} />
             </div>
           )}
-          <ul className="todo-list">
-            {orderedChildren.map((child, index) => (
+          <ul className="todo-list" ref={listRef}>
+            {orderedChildren.map((child) => (
               <li
                 key={child.id}
+                data-todo-id={child.id}
+                data-window-drag-block
                 className={
                   "todo-row" +
                   (child.done ? " done" : "") +
                   (dropTargetId === child.id ? " drop-target" : "")
                 }
-                onDragOver={(e) => {
-                  const dragged = draggingId.current;
-                  const current = dragOrderRef.current;
-                  if (!dragged || !current || dragged === child.id) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  setDropTargetId(child.id);
-                  const next = current.filter((id) => id !== dragged);
-                  const target = next.indexOf(child.id);
-                  if (target < 0) return;
-                  next.splice(target, 0, dragged);
-                  if (next.some((id, i) => id !== current[i])) {
-                    dragOrderRef.current = next;
-                    setDragOrder(next);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  dropCommitted.current = true;
-                  finishDrag(true);
-                }}
               >
                 <button
                   type="button"
                   className="todo-drag-handle"
                   aria-label="拖动子项排序"
                   title="按住拖动排序"
+                  data-window-drag-block
                   disabled={busy || orderedChildren.length < 2}
-                  draggable={!busy && orderedChildren.length > 1}
-                  onDragStart={(e) => {
-                    draggingId.current = child.id;
-                    dropCommitted.current = false;
-                    const ids = orderedChildren.map((item) => item.id);
-                    dragOrderRef.current = ids;
-                    setDragOrder(ids);
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", child.id);
+                  onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}
+                  onPointerMove={onDragHandlePointerMove}
+                  onPointerUp={onDragHandlePointerUp}
+                  onPointerCancel={onDragHandlePointerUp}
+                  onLostPointerCapture={(event) => {
+                    if (dragPointerId.current === event.pointerId) finishDrag();
                   }}
-                  onDragEnd={() => finishDrag(dropCommitted.current)}
                 >
                   <GripVertical size={13} aria-hidden="true" />
                 </button>
@@ -676,47 +720,6 @@ export default function TodoDetail({
                   </div>
                 )}
                 <div className="todo-actions">
-                  <button
-                    type="button"
-                    aria-label="上移子项"
-                    title="上移"
-                    disabled={busy || index === 0}
-                    onClick={() => moveChild(index, -1)}
-                  >
-                    <ArrowUp size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="下移子项"
-                    title="下移"
-                    disabled={busy || index === orderedChildren.length - 1}
-                    onClick={() => moveChild(index, 1)}
-                  >
-                    <ArrowDown size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="全部标记完成"
-                    title="全部标记完成"
-                    disabled={busy || orderedChildren.every((kid) => kid.done)}
-                    onClick={() =>
-                      void run(async () => {
-                        let changed = false;
-                        try {
-                          for (const kid of orderedChildren) {
-                            if (!kid.done) {
-                              await service.setTodoDone(kid.id, true);
-                              changed = true;
-                            }
-                          }
-                        } finally {
-                          if (changed) await onChanged();
-                        }
-                      })
-                    }
-                  >
-                    <CheckCheck size={12} />
-                  </button>
                   <button
                     type="button"
                     aria-label="编辑子项"

@@ -580,19 +580,20 @@ describe("子项详情显示父项并可跳转", () => {
     expect(detail).toContain("属于");
   });
 
-  it("子项可打开、编辑并排序", () => {
+  it("子项可打开、编辑并通过手柄拖动排序", () => {
     expect(detail).toContain("onOpenChild: (child: TodoItem) => void");
     expect(detail).toContain('aria-label="编辑子项"');
-    expect(detail).toContain('aria-label="上移子项"');
-    expect(detail).toContain('aria-label="下移子项"');
     expect(detail).toContain("reorderTodoChildren");
     expect(detail).toContain('aria-label="拖动子项排序"');
     expect(detail).toContain("GripVertical");
-    expect(detail).toContain('aria-label="全部标记完成"');
-    expect(detail).toContain("CheckCheck");
-    expect(detail).toContain("onDragOver");
-    expect(detail).toContain("onDragEnd");
+    expect(detail).toContain("onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}");
+    expect(detail).toContain("onPointerMove={onDragHandlePointerMove}");
+    expect(detail).toContain("onPointerUp={onDragHandlePointerUp}");
+    expect(detail).toContain("data-todo-id={child.id}");
     expect(detail).toContain("compareTodoBySavedOrder");
+    expect(detail).not.toContain('aria-label="上移子项"');
+    expect(detail).not.toContain('aria-label="下移子项"');
+    expect(detail).not.toContain('aria-label="全部标记完成"');
   });
 
   it("页面按 parent_id 查父项并把跳转接到 openDetail", () => {
