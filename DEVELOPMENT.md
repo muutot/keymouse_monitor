@@ -1,0 +1,81 @@
+# FlowDesk 项目开发规范
+
+本文件记录 FlowDesk（keymouse_monitor）仓库当前实际遵循的开发约定，供 AI 助手与开发者使用。与 `AGENTS.md` 的硬约束冲突时，以 `AGENTS.md` 为准。
+
+## 1. 项目定位与分层
+
+- 产品是 Windows 上的 Tauri 2 + React 19 + Rust 桌面应用「FlowDesk 流迹」，私密的本地键鼠输入洞察工作台；同时保留兼容 HTTP/SSE 的 `flowdesk-service` 命令行程序。默认启动原生桌面窗口，不打开 localhost 网页。
+- 主要目录：
+  - `frontend/`：React + TypeScript 工作台，包含统计、悬浮总览和待办；通过 `@tauri-apps/api/core` 的 `invoke`/事件与桌面层通信。
+  - `src-tauri/`：Tauri 窗口、托盘、单实例、命令与事件分发；`#[tauri::command]` 注册在 `main.rs` 的 `generate_handler!` 中。
+  - `src/`：可复用 Rust 采集与数据库核心（`runtime.rs`、`data.rs`、`database/`、`analytics.rs`、`foreground_time.rs`、`todo.rs`、`todo_reminder.rs`、`listener/`）。
+  - `common/`：键位映射、配置、加密等共享代码；`rawinput/`：Windows Raw Input 后端；`tools/`：命令行验证工具。
+  - `scripts/smoke-desktop.mjs`：真实 WebView2 → IPC → Rust → SQLite 冒烟测试，使用隔离数据库。
+- 新功能先判断归属：纯展示/交互放 `frontend/`；窗口、托盘、权限等桌面集成放 `src-tauri/`；采集、统计、存储、导入导出放 `src/`，让桌面层只做薄封装。不要让 `src-tauri` 直接堆积业务算法，也不要让前端绕过命令直接访问数据库。
+
+## 2. 工作区安全规则
+
+- 禁止使用 Computer Use、浏览器自动化、UI 驱动或其他桌面控制工具；只通过源码、日志、单元测试和命令行诊断验证。
+- 不要关闭、杀死、重启或操作用户正在运行的应用。只允许隔离、自终止且使用独立数据库的命令行测试实例；不要向用户桌面注入输入。
+- 保留现有数据库及 WAL/SHM 文件和所有无关的暂存/未暂存改动。不要为了绕过低完整性启动而改数据目录 ACL 或自动提权。
+- 如果工作区输出继承了 Windows Low 强制标签，把副本部署到普通输出目录做命令行验证；不要重写工作区或数据目录的标签/ACL。仅从普通终端启动并不能修复 Low 标签的可执行文件。
+- 动手前先看 `git status`、`git diff`（含 `--cached`）和当前磁盘内容，识别并存改动；不覆盖、回退不属于本次任务的修改。报告时区分本次改动与并存改动。
+- 排查/审计结论先用真实代码路径复现（临时探针、一次性测试、实测日志），区分「已复现必须修」和「确认存在但不修」，确认后再逐项修，不扩大范围。
+
+## 3. 命名与版本
+
+- 产品显示名统一为「FlowDesk 流迹」；新代码标识符使用 `flowdesk`/`FlowDesk`，不再引入 `keymouse`、`input_desktop` 等旧品牌。兼容旧值只在读取/迁移路径中保留。
+- 版本号目前为 `3.5.2`，发布时需同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`CHANGELOG.md`。提交信息常用 `feat:`、`fix:`、`refactor:`、`style:`、`chore:`、`release:` 前缀，例如 `feat(todos): add Markdown export`。
+- `CHANGELOG.md` 顶部按版本记录用户可见变更并附 commit 短哈希；功能性提交要顺手更新对应版本的条目，发布提交再统一 bump 版本。CI 在推送 `version` 文件时读取该版本并抽取 changelog 作为 release notes。
+
+## 4. 前端（React + TypeScript）
+
+- 使用严格 TypeScript（`tsconfig.json` 的 `strict: true`，ES2022/ESNext/bundler 模式）；公共 API 与持久化结构定义在 `frontend/types.ts`，复杂逻辑抽到纯函数模块（`todos.ts`、`lib.ts`、`appearance.ts`、`windowDrag.ts` 等）并配套测试。
+- `npm run format` 使用 Prettier（双引号、两空格缩进），提交前格式化改过的 TS/TSX/CSS 文件；`npm run check` 跑 `tsc --noEmit` 与 Vitest。
+- 测试文件与被测文件同目录，命名 `*.test.ts` / `*.test.tsx` / `*.test.mjs`。纯算法优先写行为测试；确需验证组件布局或 CSS 时，现有仓库允许读取源码断言的轻量 `.mjs` 测试，但新逻辑仍以可导出的纯函数或渲染测试为主。
+- 新增 UI 保持无障碍：`aria-label`、`role`、`aria-pressed`/`role="switch"`、键盘可达操作；尊重系统「减少动态效果」偏好（`prefers-reduced-motion`）。窗口拖动使用专门的 `WindowDragRegion`，不要覆盖可交互控件。
+- 前端必须兼容浏览器预览与桌面两种运行方式：`service.ts` 中 `desktop = isTauri()`，非桌面时用 demo 数据或 fixture。桌面专属 `invoke` 要用 `if (service.desktop)` 或同样方式守卫，不要在浏览器路径直接调用 Tauri API。
+- IPC 命令名与 Rust `#[tauri::command]` 函数一一对应，参数用 camelCase 对象传入；事件用 Tauri `listen()`，effect 清理时必须取消监听（参见 `App.tsx` 对 listen promise 竞态的注释）。前端不假设报表立刻到达，使用版本号/基线防止慢报表回退。
+- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 6`，见 `src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
+
+## 5. 桌面层（Tauri + Rust）
+
+- 新命令通常是薄封装：接收 serde 参数 → `spawn_blocking` 调用 `Runtime` 方法 → 返回 `Result<Value, String>`；错误用字符串返回给前端展示，不要在命令里 `panic!`。命令加入 `main.rs` 的 `tauri::generate_handler!`。
+- 托盘模式必须保持事件驱动：没有可见 WebView 时不订阅 UI 事件、不跑轮询定时器、不做动画工作。窗口关闭时销毁 WebView（`hide_main_window`/`hide_overview_panel`），重新打开时按需重建；共享状态通过 `UiEvents::sync()` 按窗口可见性启停订阅，任务随窗口销毁自动 drop。
+- 键盘总数按 release 事件计数，keydown 只用于可关闭的视觉反馈；鼠标同理，`ButtonRelease`/滚轮不重复发布。实时按键数字通过约 8ms 合并批的 IPC 事件更新，不重绘整个工作台；合并时保留最新 revision（参见 `ui_events.rs` 测试）。
+- 窗口位置、最大化状态与悬浮窗位置属于用户偏好，按现有机制持久化；开机自启动只写 `HKCU\...\Run`（值名 `FlowDesk`，兼容旧值），读取实际注册表状态，操作幂等且不需要管理员权限。
+- 通知依赖已注册的 AppUserModelID；新增 toast 前确认 `toast_identity.rs` 的注册流程仍有效，可用 `--notify-test` 验证链路。
+- `capabilities/*.json` 只开放必需权限；不要扩大 fs/dialog/shell 权限范围。
+
+## 6. Rust 核心、数据与兼容性
+
+- Rust workspace 包含 `flowdesk` 核心、`flowdesk-desktop`、`flowdesk-common`、`flowdesk-rawinput` 和工具 crate；默认构建目标是 `src-tauri`。release profile 使用 `panic = "unwind"`，让 `spawn_blocking` 能捕获保存/DDL 错误并完成最终保存，不要改成 `abort`。
+- 采集与存储分离：`listener/` 负责事件与计数，`data.rs`/`runtime.rs` 负责聚合、保存、报表与备份；DB 层同时支持 SQLite 宽表/旧格式和可选 MongoDB。新增字段要兼容旧表：`PRAGMA table_info` 检测后用 `ALTER TABLE ... ADD COLUMN`，不要在事务内执行脆弱的 DDL。
+- 禁止采集或持久化输入文本、窗口标题等隐私数据；分钟活动只记录聚合计数（`analytics.rs` 顶部约定）。
+- 备份/恢复按日期与分钟-应用覆盖，重复恢复不累加；两个数据库的恢复不是跨库原子事务，失败要可重试并在备份中标注 `unflushed_snapshot` / `save_error`。
+- 自动保存由首个待保存事件开启固定窗口，空闲时没有周期性定时器；保存失败重试并在退出前再保存。「保存并退出」失败时保留进程。
+- 权限不足时 fail closed 并给出诊断，不自动提权、不修改 ACL、不清空数据库、不删除 WAL/SHM。`--diagnose` 只输出权限信息，不打开界面、不启动监听、不写数据库。
+- 发布二进制必须保持 SSE2 基线，CI 有「disallow AVX-512」守卫；新增原生依赖或编译选项时不要引入 zmm/k 指令。
+
+## 7. 验证流程与命令
+
+在普通输出目录运行（避免工作区 Low 标签问题）：
+
+```powershell
+npm run check                         # tsc --noEmit + Vitest 前端测试
+npm run build                         # 生产前端构建
+cargo test --workspace                # Rust 全 workspace 测试
+cargo build -p flowdesk-desktop --features custom-protocol
+npm run test:desktop                  # 真实 WebView2 IPC 冒烟（隔离数据库、自终止）
+npm run dist                          # 生产桌面程序与 NSIS 安装包
+```
+
+- 修改前端逻辑至少跑 `npm run check`；修改 Rust 核心或桌面层至少跑 `cargo test --workspace`，涉及窗口/托盘/IPC 时再跑 `npm run test:desktop`。
+- 冒烟测试使用 `build/smoke-tmp` 与 `--smoke-test`，禁止复用用户数据库，也禁止触碰运行中的实例。生产验证使用复制到普通目录的可执行文件，保留原始工作区标签。
+- 审计/修复流程：先复现问题 → 明确影响与必要性 → 逐项修 → 补回归测试 → 运行对应检查 → 汇报验证结果与未修项原因。
+
+## 8. 文档与交接
+
+- `README.md` 包含启动、托盘行为、构建检查、配置表、API/SSE、导出格式、数据持久化与项目结构；新增用户可见功能或配置项时同步更新。
+- `AGENTS.md` 是硬性工作区约束；`TODO.md` 记录已完成事项清单；`CHANGELOG.md` 记录版本变更；这些文件需要保持与代码一致。
+- 对于同一文件并存的其他人/其他会话改动，先确认归属再修改；提交只包含本任务相关文件，不把 `preview-server.log`、`*.reversed`、数据库、构建产物等未跟踪/忽略文件混入提交。

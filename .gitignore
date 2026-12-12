@@ -24,3 +24,6 @@ activity.sqlite*
 .openidea
 build-tmp/
 webview2-data
+
+# Claude Code skill links (real files live in .agents/skills/)
+.claude/skills/
