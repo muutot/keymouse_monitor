@@ -6,6 +6,79 @@ export const TODO_TAG_MAX = 24;
 export const TODO_TAGS_MAX = 8;
 export const TODO_PROGRESS_MAX = 500;
 
+/** Markdown export: one item per line, completion time as the only property.
+ *  Todos use `-`, progress uses a timestamp-first `-` line at a deeper level;
+ *  an inclusive YYYY-MM-DD range filters by creation/completion/progress. */
+const padStamp = (value: number) => String(value).padStart(2, "0");
+
+/** Accepts RFC 3339 stamps and the loose `YYYY-M-D H:m` form; always emits
+ *  zero-padded `YYYY-MM-DD HH:MM` so one-digit inputs cannot leak through. */
+function parseStamp(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (!Number.isNaN(parsed.getTime())) return parsed;
+  const loose = value.match(
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{1,2})/,
+  );
+  if (!loose) return null;
+  const [, y, m, d, h, min] = loose;
+  return new Date(Number(y), Number(m) - 1, Number(d), Number(h), Number(min));
+}
+
+function absoluteStamp(iso: string | null): string {
+  const at = parseStamp(iso);
+  if (!at) return "";
+  return `${at.getFullYear()}-${padStamp(at.getMonth() + 1)}-${padStamp(at.getDate())} ${padStamp(at.getHours())}:${padStamp(at.getMinutes())}`;
+}
+
+export function formatTodosMarkdown(
+  items: TodoItem[],
+  range: { start: string; end: string } | null = null,
+): string {
+  const inRange = (value: string | null | undefined): boolean => {
+    const day = localDay(value);
+    return !!day && (!range || (day >= range.start && day <= range.end));
+  };
+  const lines = [
+    "# 待办清单",
+    range ? `范围：${range.start} ~ ${range.end}` : "范围：全部",
+    "",
+  ];
+  const appendProgress = (item: TodoItem, depth: number) => {
+    for (const note of item.progress
+      .filter((note) => inRange(note.at))
+      .sort((a, b) => a.at.localeCompare(b.at))) {
+      lines.push(
+        `${"  ".repeat(depth)}- ${absoluteStamp(note.at)}：${note.text}`,
+      );
+    }
+  };
+  const appendItem = (item: TodoItem, depth: number) => {
+    const doneAt = inRange(item.done_at) ? absoluteStamp(item.done_at) : "";
+    const suffix = doneAt ? `（完成时间：${doneAt}）` : "";
+    lines.push(`${"  ".repeat(depth)}- ${item.title}${suffix}`);
+    appendProgress(item, depth + 1);
+  };
+  for (const { parent, children } of buildTodoTree(items)) {
+    const visibleChildren = children.filter(
+      (child) =>
+        inRange(child.created_at) ||
+        inRange(child.done_at) ||
+        child.progress.some((note) => inRange(note.at)),
+    );
+    if (
+      visibleChildren.length === 0 &&
+      !inRange(parent.created_at) &&
+      !inRange(parent.done_at) &&
+      !parent.progress.some((note) => inRange(note.at))
+    )
+      continue;
+    appendItem(parent, 0);
+    for (const child of visibleChildren) appendItem(child, 1);
+  }
+  return lines.join("\n").trimEnd() + "\n";
+}
+
 /** Weekly text export: one sub-item level, then its progress notes. */
 export type WeeklyListKind = "done" | "active";
 export const TODO_INDENT_MIN = 0;
@@ -496,8 +569,10 @@ function weeklyStamp(value: string): string {
 
 function localDay(iso: string | null | undefined): string {
   if (!iso) return "";
-  const match = iso.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (match) return match[1];
+  const match = iso.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (match) {
+    return `${match[1]}-${padStamp(Number(match[2]))}-${padStamp(Number(match[3]))}`;
+  }
   const at = new Date(iso);
   return Number.isNaN(at.getTime()) ? "" : todayKey(at);
 }

@@ -9,6 +9,7 @@ import {
   filterTodos,
   formatDueLabel,
   formatTodoTime,
+  formatTodosMarkdown,
   formatWeeklyList,
   monthGrid,
   parseChildView,
@@ -45,6 +46,59 @@ const item = (over: Partial<TodoItem> & { id: string }): TodoItem => ({
   parent_id: null,
   progress: [],
   ...over,
+});
+
+describe("待办 Markdown 导出", () => {
+  const items = [
+    item({ id: "p", title: "主项", created_at: "2026-12-08T09:00:00+08:00" }),
+    item({
+      id: "c1",
+      title: "子项",
+      parent_id: "p",
+      sort_order: 0,
+      created_at: "2026-12-09T09:00:00+08:00",
+      done: true,
+      done_at: "2026-12-10T10:30:00+08:00",
+      progress: [
+        { at: "2026-12-09T10:00:00+08:00", text: "进展一" },
+        { at: "2026-12-08T10:00:00+08:00", text: "旧进展" },
+      ],
+    }),
+    item({ id: "old", title: "旧项", created_at: "2026-11-01T09:00:00+08:00" }),
+    item({
+      id: "short-pad",
+      title: "补零测试",
+      created_at: "2021-1-1T1:1:00+08:00",
+      done: true,
+      done_at: "2021-1-1T1:1:00+08:00",
+      progress: [{ at: "2021-1-1T1:1:00+08:00", text: "单数字时间" }],
+    }),
+  ];
+
+  it("每行一项，按层级缩进，仅显示完成时间属性", () => {
+    const text = formatTodosMarkdown(items);
+    const lines = text.split("\n");
+    expect(lines[0]).toBe("# 待办清单");
+    expect(lines).toContain("- 主项");
+    expect(lines).toContain("  - 子项（完成时间：2026-12-10 10:30）");
+    expect(lines).toContain("    - 2026-12-09 10:00：进展一");
+    expect(lines).not.toContain("优先级");
+    expect(lines).not.toContain("截止");
+    expect(lines).toContain("- 补零测试（完成时间：2021-01-01 01:01）");
+    expect(lines).toContain("  - 2021-01-01 01:01：单数字时间");
+  });
+
+  it("日期范围按创建、完成与进展活动过滤", () => {
+    const text = formatTodosMarkdown(items, {
+      start: "2026-12-09",
+      end: "2026-12-10",
+    });
+    expect(text).toContain("范围：2026-12-09 ~ 2026-12-10");
+    expect(text).toContain("  - 子项（完成时间：2026-12-10 10:30）");
+    expect(text).toContain("    - 2026-12-09 10:00：进展一");
+    expect(text).not.toContain("旧项");
+    expect(text).not.toContain("旧进展");
+  });
 });
 
 describe("待办字段校验（与 Rust 侧同规则）", () => {

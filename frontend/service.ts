@@ -10,7 +10,7 @@ import type {
 } from "./types";
 import { demoReport, dateKey, reportCSV } from "./lib";
 import type { WeeklyListKind } from "./todos";
-import { formatWeeklyList, selectWeeklyTodos } from "./todos";
+import { formatTodosMarkdown, formatWeeklyList, selectWeeklyTodos } from "./todos";
 export const desktop = isTauri();
 export const initialDemo =
   !desktop && new URLSearchParams(location.search).get("demo") === "1";
@@ -373,6 +373,32 @@ export async function selectImport(): Promise<string | null> {
   const { readTextFile } = await import("@tauri-apps/plugin-fs");
   return readTextFile(file);
 }
+/** Export todos as Markdown: one item per line, completion time only, with
+ *  children/progress nested. An optional date range filters by activity. */
+export async function exportTodosMarkdown(range: {
+  start: string;
+  end: string;
+} | null): Promise<boolean> {
+  const name =
+    "flowdesk-todos-" +
+    (range ? `${range.start}-${range.end}` : new Date().toISOString().slice(0, 10)) +
+    ".md";
+  const text = formatTodosMarkdown(await listTodos(), range);
+  if (!desktop) {
+    download(text, name, "text/markdown");
+    return true;
+  }
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+  const file = await save({
+    defaultPath: name,
+    filters: [{ name: "待办清单 Markdown", extensions: ["md"] }],
+  });
+  if (!file) return false;
+  await writeTextFile(file, text);
+  return true;
+}
+
 /** Export the whole todo list to a user-chosen JSON file (desktop) or a
  * browser download. The text is the same v4 file format used on disk. */
 export async function exportTodosFile(): Promise<boolean> {
@@ -502,22 +528,41 @@ function demoItem(
  */
 function demoFixtures(): TodoItem[] {
   if (demoItems) return demoItems;
+  const now = Date.now();
+  const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
   demoItems = [
-    demoItem("demo-paper", "论文阅读"),
-    demoItem("demo-torch", "Torchtitan"),
+    demoItem("demo-paper", "论文阅读", {
+      progress: [{ at: hoursAgo(2), text: "梳理完引言与相关工作" }],
+    }),
+    demoItem("demo-torch", "Torchtitan", {
+      progress: [{ at: hoursAgo(28), text: "确认训练配置与基线" }],
+    }),
     demoItem("demo-profile", "Profile 分析"),
     demoItem("demo-review", "CodeReview"),
-    demoItem("demo-paper-pangu", "Pangu", { parent_id: "demo-paper", sort_order: 0 }),
+    demoItem("demo-paper-pangu", "Pangu", {
+      parent_id: "demo-paper",
+      sort_order: 0,
+      progress: [{ at: hoursAgo(5), text: "读完摘要，整理三条结论" }],
+    }),
     demoItem("demo-paper-minimax", "Minimax M4", { parent_id: "demo-paper", sort_order: 1 }),
     demoItem("demo-paper-attention", "Attention", { parent_id: "demo-paper", sort_order: 2 }),
     demoItem("demo-paper-megamoe", "MegaMoe", { parent_id: "demo-paper", sort_order: 3 }),
     demoItem("demo-paper-kvu", "KVU", { parent_id: "demo-paper", sort_order: 4 }),
-    demoItem("demo-torch-hif8", "deepseek v4.1 HiF8", { parent_id: "demo-torch", sort_order: 0, priority: 2 }),
+    demoItem("demo-torch-hif8", "deepseek v4.1 HiF8", {
+      parent_id: "demo-torch",
+      sort_order: 0,
+      priority: 2,
+      progress: [
+        { at: hoursAgo(50), text: "完成量化方案对比" },
+        { at: hoursAgo(3), text: "复测吞吐与显存" },
+      ],
+    }),
     demoItem("demo-torch-mxfp8", "deepseek v4.1 mxfp8", {
       parent_id: "demo-torch",
       sort_order: 1,
       done: true,
       done_at: new Date().toISOString(),
+      progress: [{ at: hoursAgo(26), text: "确认精度达标并归档结果" }],
     }),
     demoItem("demo-torch-w4a8", "deepseek v4.1 W4a8", { parent_id: "demo-torch", sort_order: 2 }),
     demoItem("demo-profile-deepseek", "Deepseek 4P", { parent_id: "demo-profile", sort_order: 0 }),
@@ -566,6 +611,15 @@ export async function setTodoDone(
 }
 /** Returns how many rows went away with it (a parent takes its children). */
 export async function deleteTodo(id: string): Promise<number> {
+  if (todosDemoNow()) {
+    const items = demoFixtures();
+    const ids = new Set([id, ...items.filter((item) => item.parent_id === id).map((item) => item.id)]);
+    const before = items.length;
+    const next = items.filter((item) => !ids.has(item.id));
+    if (items === window.__TODO_FIXTURE__) demoItems = next;
+    else items.splice(0, items.length, ...next);
+    return before - next.length;
+  }
   return invoke<number>("delete_todo", { id });
 }
 export async function clearDoneTodos(): Promise<number> {
@@ -605,6 +659,12 @@ export async function addTodoProgress(
   id: string,
   text: string,
 ): Promise<TodoItem> {
+  if (todosDemoNow()) {
+    const item = demoFixtures().find((i) => i.id === id);
+    if (!item) throw new Error("待办不存在");
+    item.progress.push({ at: new Date().toISOString(), text });
+    return item;
+  }
   return invoke<TodoItem>("add_todo_progress", { id, text });
 }
 export async function updateTodoProgress(
@@ -612,11 +672,23 @@ export async function updateTodoProgress(
   index: number,
   text: string,
 ): Promise<TodoItem> {
+  if (todosDemoNow()) {
+    const item = demoFixtures().find((i) => i.id === id);
+    if (!item?.progress[index]) throw new Error("进展不存在");
+    item.progress[index] = { ...item.progress[index], text };
+    return item;
+  }
   return invoke<TodoItem>("update_todo_progress", { id, index, text });
 }
 export async function deleteTodoProgress(
   id: string,
   index: number,
 ): Promise<TodoItem> {
+  if (todosDemoNow()) {
+    const item = demoFixtures().find((i) => i.id === id);
+    if (!item?.progress[index]) throw new Error("进展不存在");
+    item.progress.splice(index, 1);
+    return item;
+  }
   return invoke<TodoItem>("delete_todo_progress", { id, index });
 }

@@ -239,9 +239,13 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<
-    "date" | "export" | "import" | "quit" | null
+    "date" | "export" | "todos-export" | "import" | "quit" | null
   >(null);
   const [custom, setCustom] = useState({ start: range.start, end: range.end });
+  const [todoExportRange, setTodoExportRange] = useState({
+    start: range.start,
+    end: range.end,
+  });
   const [importText, setImportText] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("total");
@@ -1495,23 +1499,30 @@ export default function App() {
                           待办清单
                         </h3>
                         <p className="backup-card-copy">
-                          导出全部待办为 JSON
-                          文件；导入会用文件内容整体替换当前清单。
+                          Markdown 按时间范围导出为可读清单；JSON
+                          导出完整待办数据，可重新导入。导入会用文件内容整体替换当前清单。
                         </p>
                         <div className="backup-card-actions">
+                          <button
+                            className="secondary-button"
+                            onClick={() => setModal("todos-export")}
+                          >
+                            <Download size={15} />
+                            导出 Markdown
+                          </button>
                           <button
                             className="secondary-button"
                             onClick={async () => {
                               try {
                                 const ok = await service.exportTodosFile();
-                                if (ok) setToast("待办清单已导出");
+                                if (ok) setToast("待办 JSON 已导出");
                               } catch (e) {
                                 setToast("导出失败：" + String(e));
                               }
                             }}
                           >
                             <Download size={15} />
-                            导出待办
+                            导出 JSON
                           </button>
                           <button
                             className="secondary-button"
@@ -1525,7 +1536,7 @@ export default function App() {
                             }}
                           >
                             <Upload size={15} />
-                            导入待办
+                            导入 JSON
                           </button>
                         </div>
                       </div>
@@ -2418,6 +2429,83 @@ export default function App() {
             <button type="submit" className="primary-button">
               应用时段
             </button>
+          </form>
+        </Dialog>
+      )}
+      {modal === "todos-export" && (
+        <Dialog title="导出待办清单" onClose={() => setModal(null)}>
+          <p>每行一项，仅保留完成时间；子项与进展按层级缩进。选择时间范围后只导出有活动的项目。</p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              const start = String(data.get("start"));
+              const end = String(data.get("end"));
+              if (!isValidDateKey(start) || !isValidDateKey(end) || start > end) {
+                setToast("请选择有效的日期范围。");
+                return;
+              }
+              setTodoExportRange({ start, end });
+              setBusy(true);
+              void service
+                .exportTodosMarkdown({ start, end })
+                .then((ok) => {
+                  if (ok) {
+                    setToast("待办清单已导出为 Markdown");
+                    setModal(null);
+                  }
+                })
+                .catch((e) => setToast("导出失败：" + String(e)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            <div className="date-fields">
+              <label>
+                开始日期
+                <DateField
+                  ariaLabel="待办导出开始日期"
+                  name="start"
+                  value={todoExportRange.start}
+                  max={today}
+                />
+              </label>
+              <label>
+                结束日期
+                <DateField
+                  ariaLabel="待办导出结束日期"
+                  name="end"
+                  value={todoExportRange.end}
+                  max={today}
+                />
+              </label>
+            </div>
+            <div className="button-row">
+              <button type="submit" className="primary-button" disabled={busy}>
+                <Download size={15} />
+                导出 Markdown
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const ok = await service.exportTodosMarkdown(null);
+                    if (ok) {
+                      setToast("待办清单已导出为 Markdown");
+                      setModal(null);
+                    }
+                  } catch (e) {
+                    setToast("导出失败：" + String(e));
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                导出全部
+              </button>
+            </div>
           </form>
         </Dialog>
       )}

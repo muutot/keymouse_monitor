@@ -245,12 +245,31 @@ describe("导出导入与快捷键接线", () => {
     expect(todoRs).toContain("pub fn import_json(");
   });
 
+  it("演示待办包含进展示例，便于查看导出层级", () => {
+    expect(svc).toContain('text: "梳理完引言与相关工作"');
+    expect(svc).toContain('text: "读完摘要，整理三条结论"');
+    expect(svc).toContain('text: "复测吞吐与显存"');
+  });
+
+  it("进展与删除操作在演示模式有本地分支", () => {
+    expect(svc).toContain("item.progress.push({ at: new Date().toISOString(), text })");
+    expect(svc).toContain("item.progress[index] = { ...item.progress[index], text }");
+    expect(svc).toContain("item.progress.splice(index, 1)");
+    expect(svc).toContain("const before = items.length");
+  });
+
   it("导出/导入按钮在设置页（待办提醒面板）", () => {
     const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
     expect(app).toContain('service.exportTodosFile()');
+    expect(app).toContain('.exportTodosMarkdown({ start, end })');
+    expect(app).toContain('service.exportTodosMarkdown(null)');
     expect(app).toContain('service.importTodosFile()');
     expect(app).toContain("导出待办");
-    expect(app).toContain("导入待办");
+    expect(app).toContain("导出 Markdown");
+    expect(app).toContain("导出 JSON");
+    expect(app).toContain("导入 JSON");
+    expect(app).toContain('ariaLabel="待办导出开始日期"');
+    expect(app).toContain('ariaLabel="待办导出结束日期"');
     expect(page).not.toContain('aria-label="导出待办"');
   });
 

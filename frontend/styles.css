@@ -3677,16 +3677,16 @@ textarea { font-size: inherit; }
 .privacy-footer p { flex: 1 1 220px; color: var(--muted); font-size: var(--font-caption); line-height: 1.7; }
 .privacy-footer .danger-button { flex: 0 0 auto; margin-left: auto; }
 
-/* Backup tab: two bordered mini-cards so each export/import pair sits beside
-   its own description instead of floating to the panel's far right. */
+/* Backup tab: stacked cards give each export/import group a full-width action
+   row; format is spelled out on every button so Markdown/JSON cannot be mixed. */
 .backup-panel { display: flex; flex-direction: column; }
 .backup-cards {
   position: relative; z-index: 2; display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0;
+  grid-template-columns: 1fr; gap: 12px; margin: 0;
 }
 .backup-cards > div {
   min-width: 0; display: flex; flex-direction: column;
-  padding: 12px 14px; border: 1px solid var(--border);
+  padding: 14px 16px; border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
 }
@@ -3700,6 +3700,7 @@ textarea { font-size: inherit; }
   display: flex; justify-content: flex-start; flex-wrap: wrap;
   gap: 8px; margin-top: 14px;
 }
+.backup-card-actions .secondary-button { min-height: 34px; padding: 0 12px; }
 .backup-panel .note { margin-top: 12px; }
 
 /* Floating view stays readable too: use two columns when four cannot fit. */
