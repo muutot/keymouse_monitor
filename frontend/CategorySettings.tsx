@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, GitMerge, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { DropdownSelect } from "./components";
 import { AppIcon } from "./AppIcon";
-import type { AppAssignment, CategoryDef } from "./service";
+import type { CategoryDef } from "./service";
 import * as service from "./service";
 
 const PALETTE = [
@@ -17,12 +17,15 @@ const PALETTE = [
 ];
 
 type Props = {
-  assignments: AppAssignment[];
+  assignments?: { app: string; category: string }[];
   /** App icons resolved from running processes (exe -> data URL). */
   icons?: Record<string, string>;
   /** Refresh token: bump after any change so the foreground charts re-fetch. */
   onChange: () => void;
 };
+
+type AssignTab = "assigned" | "other" | "pending";
+const OTHER_CATEGORY_ID = "other";
 
 /**
  * Settings panel for user-defined foreground app categories.
@@ -36,16 +39,21 @@ export default function CategorySettings({
   onChange,
 }: Props) {
   const [categories, setCategories] = useState<CategoryDef[]>([]);
-  const [assignments, setAssignments] =
-    useState<AppAssignment[]>(initialAssignments);
-  useEffect(() => setAssignments(initialAssignments), [initialAssignments]);
+  // The builtin "other" category is derived by name rules and gets its own
+  // tab; it must not inflate the user-classified count.
+  const userAssignments = useMemo(
+    () => (initialAssignments ?? []).filter((a) => a.category !== OTHER_CATEGORY_ID),
+    [initialAssignments],
+  );
+  const [assignments, setAssignments] = useState(userAssignments);
+  useEffect(() => setAssignments(userAssignments), [userAssignments]);
   const [unclassified, setUnclassified] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [name, setName] = useState("");
   const [color, setColor] = useState(PALETTE[0]);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const [assignTab, setAssignTab] = useState<"pending" | "assigned">("assigned");
+  const [assignTab, setAssignTab] = useState<AssignTab>("assigned");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [chipFilter, setChipFilter] = useState<string | null>(null);
   const [mergeFrom, setMergeFrom] = useState<string | null>(null);
@@ -129,23 +137,32 @@ export default function CategorySettings({
     });
   };
 
+  const needle = filter.trim().toLowerCase();
+  const matchFilter = (s: string) => !needle || s.toLowerCase().includes(needle);
+  const otherAssignments = (initialAssignments ?? []).filter(
+    (a) => a.category === OTHER_CATEGORY_ID && matchFilter(a.app),
+  );
   const assignedApps = useMemo(
     () => assignments.map((a) => a.app.toLowerCase()),
     [assignments],
   );
   const suggestions = unclassified.filter(
-    (a) => !assignedApps.includes(a.toLowerCase()),
+    (a) =>
+      !assignedApps.includes(a.toLowerCase()) &&
+      !otherAssignments.some((item) => item.app.toLowerCase() === a.toLowerCase()),
   );
-  const needle = filter.trim().toLowerCase();
-  const matchFilter = (s: string) => !needle || s.toLowerCase().includes(needle);
   const filteredSuggestions = suggestions.filter(matchFilter);
   const filteredAssignments = assignments.filter(
     (a) => matchFilter(a.app) && (!chipFilter || a.category === chipFilter),
   );
   const allKnownApps = useMemo(() => {
-    const apps = new Set<string>([...unclassified, ...assignments.map((a) => a.app)]);
+    const apps = new Set<string>([
+      ...unclassified,
+      ...assignments.map((a) => a.app),
+      ...otherAssignments.map((a) => a.app),
+    ]);
     return [...apps].sort((a, b) => a.localeCompare(b));
-  }, [unclassified, assignments]);
+  }, [unclassified, assignments, otherAssignments]);
   const mergeTargets = mergeFrom
     ? allKnownApps.filter((app) => app.toLowerCase() !== mergeFrom.toLowerCase())
     : [];
@@ -320,6 +337,14 @@ export default function CategorySettings({
               </button>
               <button
                 role="tab"
+                aria-selected={assignTab === "other"}
+                className={assignTab === "other" ? "selected" : ""}
+                onClick={() => setAssignTab("other")}
+              >
+                No Kind <span className="cat-tab-count">{otherAssignments.length}</span>
+              </button>
+              <button
+                role="tab"
                 aria-selected={assignTab === "pending"}
                 className={assignTab === "pending" ? "selected" : ""}
                 onClick={() => setAssignTab("pending")}
@@ -327,7 +352,35 @@ export default function CategorySettings({
                 待归类 <span className="cat-tab-count">{filteredSuggestions.length}</span>
               </button>
             </div>
-            {assignTab === "pending" && filteredSuggestions.length === 0 ? (
+            {assignTab === "other" ? (
+              otherAssignments.length === 0 ? (
+                <div className="cat-empty">没有匹配的内置“其它”应用。</div>
+              ) : (
+                <div className="cat-assign-list">
+                  {otherAssignments.map((a) => (
+                    <div className="cat-assign-row" key={a.app}>
+                      <AppIcon
+                        app={a.app}
+                        icon={icons[a.app]}
+                        letterClass="cat-app-icon cat-app-icon-letter"
+                        letterStyle={{ background: "rgb(var(--glass-rgb) / .18)" }}
+                        iconClass="cat-app-icon"
+                      />
+                      <span className="cat-app-name">{a.app}</span>
+                      <span className="cat-tag cat-tag-muted">No Kind</span>
+                      <button
+                        className="icon-button cat-merge-trigger"
+                        aria-label={`把 ${a.app} 合并到其它应用`}
+                        data-tip="合并到其它应用（改名）"
+                        onClick={() => setMergeFrom(a.app)}
+                      >
+                        <GitMerge size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : assignTab === "pending" && filteredSuggestions.length === 0 ? (
               <div className="cat-empty">所有已知应用都已归类。</div>
             ) : assignTab === "pending" ? (
               <div className="cat-assign-list">
@@ -396,8 +449,8 @@ export default function CategorySettings({
                     <span
                       className="cat-tag"
                       style={{
-                        background:
-                          catById.get(a.category)?.color ?? "#94a3b8",
+                        color: catById.get(a.category)?.color ?? "#94a3b8",
+                        borderColor: catById.get(a.category)?.color ?? "#94a3b8",
                       }}
                     >
                       {catById.get(a.category)?.name ?? a.category}
