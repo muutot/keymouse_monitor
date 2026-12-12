@@ -4295,7 +4295,7 @@ textarea { font-size: inherit; }
   width: 16px; height: 26px; padding: 0;
   border: 0; border-radius: var(--radius-xs);
   background: transparent; color: var(--faint);
-  cursor: grab; touch-action: none;
+  cursor: grab; touch-action: none; user-select: none;
 }
 .todo-drag-handle:hover { color: var(--text); background: rgba(255,255,255,.08); }
 .todo-drag-handle[data-todo-drag-pointer] { cursor: grabbing; color: var(--accent-blue); }

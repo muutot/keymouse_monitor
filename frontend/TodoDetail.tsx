@@ -30,7 +30,7 @@ import {
   leadUnitFor,
   type LeadUnit,
   todayKeyOf,
-  moveIdToIndex,
+  reorderByTargetIndex,
   parseTags,
   validateDueDate,
   validateDueTime,
@@ -103,15 +103,16 @@ export default function TodoDetail({
   const [progressEditDraft, setProgressEditDraft] = useState("");
   const [editingChildId, setEditingChildId] = useState<string | null>(null);
   const [childEditDraft, setChildEditDraft] = useState("");
-  // Pointer events drive the in-flight reorder. The webview's window-drag layer
-  // owns the same pointer stream, so the handle captures the pointer and blocks
-  // that layer from treating the gesture as a window move.
+  // The webview's window-drag layer listens on window-level pointer events, so
+  // child reordering uses the same stream: capture on the persistent list node,
+  // track movement with a small threshold, and finish on release.
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const draggingId = useRef<string | null>(null);
   const dragOrderRef = useRef<string[] | null>(null);
   const dragPointerId = useRef<number | null>(null);
-  const dragHandleRef = useRef<HTMLButtonElement | null>(null);
+  const dragStartY = useRef(0);
+  const dragActive = useRef(false);
   const listRef = useRef<HTMLUListElement | null>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
 
@@ -276,43 +277,43 @@ export default function TodoDetail({
     return ordered.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
   }, [children, dragOrder]);
 
-  const finishDrag = () => {
+  const savedChildOrderRef = useRef<string[]>([]);
+  savedChildOrderRef.current = [...children]
+    .sort(compareTodoBySavedOrder)
+    .map((child) => child.id);
+
+  const finishDrag = (cancelled = false) => {
     const dragged = draggingId.current;
     const next = dragOrderRef.current;
+    const list = listRef.current;
     const pointerId = dragPointerId.current;
-    if (!draggingId.current && pointerId === null) return;
+    if (dragged === null && pointerId === null) return;
     draggingId.current = null;
     dragOrderRef.current = null;
     dragPointerId.current = null;
+    dragActive.current = false;
     setDropTargetId(null);
     setDragOrder(null);
-    const handle = dragHandleRef.current;
-    dragHandleRef.current = null;
-    if (handle && pointerId !== null) {
+    if (list && pointerId !== null) {
       try {
-        if (handle.hasPointerCapture(pointerId))
-          handle.releasePointerCapture(pointerId);
+        if (list.hasPointerCapture(pointerId))
+          list.releasePointerCapture(pointerId);
       } catch {
-        // Capture is already released on pointerup/cancel.
+        // Capture may already be released by the browser.
       }
     }
-    if (handle) delete handle.dataset.todoDragPointer;
-    if (!dragged || !next || next.length !== children.length) return;
-    const before = [...children].sort(compareTodoBySavedOrder).map((child) => child.id);
+    if (cancelled || !dragged || !next || next.length !== children.length) return;
+    const before = savedChildOrderRef.current;
     if (next.every((id, index) => id === before[index])) return;
     void run(() => service.reorderTodoChildren(item.id, next));
   };
 
-  const rowIdAt = (clientY: number): string | null => {
-    const list = listRef.current;
-    if (!list) return null;
-    for (const row of Array.from(list.querySelectorAll<HTMLElement>("li.todo-row"))) {
-      const rect = row.getBoundingClientRect();
-      if (clientY >= rect.top && clientY <= rect.bottom) {
-        return row.dataset.todoId ?? null;
-      }
+  const dragRowIndexAt = (clientY: number, rows: HTMLElement[]): number => {
+    for (let index = 0; index < rows.length; index++) {
+      const rect = rows[index].getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) return index;
     }
-    return null;
+    return -1;
   };
 
   const onDragHandlePointerDown = (
@@ -328,40 +329,64 @@ export default function TodoDetail({
       return;
     event.preventDefault();
     event.stopPropagation();
-    const handle = event.currentTarget;
-    handle.dataset.todoDragPointer = String(event.pointerId);
-    handle.setPointerCapture(event.pointerId);
-    dragHandleRef.current = handle;
+    const list = listRef.current;
+    if (!list) return;
+    list.setPointerCapture(event.pointerId);
     dragPointerId.current = event.pointerId;
+    dragStartY.current = event.clientY;
+    dragActive.current = false;
     draggingId.current = childId;
-    const ids = orderedChildren.map((item) => item.id);
-    dragOrderRef.current = ids;
-    setDragOrder(ids);
-    setDropTargetId(childId);
   };
 
-  const onDragHandlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const dragged = draggingId.current;
-    const current = dragOrderRef.current;
-    if (!dragged || !current || dragPointerId.current !== event.pointerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const targetId = rowIdAt(event.clientY);
-    if (!targetId) return;
-    setDropTargetId(targetId);
-    const next = moveIdToIndex(current, dragged, targetId);
-    if (next.some((id, index) => id !== current[index])) {
-      dragOrderRef.current = next;
-      setDragOrder(next);
-    }
-  };
-
-  const onDragHandlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (dragPointerId.current !== event.pointerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    finishDrag();
-  };
+  // Window listeners see the whole gesture even if the preview reorders rows
+  // or the WebView retargets pointer events.
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
+      const dragged = draggingId.current;
+      const list = listRef.current;
+      if (
+        !dragged ||
+        !list ||
+        dragPointerId.current !== event.pointerId
+      )
+        return;
+      if (!dragActive.current && Math.abs(event.clientY - dragStartY.current) < 4)
+        return;
+      dragActive.current = true;
+      const rows = Array.from(list.querySelectorAll<HTMLElement>("li.todo-row"));
+      const targetIndex = dragRowIndexAt(event.clientY, rows);
+      if (targetIndex < 0) return;
+      const base = savedChildOrderRef.current;
+      const next = reorderByTargetIndex(base, dragged, targetIndex);
+      setDropTargetId(rows[targetIndex].dataset.todoId ?? null);
+      if (next.some((id, index) => id !== dragOrderRef.current?.[index])) {
+        dragOrderRef.current = next;
+        setDragOrder(next);
+      }
+    };
+    const onUp = (event: PointerEvent) => {
+      if (dragPointerId.current !== event.pointerId) return;
+      event.preventDefault();
+      finishDrag();
+    };
+    // In WebView2 a native gesture can emit pointercancel before pointerup;
+    // treat it as a release, not an abort, so slight movement never drops a drag.
+    const onCancel = (event: PointerEvent) => {
+      if (dragPointerId.current !== event.pointerId) return;
+      finishDrag();
+    };
+    const onBlur = () => finishDrag();
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [children, item.id]);
 
   const doneChildren = orderedChildren.filter((child) => child.done).length;
 
@@ -657,14 +682,9 @@ export default function TodoDetail({
                   aria-label="拖动子项排序"
                   title="按住拖动排序"
                   data-window-drag-block
+                  draggable={false}
                   disabled={busy || orderedChildren.length < 2}
                   onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}
-                  onPointerMove={onDragHandlePointerMove}
-                  onPointerUp={onDragHandlePointerUp}
-                  onPointerCancel={onDragHandlePointerUp}
-                  onLostPointerCapture={(event) => {
-                    if (dragPointerId.current === event.pointerId) finishDrag();
-                  }}
                 >
                   <GripVertical size={13} aria-hidden="true" />
                 </button>

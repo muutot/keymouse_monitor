@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
-import { buildTodoTree, compareTodoBySavedOrder, moveIdToIndex, splitTodos, todayKeyOf } from "./todos";
+import { buildTodoTree, compareTodoBySavedOrder, reorderByTargetIndex, splitTodos, todayKeyOf } from "./todos";
 
 const day = (offset: number) => {
   const d = new Date();
@@ -40,17 +40,25 @@ describe("子项保存顺序", () => {
 });
 
 describe("子项拖动重排", () => {
-  it("向下拖动插入到目标位置，向上拖动插入到目标之前", () => {
+  it("按目标索引插入，跳过被拖项自身的位置", () => {
     const ids = ["a", "b", "c", "d"];
-    expect(moveIdToIndex(ids, "a", "c")).toEqual(["b", "c", "a", "d"]);
-    expect(moveIdToIndex(ids, "d", "b")).toEqual(["a", "d", "b", "c"]);
+    expect(reorderByTargetIndex(ids, "a", 2)).toEqual(["b", "c", "a", "d"]);
+    expect(reorderByTargetIndex(ids, "d", 1)).toEqual(["a", "d", "b", "c"]);
+    expect(reorderByTargetIndex(ids, "a", 0)).toEqual(ids);
   });
 
-  it("原顺序、未知 id 与自拖都不改变列表", () => {
+  it("重复的指针事件基于保存顺序计算，不会来回摆动", () => {
+    const ids = ["a", "b", "c", "d"];
+    const next = reorderByTargetIndex(ids, "a", 3);
+    expect(next).toEqual(["b", "c", "d", "a"]);
+    expect(reorderByTargetIndex(ids, "a", 3)).toEqual(next);
+  });
+
+  it("未知 id 或越界索引不改变列表", () => {
     const ids = ["a", "b", "c"];
-    expect(moveIdToIndex(ids, "a", "a")).toBe(ids);
-    expect(moveIdToIndex(ids, "missing", "b")).toBe(ids);
-    expect(moveIdToIndex(ids, "a", "missing")).toBe(ids);
+    expect(reorderByTargetIndex(ids, "missing", 1)).toBe(ids);
+    expect(reorderByTargetIndex(ids, "a", -1)).toBe(ids);
+    expect(reorderByTargetIndex(ids, "a", 3)).toBe(ids);
   });
 });
 

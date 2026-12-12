@@ -163,15 +163,17 @@ export const DEFAULT_CHILD_PREVIEW_LIMIT = 5;
 
 export const TODO_CHILD_VIEW_KEY = "flowdesk-todo-child-view";
 
-/** Move one id to another id's position. The dragged id is removed first, so
- *  the target index is taken from the original list for both directions. */
-export function moveIdToIndex(ids: string[], id: string, targetId: string): string[] {
-  const from = ids.indexOf(id);
-  if (from < 0 || id === targetId) return ids;
-  const target = ids.indexOf(targetId);
-  if (target < 0) return ids;
-  const next = ids.filter((candidate) => candidate !== id);
-  next.splice(target, 0, id);
+/** Preview order during a drag: derive from the saved baseline every time so
+ *  the list cannot oscillate as the pointer crosses already-moved rows. */
+export function reorderByTargetIndex(
+  savedIds: string[],
+  draggedId: string,
+  targetIndex: number,
+): string[] {
+  const from = savedIds.indexOf(draggedId);
+  if (from < 0 || targetIndex < 0 || targetIndex >= savedIds.length) return savedIds;
+  const next = savedIds.filter((id) => id !== draggedId);
+  next.splice(targetIndex, 0, draggedId);
   return next;
 }
 
