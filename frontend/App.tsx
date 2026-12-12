@@ -1454,59 +1454,81 @@ export default function App() {
                   </Panel>
                 )}
                 {settingsTab === "backup" && (
-                  <Panel title="数据备份" eyebrow="YOUR DATA, YOUR CONTROL">
-                    <p className="body-copy">
-                      JSON
-                      完整备份包含历史记录与尚未保存的内存数据，数据库保存失败时仍可导出；CSV
-                      导出当前所选时段的日总量与键位计数。
-                    </p>
-                    <div className="button-row">
-                      <button
-                        className="secondary-button"
-                        disabled={!report || busy}
-                        onClick={() => setModal("export")}
-                      >
-                        <Download size={15} />
-                        导出备份
-                      </button>
-                      <button
-                        className="secondary-button"
-                        disabled={!service.desktop || busy}
-                        onClick={chooseImport}
-                      >
-                        <Upload size={15} />
-                        导入 JSON
-                      </button>
-                    </div>
-                    <div className="button-row" style={{ marginTop: 18 }}>
-                      <button
-                        className="secondary-button"
-                        onClick={async () => {
-                          try {
-                            const ok = await service.exportTodosFile();
-                            if (ok) setToast("待办清单已导出");
-                          } catch (e) {
-                            setToast("导出失败：" + String(e));
-                          }
-                        }}
-                      >
-                        <Download size={15} />
-                        导出待办
-                      </button>
-                      <button
-                        className="secondary-button"
-                        onClick={async () => {
-                          try {
-                            const count = await service.importTodosFile();
-                            if (count !== null) setToast("已导入 " + count + " 条待办");
-                          } catch (e) {
-                            setToast("导入失败：" + String(e));
-                          }
-                        }}
-                      >
-                        <Upload size={15} />
-                        导入待办
-                      </button>
+                  <Panel
+                    title="数据备份"
+                    eyebrow="YOUR DATA, YOUR CONTROL"
+                    className="backup-panel"
+                  >
+                    <div className="backup-cards">
+                      <div>
+                        <h3 className="backup-card-title">
+                          <HardDrive size={16} aria-hidden="true" />
+                          完整数据备份
+                        </h3>
+                        <p className="backup-card-copy">
+                          JSON
+                          完整备份包含历史记录与尚未保存的内存数据，数据库保存失败时仍可导出；CSV
+                          导出当前所选时段的日总量与键位计数。
+                        </p>
+                        <div className="backup-card-actions">
+                          <button
+                            className="secondary-button"
+                            disabled={!report || busy}
+                            onClick={() => setModal("export")}
+                          >
+                            <Download size={15} />
+                            导出备份
+                          </button>
+                          <button
+                            className="secondary-button"
+                            disabled={!service.desktop || busy}
+                            onClick={chooseImport}
+                          >
+                            <Upload size={15} />
+                            导入 JSON
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <h3 className="backup-card-title">
+                          <ListTodo size={16} aria-hidden="true" />
+                          待办清单
+                        </h3>
+                        <p className="backup-card-copy">
+                          导出全部待办为 JSON
+                          文件；导入会用文件内容整体替换当前清单。
+                        </p>
+                        <div className="backup-card-actions">
+                          <button
+                            className="secondary-button"
+                            onClick={async () => {
+                              try {
+                                const ok = await service.exportTodosFile();
+                                if (ok) setToast("待办清单已导出");
+                              } catch (e) {
+                                setToast("导出失败：" + String(e));
+                              }
+                            }}
+                          >
+                            <Download size={15} />
+                            导出待办
+                          </button>
+                          <button
+                            className="secondary-button"
+                            onClick={async () => {
+                              try {
+                                const count = await service.importTodosFile();
+                                if (count !== null) setToast("已导入 " + count + " 条待办");
+                              } catch (e) {
+                                setToast("导入失败：" + String(e));
+                              }
+                            }}
+                          >
+                            <Upload size={15} />
+                            导入待办
+                          </button>
+                        </div>
+                      </div>
                     </div>
                     <Note>
                       分钟活动明细保存在

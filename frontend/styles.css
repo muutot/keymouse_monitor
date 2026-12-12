@@ -3677,6 +3677,31 @@ textarea { font-size: inherit; }
 .privacy-footer p { flex: 1 1 220px; color: var(--muted); font-size: var(--font-caption); line-height: 1.7; }
 .privacy-footer .danger-button { flex: 0 0 auto; margin-left: auto; }
 
+/* Backup tab: two bordered mini-cards so each export/import pair sits beside
+   its own description instead of floating to the panel's far right. */
+.backup-panel { display: flex; flex-direction: column; }
+.backup-cards {
+  position: relative; z-index: 2; display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0;
+}
+.backup-cards > div {
+  min-width: 0; display: flex; flex-direction: column;
+  padding: 12px 14px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.backup-card-title {
+  display: flex; align-items: center; gap: 7px; margin-bottom: 7px;
+  font-size: var(--font-small); font-weight: 500;
+}
+.backup-card-title svg { color: var(--accent-mint); flex: 0 0 auto; }
+.backup-card-copy { margin: 0; color: var(--muted); font-size: var(--font-small); line-height: 1.7; }
+.backup-card-actions {
+  display: flex; justify-content: flex-start; flex-wrap: wrap;
+  gap: 8px; margin-top: 14px;
+}
+.backup-panel .note { margin-top: 12px; }
+
 /* Floating view stays readable too: use two columns when four cannot fit. */
 .floating-top-row { flex-wrap: wrap; row-gap: 8px; }
 .floating-top-title { min-width: 0; }
@@ -3701,6 +3726,9 @@ textarea { font-size: inherit; }
   .privacy-boundaries { gap: 8px; }
   .privacy-boundaries > div { padding: 11px; }
   .privacy-boundaries dt, .privacy-boundaries dd { font-size: var(--font-caption); }
+  .backup-cards { grid-template-columns: 1fr; gap: 10px; }
+  .backup-cards > div { padding: 11px; }
+  .backup-card-title, .backup-card-copy { font-size: var(--font-caption); }
 }
 @media (max-width: 400px) {
   .privacy-boundaries { grid-template-columns: 1fr; }
@@ -4270,7 +4298,7 @@ textarea { font-size: inherit; }
   cursor: grab; touch-action: none;
 }
 .todo-drag-handle:hover { color: var(--text); background: rgba(255,255,255,.08); }
-.todo-drag-handle:active { cursor: grabbing; }
+.todo-drag-handle[data-todo-drag-pointer] { cursor: grabbing; color: var(--accent-blue); }
 .todo-drag-handle:disabled { opacity: .35; cursor: default; }
 .todo-row.drop-target { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
 .todo-row.done .todo-check { border-color: transparent; background: var(--accent-mint); }
