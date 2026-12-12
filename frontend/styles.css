@@ -4067,14 +4067,14 @@ textarea { font-size: inherit; }
 .cat-col-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
 .cat-col-head .cat-col-title { margin:0; }
 .cat-tabs { display:inline-flex; gap:2px; padding:3px; border-radius:var(--radius-sm); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); border:1px solid rgb(var(--glass-rgb) / .16); }
-.cat-tabs button { display:inline-flex; align-items:center; gap:6px; min-height:28px; padding:0 13px; border-radius:var(--radius-xs); border:none; background:transparent; color:var(--muted); font-size:var(--font-caption); font-weight:500; cursor:pointer; transition:color .12s, background .12s; }
+.cat-tabs button { display:inline-flex; align-items:center; gap:6px; min-height:24px; padding:0 11px; border-radius:var(--radius-xs); border:none; background:transparent; color:var(--muted); font-size:var(--font-caption); font-weight:500; cursor:pointer; transition:color .12s, background .12s; }
 .cat-tabs button:hover { color:var(--text); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
 .cat-tabs button.selected {border-color: var(--selected-edge); color:var(--selected-text); background:var(--selected-bg); font-weight:600; box-shadow:none; }
 /* 计数徽标：line-height 必须自己钉成 1（=字号 12px）。
-   旧版没写行高，继承 :root 的 1.6 → 行盒 12 × 1.6 = 19.2px，比 17px 的胶囊还高；
-   place-items:center 能居中的只是"行盒"，行盒上下各溢出胶囊 1.1px，数字墨迹因此被顶出胶囊中心。
-   钉成 1 之后行盒 12px 落在 18px 胶囊正中（上下各整 3px），数字与胶囊同心。 */
-.cat-tab-count { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:rgb(var(--glass-rgb) / .2); color:var(--muted); font-size:12px; line-height:1; font-weight:600; }
+   旧版没写行高，继承 :root 的 1.6 → 行盒 12 × 1.6 = 19.2px，比 16px 的胶囊还高；
+   place-items:center 能居中的只是"行盒"，行盒上下各溢出胶囊 1.6px，数字墨迹因此被顶出胶囊中心。
+   钉成 1 之后行盒 12px 落在 15px 胶囊正中（上下各整 1.5px），数字与胶囊同心。 */
+.cat-tab-count { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 4px; border-radius:999px; background:rgb(var(--glass-rgb) / .2); color:var(--muted); font-size:12px; line-height:1; font-weight:600; }
 .cat-tabs button.selected .cat-tab-count { background:rgba(255,255,255,.26); color:var(--selected-text); }
 .cat-search { display:flex; align-items:center; gap:5px; padding:0 8px; min-height:26px; border-radius:var(--radius-sm); border:1px solid rgb(var(--glass-rgb) / .2); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); color:var(--faint); }
 .cat-search input { width:110px; border:none; background:transparent; color:var(--text); font-size:var(--font-caption); padding:0; }
@@ -4105,7 +4105,8 @@ textarea { font-size: inherit; }
    搜索框里的清除按钮同样按 20px 收在 26px 高的框内。 */
 .cat-assign-row .icon-button { width:22px; height:22px; min-height:22px; }
 .cat-search .icon-button { width:20px; min-height:20px; }
-.cat-tag { display:inline-flex; align-items:center; min-height:28px; padding:1px 7px; border-radius:4px; color:#10151c; font-size:var(--font-caption); font-weight:600; white-space:nowrap; }
+.cat-tag { display:inline-flex; align-items:center; min-height:22px; padding:0 7px; border:1px solid currentColor; border-radius:4px; color:#10151c; background:transparent; font-size:var(--font-caption); font-weight:600; white-space:nowrap; }
+.cat-tag-muted { color:var(--faint); opacity:.8; }
 .cat-loading { color:var(--faint); font-size:var(--font-caption); }
 .cat-merge-trigger { color:var(--muted); }
 .cat-merge-trigger:hover { color:var(--accent-blue); }
